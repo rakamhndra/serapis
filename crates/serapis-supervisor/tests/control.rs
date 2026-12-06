@@ -7,7 +7,7 @@ use serapis_agent_protocol::encode;
 use serapis_agent_protocol::rpc::{
     Method, Request, Response, decode_request, decode_response, encode_request, encode_response,
 };
-use serapis_supervisor::control::{ControlError, forward};
+use serapis_supervisor::control::{ControlError, guest_roundtrip, read_request, write_response};
 use serapis_supervisor::link::read_frame;
 use tokio::io::AsyncWriteExt;
 
@@ -51,7 +51,9 @@ async fn forwards_the_request_and_returns_the_response() {
         .await
         .unwrap();
 
-    forward(&mut guest_host, &mut client_host).await.unwrap();
+    let request = read_request(&mut client_host).await.unwrap();
+    let reply = guest_roundtrip(&mut guest_host, &request).await.unwrap();
+    write_response(&mut client_host, &reply).await.unwrap();
 
     let frame = read_frame(&mut client_cli).await.unwrap();
     assert_eq!(frame.kind, Kind::RpcResponse);
@@ -62,7 +64,7 @@ async fn forwards_the_request_and_returns_the_response() {
 
 #[tokio::test]
 async fn a_non_request_from_the_client_is_rejected() {
-    let (mut guest_host, _guest_agent) = tokio::io::duplex(4096);
+    let (_guest_host, _guest_agent) = tokio::io::duplex(4096);
     let (mut client_host, mut client_cli) = tokio::io::duplex(4096);
 
     client_cli
@@ -76,9 +78,7 @@ async fn a_non_request_from_the_client_is_rejected() {
         .await
         .unwrap();
 
-    let error = forward(&mut guest_host, &mut client_host)
-        .await
-        .unwrap_err();
+    let error = read_request(&mut client_host).await.unwrap_err();
 
     assert!(matches!(error, ControlError::NotRequest(Kind::RpcResponse)));
 }
@@ -108,7 +108,8 @@ async fn a_non_response_from_the_agent_is_rejected() {
         .await
         .unwrap();
 
-    let error = forward(&mut guest_host, &mut client_host)
+    let request = read_request(&mut client_host).await.unwrap();
+    let error = guest_roundtrip(&mut guest_host, &request)
         .await
         .unwrap_err();
 

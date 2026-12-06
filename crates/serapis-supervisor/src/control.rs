@@ -63,14 +63,3 @@ where
     write_frame(client, response).await?;
     Ok(())
 }
-
-/// Read one request from `client`, forward it on `guest`, and write the response back.
-pub async fn forward<G, C>(guest: &mut G, client: &mut C) -> Result<(), ControlError>
-where
-    G: AsyncRead + AsyncWrite + Unpin,
-    C: AsyncRead + AsyncWrite + Unpin,
-{
-    let request = read_request(client).await?;
-    let response = guest_roundtrip(guest, &request).await?;
-    write_response(client, &response).await
-}
