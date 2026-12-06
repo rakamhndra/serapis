@@ -108,6 +108,15 @@ the highest number it needs before it relies on a `/dev/hvcN` name.
 
 Another limit: `name=` is only a tag; do not rely on it as a device name.
 
+### 4.1 Windows serial types
+
+On the Windows build the two-way console type is `type=namedpipe` (`SerialType::SystemSerialType`),
+not `type=unix-stream`, which is `#[cfg(unix)]`. crosvm creates a named-pipe **server** (single
+instance, `PIPE_REJECT_REMOTE_CLIENTS`) whose name must be `\\.\pipe\<name>`, and the host connects
+as a client. The start order is therefore the reverse of Linux: on Linux the host binds and crosvm
+connects; on Windows crosvm serves the pipe and the host connects
+([ADR-0014](../adr/0014-windows-transport.md)). `type=file` is append-only and is not a live stream.
+
 ## 5. Findings that change design assumptions
 
 | Assumption | Reality on this pin | Impact |
@@ -198,3 +207,4 @@ the test cannot pass just by checking nothing.
 | 2026-12-01 | Linux column filled from measurements of the `~/src/crosvm/target/release/crosvm` binary in an Ubuntu 24.04 VM (`serapis-m0-linux`) |
 | 2026-12-01 | The `--features gfxstream,gfxstream_display,x` build succeeded after `minigbm`+`gfxstream` were installed; the Linux-only flag table (`--x-display`, `--gpu-render-server`, `--disable-sandbox`) was added |
 | 2026-12-05 | Added the M1 flags and console forms the code emits (section 2.1) so the "only permission" rule holds ([ADR-0012](../adr/0012-rpc-wire-format.md)) |
+| 2026-12-07 | Windows release build recorded: crosvm 0.1.0 from pin `80376d9`, built with VS 2022 Community and the local cmake/ninja/protoc, `--no-default-features --features "audio,balloon,document-features,gpu,qcow,usb,libvda-stub,virtio_wl,whpx,composite-disk"` (net and slirp excluded per the M0 crash); `run --help` captured to `run/crosvm-win-run-help.txt`; section 4.1 records that Windows two-way consoles are `type=namedpipe` | Windows plan P0.2 ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md)) |
