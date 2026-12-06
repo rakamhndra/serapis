@@ -54,8 +54,9 @@ git clone https://github.com/google/crosvm  $HOME\src\crosvm
 cd $HOME\src\crosvm
 git checkout 80376d9fc557e3d6a43de84f43a93e49e535d5dd
 
-# Build without net/slirp: the broker net backend crashes on this pin (M0 Windows evidence).
-cargo build --release --features whpx,composite-disk
+# The default features include net and slirp, which crash on this pin (M0 Windows evidence).
+# Keep the default set minus net/slirp, then add whpx and composite-disk.
+cargo build --release --no-default-features --features "audio,balloon,document-features,gpu,qcow,usb,libvda-stub,virtio_wl,whpx,composite-disk"
 
 # Confirm the binary and record its help for docs/reference/crosvm-flags.md.
 $exe = "$HOME\src\crosvm\target\release\crosvm.exe"
