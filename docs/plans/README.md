@@ -20,7 +20,7 @@ gives the steps, the files they touch, and how each step is tested.
 | Milestone | File | Status | Can start |
 |---|---|---|---|
 | M0 | [2026-12-01-m0-feasibility.md](2026-12-01-m0-feasibility.md) | **Failed: boot 293 s, gfxstream presents no updates, Windows reaches the framework but not `boot_completed`; the direct boot, dm-verity, the sensors service and the twenty-port console layout work** | see the [M0 verdict](../evidence/2026-12-01-m0-decision.md) |
-| M1 | [2026-12-01-m1-single-window.md](2026-12-01-m1-single-window.md) | **Not accepted: the guest control plane is proven (handshake, status, launch, shot, install); the shell window, audio, the `session` lifecycle and the acceptance rows still need the shell wiring and the non-nested GPU host ([M1 acceptance](../evidence/2026-12-01-m1-acceptance.md))** | after the non-nested KVM host with a GPU ([ADR-0011](../adr/0011-m1-scope-after-m0.md)) |
+| M1 | [2026-12-01-m1-single-window.md](2026-12-01-m1-single-window.md) | **Not accepted: the guest control plane is proven (handshake, status, launch, shot, install); the shell window, audio, the `session` lifecycle and the acceptance rows still need the shell wiring and the non-nested GPU host ([M1 acceptance](../evidence/2026-12-01-m1-acceptance.md)). Paused while Windows `v0.1.0-alpha` is built ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md))** | after a non-nested KVM host with a GPU ([ADR-0011](../adr/0011-m1-scope-after-m0.md)); resumed after the alpha |
 | M2 | [2026-12-01-m2-google-layer.md](2026-12-01-m2-google-layer.md) | Outline | after M5 or a real request |
 | M3 | [2026-12-01-m3-per-app-windows.md](2026-12-01-m3-per-app-windows.md) | Outline plus prototype | after M1 stabilises |
 | M4 | [2026-12-01-m4-container-backend.md](2026-12-01-m4-container-backend.md) | Outline | after M3 |
@@ -32,6 +32,11 @@ purpose: their content depends on the M0 result (the Windows backend) and the M1
 (window ownership), and detailed steps written before that would be fiction.
 
 Execution order: **M0 → M1 → M3 → M4 → M5**. M2 is off the critical path (ADR-0003).
+
+The first public alpha, `v0.1.0-alpha`, is built on **Windows first**, and it ends the M1 feature
+set: [Windows plan](2026-12-07-windows-v0.1.0-alpha.md) ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md)).
+M1 on Linux is paused until a non-nested KVM host with a GPU exists; its [handoff](2026-12-05-m1-handoff.md)
+remains the resume point.
 
 The remaining M1 work (the shell session, the ownership spike, in-guest audio, a real `adb`
 session and the acceptance run) starts from the [M1 handoff](2026-12-05-m1-handoff.md), which

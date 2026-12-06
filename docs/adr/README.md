@@ -22,6 +22,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0010](0010-console-port-layout.md) | Virtio-console layout uses twenty ports | Accepted |
 | [0011](0011-m1-scope-after-m0.md) | M1 scope and entry conditions after M0 | Accepted |
 | [0012](0012-rpc-wire-format.md) | RPC wire format over `hvc3` | Accepted |
+| [0013](0013-windows-first-v0.1.0-alpha.md) | Windows is the v0.1.0-alpha target | Accepted |
 
 ## Creating a new ADR
 

@@ -130,6 +130,10 @@ The full design, including the state machine and data flow, is in the
 **Execution order:** M0 → M1 → M3 → M4 → M5. M2 (Google layer) is off the critical path,
 because developers test their own APK and do not need the Play Store.
 
+The first public alpha, `v0.1.0-alpha`, is built on **Windows first** and ends the M1 feature set
+([ADR-0013](docs/adr/0013-windows-first-v0.1.0-alpha.md), [Windows plan](docs/plans/2026-12-07-windows-v0.1.0-alpha.md)).
+M1 on Linux is paused until a non-nested KVM host with a GPU exists.
+
 M0 has **kill criteria** fixed in advance: if crosvm/WHPX cannot boot within five working
 days, the Windows backend moves to QEMU; if gfxstream cannot be embedded, v1 ships
 Linux-only. M0 applied the second criterion: Windows moves to v1.5. The detail is in
