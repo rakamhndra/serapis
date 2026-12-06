@@ -3,16 +3,31 @@
 # It changes nothing: it reads the OS, the hypervisor, the disk, the toolchain and the Android
 # SDK, prints PASS/FAIL per check, and exits 1 when a required check fails.
 #
+# It looks on PATH first, then in the local install root `%USERPROFILE%\serapis-tools`, because a
+# shell that is already open does not see a PATH changed by another process.
+#
 #   powershell -ExecutionPolicy Bypass -File tools/windows/preflight-windows.ps1
 
 $ErrorActionPreference = 'Continue'
 $script:failed = 0
+$localRoot = Join-Path $env:USERPROFILE 'serapis-tools'
 
 function Check {
     param([string]$Name, [bool]$Ok, [string]$Detail)
     $tag = if ($Ok) { 'PASS' } else { 'FAIL' }
     if (-not $Ok) { $script:failed++ }
     '{0,-4} {1,-26} {2}' -f $tag, $Name, $Detail
+}
+
+function Find-Tool {
+    param([string]$Name, [string]$Fallback)
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    if ($Fallback) {
+        $hit = Get-ChildItem $Fallback -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($hit) { return $hit.FullName }
+    }
+    return $null
 }
 
 # OS: Windows 10 22H2 (build 19045) or newer.
@@ -35,14 +50,28 @@ $freeGb = [math]::Round((Get-PSDrive -Name C).Free / 1GB, 1)
 Check 'disk free >= 20 GB' ($freeGb -ge 20) ("{0} GB free on C:" -f $freeGb)
 
 # Toolchain and helpers.
-foreach ($tool in 'rustup', 'cargo', 'cmake', 'ninja', 'protoc', 'git') {
-    $cmd = Get-Command $tool -ErrorAction SilentlyContinue
-    Check ("tool: {0}" -f $tool) ($null -ne $cmd) ($(if ($cmd) { $cmd.Source } else { 'not found' }))
+$tools = @(
+    @{ Name = 'rustup'; Fallback = $null },
+    @{ Name = 'cargo'; Fallback = $null },
+    @{ Name = 'cmake'; Fallback = (Join-Path $localRoot 'cmake-*\bin\cmake.exe') },
+    @{ Name = 'ninja'; Fallback = (Join-Path $localRoot 'ninja\ninja.exe') },
+    @{ Name = 'protoc'; Fallback = (Join-Path $localRoot 'protoc\bin\protoc.exe') },
+    @{ Name = 'git'; Fallback = $null }
+)
+foreach ($tool in $tools) {
+    $path = Find-Tool $tool.Name $tool.Fallback
+    Check ("tool: {0}" -f $tool.Name) ($null -ne $path) ($(if ($path) { $path } else { 'not found' }))
 }
 
 # Android SDK, for the mini APK used in the install row.
 $sdk = $env:ANDROID_HOME
+if (-not $sdk) {
+    $candidate = Join-Path $localRoot 'android-sdk'
+    if (Test-Path (Join-Path $candidate 'build-tools')) { $sdk = $candidate }
+}
+$hasBuildTools = [bool]($sdk -and (Test-Path (Join-Path $sdk 'build-tools')))
 Check 'ANDROID_HOME' ([bool]$sdk) ($(if ($sdk) { $sdk } else { 'not set' }))
+Check 'build-tools 35' $hasBuildTools ($(if ($sdk) { Join-Path $sdk 'build-tools' } else { 'n/a' }))
 
 if ($script:failed -gt 0) {
     Write-Host ("{0} check(s) failed" -f $script:failed)
