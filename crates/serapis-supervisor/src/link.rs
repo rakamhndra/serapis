@@ -3,7 +3,7 @@
 //! The byte form is the `serapis-agent-protocol` frame; this module only adds the async I/O
 //! and turns a short read into an error instead of a partial frame.
 
-use serapis_agent_protocol::{DecodeError, EncodeError, Frame, MAX_FRAME_BYTES, decode, encode};
+use serapis_agent_protocol::{DecodeError, EncodeError, Frame, checked_frame_len, decode, encode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 #[derive(Debug, thiserror::Error)]
@@ -24,17 +24,10 @@ where
 {
     let mut header = [0u8; 4];
     link.read_exact(&mut header).await?;
-    let declared = u32::from_le_bytes(header) as usize;
-    if declared == 0 {
-        return Err(LinkError::Decode(DecodeError::Empty));
-    }
-    if declared > MAX_FRAME_BYTES {
-        return Err(LinkError::Decode(DecodeError::Oversized {
-            declared: declared as u32,
-        }));
-    }
+    let declared = u32::from_le_bytes(header);
+    let total = checked_frame_len(declared)?;
 
-    let mut buffer = vec![0u8; 4 + declared];
+    let mut buffer = vec![0u8; total];
     buffer[..4].copy_from_slice(&header);
     link.read_exact(&mut buffer[4..]).await?;
     let (frame, _) = decode(&buffer)?;

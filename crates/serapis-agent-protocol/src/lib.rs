@@ -18,6 +18,19 @@ pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 /// The payload limit alone.
 pub const MAX_PAYLOAD_BYTES: usize = MAX_FRAME_BYTES - 1;
 
+/// Validates a declared frame length and returns the whole frame size in bytes (header included).
+///
+/// Callers that read a stream use this, so the bounds check lives in one place beside the codec.
+pub fn checked_frame_len(declared: u32) -> Result<usize, DecodeError> {
+    if declared == 0 {
+        return Err(DecodeError::Empty);
+    }
+    if declared as usize > MAX_FRAME_BYTES {
+        return Err(DecodeError::Oversized { declared });
+    }
+    Ok(4 + declared as usize)
+}
+
 /// Frame kind. The values are a contract: never reuse one for a different meaning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -29,8 +42,14 @@ pub enum Kind {
     Heartbeat = 5,
 }
 
-/// The wire names, indexed by `value - 1`. The kind values are a contract.
-const KIND_NAMES: [&str; 5] = ["rpc-request", "rpc-response", "event", "log", "heartbeat"];
+/// The kinds with their stable wire names. One table: it is the source for `from_u8` and `name`.
+const KINDS: [(Kind, &str); 5] = [
+    (Kind::RpcRequest, "rpc-request"),
+    (Kind::RpcResponse, "rpc-response"),
+    (Kind::Event, "event"),
+    (Kind::Log, "log"),
+    (Kind::Heartbeat, "heartbeat"),
+];
 
 impl Kind {
     pub fn to_u8(self) -> u8 {
@@ -38,19 +57,19 @@ impl Kind {
     }
 
     pub fn from_u8(value: u8) -> Option<Self> {
-        match value {
-            1 => Some(Kind::RpcRequest),
-            2 => Some(Kind::RpcResponse),
-            3 => Some(Kind::Event),
-            4 => Some(Kind::Log),
-            5 => Some(Kind::Heartbeat),
-            _ => None,
-        }
+        KINDS
+            .iter()
+            .find(|(kind, _)| kind.to_u8() == value)
+            .map(|(kind, _)| *kind)
     }
 
-    /// The stable wire name. `self as usize` is 1..=5, so the index is 0..=4.
+    /// The stable wire name. Every kind is in [`KINDS`], so the fallback is unreachable.
     pub fn name(self) -> &'static str {
-        KIND_NAMES[(self as usize) - 1]
+        KINDS
+            .iter()
+            .find(|(kind, _)| *kind == self)
+            .map(|(_, name)| *name)
+            .unwrap_or("unknown")
     }
 }
 
@@ -148,15 +167,7 @@ pub fn decode(buffer: &[u8]) -> Result<(Frame, usize), DecodeError> {
         return Err(DecodeError::Incomplete);
     };
     let declared = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
-
-    if declared == 0 {
-        return Err(DecodeError::Empty);
-    }
-    if declared as usize > MAX_FRAME_BYTES {
-        return Err(DecodeError::Oversized { declared });
-    }
-
-    let total = 4 + declared as usize;
+    let total = checked_frame_len(declared)?;
     if buffer.len() < total {
         return Err(DecodeError::Incomplete);
     }

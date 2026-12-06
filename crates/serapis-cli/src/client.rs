@@ -63,17 +63,14 @@ pub fn call(_path: &Path, _request: &Request) -> Result<Response, ClientError> {
 /// Read one length-prefixed frame. The prefix is a little-endian `u32` covering kind and payload.
 #[cfg(unix)]
 fn read_frame_bytes<R: std::io::Read>(reader: &mut R) -> Result<Vec<u8>, ClientError> {
-    use serapis_agent_protocol::MAX_FRAME_BYTES;
+    use serapis_agent_protocol::checked_frame_len;
 
     let mut header = [0u8; 4];
     reader.read_exact(&mut header)?;
-    let declared = u32::from_le_bytes(header) as usize;
-    if declared == 0 || declared > MAX_FRAME_BYTES {
-        return Err(ClientError::Protocol(format!(
-            "declared length {declared} is out of range"
-        )));
-    }
-    let mut frame = vec![0u8; 4 + declared];
+    let declared = u32::from_le_bytes(header);
+    let total =
+        checked_frame_len(declared).map_err(|error| ClientError::Protocol(error.to_string()))?;
+    let mut frame = vec![0u8; total];
     frame[..4].copy_from_slice(&header);
     reader.read_exact(&mut frame[4..])?;
     Ok(frame)
