@@ -34,6 +34,7 @@ that produced them, not a comfortable summary.
 | `2026-12-05-m1-devbridge.md` | M1 | adb developer bridge state machine; the real `adb` session is deferred |
 | `2026-12-01-m1-acceptance.md` | M1 | the acceptance run: control plane proven, the shell, audio and latency rows not accepted |
 | `2026-12-05-m0-m1-review.md` | M0-M1 | OCR plus a manual re-check of the whole M0-M1 change set; the contract drift is corrected under ADR-0012 and the findings are fixed |
+| `2026-12-07-windows-alpha-acceptance.md` | v0.1.0-alpha | the Windows alpha acceptance run; empty skeleton until the alpha is built |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.
