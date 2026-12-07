@@ -22,6 +22,8 @@ jobs:
       - run: rustup show
       - name: Build the binaries the CLI resolves beside itself
         run: cargo build --workspace
+      - name: Verify crosvm is on PATH
+        run: command -v crosvm
       - name: Boot and test
         run: cargo xtask vm-test
         env:

@@ -56,6 +56,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
 
+      # Kept as a standalone required check: these tests also run in `test`, but this job reports
+      # the contract signal independently and finishes earlier.
       - name: Protocol and profile contract
         run: |
           cargo test -p serapis-agent-protocol
