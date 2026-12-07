@@ -48,7 +48,7 @@ not be asked to parse text meant for humans.
 | `--log-level <level>` | `info` | `error`, `warn`, `info`, `debug`, `trace` |
 | `--no-window` | off | run without a window, for tests |
 | `--gpu <mode>` | `host` | `host`, `guest`, `none` |
-| `--control <path>` | `<data-dir>/control.sock` | supervisor control socket, for scripts that start the supervisor themselves |
+| `--control <path>` | `<data-dir>/control.sock` (Unix) or `<data-dir>/control.json` (Windows, [ADR-0014](../adr/0014-windows-transport.md)) | supervisor control endpoint, for scripts that start the supervisor themselves |
 
 The default data location follows each OS convention, not a single hidden folder at the
 project root:

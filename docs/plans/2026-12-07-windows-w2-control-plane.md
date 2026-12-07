@@ -1,6 +1,7 @@
 # Windows plan W2: the control plane on Windows
 
-**Status:** design, not yet implemented. Phase W2 of the
+**Status:** implemented (2026-12-07); see the
+[evidence](../evidence/2026-12-07-windows-w2-control-plane.md). Phase W2 of the
 [Windows plan](2026-12-07-windows-v0.1.0-alpha.md).
 
 This phase ports the host control plane to Windows so the supervisor boots the guest on WHPX and
@@ -101,9 +102,14 @@ Unit tests (no VM):
 Live evidence (the [ADR-0014](../adr/0014-windows-transport.md) one-frame spike and the W2
 evidence file):
 
+- `crates/serapis-supervisor/tests/windows_roundtrip.rs`: the real Windows named pipes and
+  loopback TCP control socket with an in-process fake guest; a `get_status` round trip returns a
+  value. This is the ADR-0014 gate, so the ADR is Accepted.
 - Start the supervisor on WHPX: it boots crosvm `run-mp`, connects the named-pipe `hvc3`/`hvc4`,
-  and spawns the sensors responder.
-- Run `serapis status --json` against it and capture the live response.
+  and spawns the sensors responder. The guest reaches the framework.
+- A `status` value from the **real** guest is blocked on the guest agent, which needs a Linux
+  build host (the plan section 2); the fake-guest round trip stands in for it until then. Recorded
+  in the evidence file.
 
 ## 8. Out of scope
 

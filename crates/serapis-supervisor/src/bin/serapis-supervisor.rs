@@ -257,6 +257,15 @@ async fn serve() -> Result<Outcome, Box<dyn std::error::Error>> {
         _ => GpuMode::None,
     };
 
+    // crosvm's own control socket is a filesystem path on Unix but a named pipe on Windows,
+    // where a path fails with `failed to create control server ... os error 123`. The
+    // supervisor does not use it yet (NoopControl), but the flag is always emitted.
+    let control_socket = if cfg!(windows) {
+        PathBuf::from(format!(r"\\.\pipe\{}-crosvm", args.session))
+    } else {
+        args.root.join("crosvm.sock")
+    };
+
     let spec = LaunchSpec {
         backend,
         kernel: args.kernel.clone(),
@@ -266,7 +275,7 @@ async fn serve() -> Result<Outcome, Box<dyn std::error::Error>> {
         no_usb: args.no_usb,
         no_smt: args.no_smt,
         earlycon: true,
-        control_socket: args.root.join("crosvm.sock"),
+        control_socket,
         serial: args.root.join("serial.log"),
         consoles,
         kernel_cmdline: format!(

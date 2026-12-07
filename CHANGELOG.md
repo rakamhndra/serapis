@@ -44,6 +44,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). During the d
 - `tools/m0/build_gpt_disk.py`: a standard-library raw GPT disk builder for the Windows direct
   boot, with tests. It runs on Windows with no WSL and no `sgdisk`, and replaces the desktop-only
   `sgdisk` script.
+- The host control plane runs on Windows (W2): `serapis-hypervisor` gains `ConsoleKind::NamedPipe`
+  and the `run-mp` runner for the WHPX backend; `serapis-supervisor` gains a transport seam, a
+  `getrandom` session token, and a platform-agnostic binary; `serapis-cli` reaches the supervisor
+  over a loopback TCP control socket that authenticates with the token. The Unix control path is
+  unchanged ([ADR-0014](docs/adr/0014-windows-transport.md)).
 
 ### Changed
 
@@ -68,6 +73,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). During the d
   `PersistentDataBlockService` opens at boot; its absence timed the service out, `system_server`
   was killed, and `zygote` appeared to crash-loop
   ([spike evidence](docs/evidence/2026-12-07-windows-boot-spike.md)).
+- crosvm's `--socket` takes a named pipe on Windows, not a file path; a path fails with
+  `failed to create control server ... os error 123`
+  ([crosvm-flags](docs/reference/crosvm-flags.md)).
 
 ## [0.1.0] - 2026-12-01
 

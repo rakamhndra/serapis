@@ -1,7 +1,7 @@
 # 0014 - Windows transport: named pipes for the guest consoles, loopback TCP for the control socket
 
 - **Date:** 2026-12-07
-- **Status:** Proposed; accepted after the [Windows plan](../plans/2026-12-07-windows-v0.1.0-alpha.md) P0.3 one-frame spike
+- **Status:** Accepted (2026-12-07); the one-frame round trip over the Windows transport passes in `crates/serapis-supervisor/tests/windows_roundtrip.rs`
 - **Related:** [0004](0004-hvc-control-channel.md), [0012](0012-rpc-wire-format.md), [0013](0013-windows-first-v0.1.0-alpha.md)
 
 ## Context
@@ -41,7 +41,8 @@ socket on Windows.
 - `serapis-supervisor` and `serapis-cli` gain `#[cfg(windows)]` paths; the Unix path stays.
 - The named-pipe client opens the pipe path with `std::fs::OpenOptions`; the loopback TCP control
   socket uses `std::net`.
-- A one-frame round trip over each transport must pass before this ADR is Accepted.
+- The one-frame round trip over the Windows transport is `crates/serapis-supervisor/tests/windows_roundtrip.rs`: it uses the real named pipes and loopback TCP control socket with an in-process fake guest, and it passed on 2026-12-07. The Unix transport is unchanged and keeps its existing tests.
+- crosvm's own control socket (`--socket`) is a filesystem path on Unix but a named pipe (`\\.\pipe\...`) on Windows; a path there fails with `failed to create control server ... os error 123`, so the supervisor gives it a pipe name.
 
 ## Rejected alternatives
 
