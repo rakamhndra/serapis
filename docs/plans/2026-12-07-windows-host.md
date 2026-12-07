@@ -67,13 +67,30 @@ $exe = "$HOME\src\crosvm\target\release\crosvm.exe"
 A gfxstream build is the stretch goal, not a gate ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md));
 attempt it separately and record the outcome.
 
-## 5. Where the guest agent is built
+## 5. Build the boot disk and boot the guest
+
+Cuttlefish's `assemble_cvd` refuses to run without KVM, so on Windows the GPT disk is built from
+the extracted images by the standard-library tool `tools/m0/build_gpt_disk.py` (no WSL and no
+`sgdisk`). Prepare the two raw inputs and build the disk:
+
+```powershell
+# super.raw: 8 GiB raw (serapis-m0 image build writes it, or `simg2img super.img super.raw`)
+python tools\m0\build_gpt_disk.py --images cf-img --super super.raw --out gpt.raw
+```
+
+The tool writes all 19 by-name partitions, including `frp`, which `PersistentDataBlockService`
+opens at boot. `userdata` and `metadata` are left blank on purpose; the guest formats them on the
+first boot. Then boot with `run-mp` (the single-process `run --block` panics on Windows), an
+`initrd`, the M0 `--params`, port 19 named-pipe wired to `tools/m0/sensors_host_win.py`, and
+`--gpu backend=2d`. The guest reaches `sys.boot_completed=1`.
+
+## 6. Where the guest agent is built
 
 The Kotlin guest agent and the image tooling need Linux tooling and `mkfs.erofs`. The Windows
 host runs no Linux build; name a Linux build host (a WSL2 distribution is not enough for KVM, but
 it is enough for the APK and the image). Record that host in this file when it is chosen.
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
@@ -81,3 +98,6 @@ it is enough for the APK and the image). Record that host in this file when it i
 | `preflight` fails `cpu virtualization` | virtualization is off in firmware | enable VT-x in the UEFI settings |
 | crosvm stops at `no enabled hypervisor` | WHPX is not running for this process | confirm `HypervisorPresent=True` and run from a normal (non-sandboxed) shell |
 | `protoc` not found during the crosvm build | the composite-disk feature needs it (M0 finding) | install `protoc` and add it to `PATH` |
+| `system_server` is killed and zygote crash-loops, `Service PersistentDataBlockService init timeout` | the GPT has no `frp` partition, which the service opens at boot | build the disk with `tools/m0/build_gpt_disk.py`, which includes `frp` |
+| `vdc cryptfs init_user0` fails and the guest reboots into recovery, `init_user0_failed` | `userdata` was filled with the shipped `userdata.img`, an Android sparse image, not a filesystem | leave `userdata` blank; the guest formats it on first boot |
+| `run --block` panics at `src/sys/windows.rs:435` | the block device needs the broker on Windows | use `run-mp` |

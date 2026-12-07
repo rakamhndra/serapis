@@ -1,4 +1,4 @@
-# Windows boot spike (P0.5, partial)
+# Windows boot spike (P0.5)
 
 Date: 2026-12-07
 Host: Windows 10 22H2 (build 19045), Windows Hypervisor Platform on, crosvm 0.1.0 built from pin
@@ -9,7 +9,8 @@ Host: Windows 10 22H2 (build 19045), Windows Hypervisor Platform on, crosvm 0.1.
 | Item | Value |
 |---|---|
 | image | `aosp_cf_x86_64_only_phone-img-16968706` (extracted to `cf-img`) |
-| inputs | `serapis-m0 image build` produced `kernel.bin` (22,897,664 B), `initramfs.img` (43,029,520 B), `super.raw` (1,806,374,236 B) |
+| inputs | `serapis-m0 image build` produced `kernel.bin` (22,897,664 B), `initramfs.img` (43,029,520 B), `super.raw` (8,589,934,592 B) |
+| disk | one 12 GiB raw GPT built by `tools/m0/build_gpt_disk.py` |
 | gpu | `--gpu backend=2d` (the alpha display path) |
 
 ## Results
@@ -40,15 +41,12 @@ The guest's own log (hvc0) on the `run-mp` attempt:
    to run without KVM**. WSL2 on Windows 10 has no `/dev/kvm` (nested virtualization needs
    Windows 11), so the host cannot assemble them.
 
-So the spike's window item is half-proven (crosvm creates the 2D window) and the `boot_completed`
-item is blocked on the partition/GPT disk.
-
 ## Second attempt: a self-built GPT disk and the sensors pipes
 
 Because `assemble_cvd` refuses to run without KVM, the GPT was built by hand with `sgdisk`:
 
-- `simg2img` converted `super.img` (an Android sparse image, 8 GiB raw) and `userdata.img` to
-  raw; `serapis-m0 image build` had **not** expanded them (a defect, see below).
+- `simg2img` converted `super.img` (an Android sparse image, 8 GiB raw) to raw; `serapis-m0 image
+  build` had **not** expanded it (a defect, see below).
 - A 12 GiB disk with named partitions (`boot_a`, `init_boot_*`, `vendor_boot_*`, `vbmeta_*`,
   `super` 8 GiB, `userdata`, `metadata`) was written and its contents `dd`'d in.
 - The sensors ports 19 and 20 were wired to `type=namedpipe`
@@ -63,10 +61,7 @@ Result, booting `run-mp` with the full M0 `--params`:
 | first-stage mount | passed (metadata and super read) |
 | `zygote`, `SurfaceFlinger`, `system_server` | all started |
 | sensors HAL | answered: `list-sensors` replied with mask 0, then `time:` and `set-delay:` frames |
-| `sys.boot_completed=1` | **not reached**: `init` SIGKILLs `zygote` at about 223 s ("exited 4 times before boot completed", repeated), the M0 Windows zygote instability |
-
-So the disk, the GPU window, and the sensors path all work on Windows; the remaining blocker is
-zygote stability on WHPX, which is the same wall M0 recorded.
+| `sys.boot_completed=1` | **not reached**: `init` SIGKILLs `zygote` at about 223 s ("exited 4 times before boot completed", repeated) |
 
 ### Defect found
 
@@ -78,17 +73,68 @@ signature". Cause: `SPARSE_MAGIC` was `0xED26_FF3C`; the Android header
 Fixed with the correct constant and two guard tests; `image build` now writes an 8,589,934,592
 byte `super.raw`.
 
+## Third attempt: the missing `frp` partition (the M0 Windows wall)
+
+The "zygote instability" above was a symptom, not the cause. Reading one `system_server` start to
+its end showed the process is **SIGKILLed about 12 s after it is forked**, and the line before the
+kill is:
+
+```text
+Failure starting system services
+java.lang.IllegalStateException: Service PersistentDataBlockService init timeout
+```
+
+`PersistentDataBlockService` opens `/dev/block/by-name/frp`. The hand-built GPT had no `frp`
+partition, so the service waited for a device that never appeared, `system_server` failed to start
+its services and was killed, and `zygote` (whose only job is to host `system_server`) exited, which
+`init` reads as a crash loop.
+
+Adding one empty 1 MiB `frp` partition fixed it. On a clean first boot with the M0 `--params`:
+
+| Milestone | Result |
+|---|---|
+| `sys.boot_completed=1` | **reached** (actions processed at about 8 s of guest time) |
+| `update_engine` | `Boot completed, waiting on markBootSuccessful()` |
+| `CheckInBootCompletedReceiver` | `Received boot completed intent` |
+| `system_server` | alive and stable for the full 8 minute run; no SIGKILL |
+| zygote crash loop | gone |
+| remaining crash loop | only `vendor.threadnetwork_hal`, a peripheral Thread radio with no virtual hardware; it does not gate boot |
+
+The whole boot completes in about 8 s of guest time, and the window from the 2D backend is created
+as before.
+
+## The disk builder
+
+The hand-built GPT lived in a desktop script under the gitignored `run/` directory, so the fix was
+not reproducible. It is replaced by `tools/m0/build_gpt_disk.py`, a standard-library-only GPT
+writer that runs on Windows with no WSL and no `sgdisk`. It writes the same 19-partition disk the
+spike verified: `misc`, `boot_a`/`boot_b`, `init_boot_a`/`init_boot_b`, `vendor_boot_a`/`vendor_boot_b`,
+the five `vbmeta_*` pairs, `super` (8 GiB), `userdata` (2 GiB), `metadata`, and `frp`. Its tests are
+`tools/m0/test_build_gpt_disk.py`.
+
+| Check | Result |
+|---|---|
+| partition table | byte-identical to the hand-built disk (`sgdisk -p`, diff empty) |
+| fresh first boot | `sys.boot_completed=1` on a disk built only by the tool |
+
+`userdata` and `metadata` are left blank on purpose: the guest formats them on first boot. Writing
+the shipped `userdata.img` raw fails, because it is an Android sparse image whose first bytes are
+the `0xED26FF3A` magic, not a filesystem; the guest then cannot mount or format it, and
+`vdc cryptfs init_user0` fails with `Reboot into recovery, reason: init_user0_failed`. The blank
+partitions are what the first boot needs.
+
 ## Next
 
-- Build the GPT disk ourselves: create a GPT with the by-name partitions (`boot_a`, `boot_b`,
-  `init_boot_*`, `vendor_boot_*`, `vbmeta_*`, `super`, `userdata`, `metadata`, `misc`) from the
-  extracted images, using `sgdisk` or a Python GPT writer in WSL, then direct-boot with
-  `crosvm run-mp`; or
-- run the Cuttlefish assembly on a Linux host with KVM and copy the composite disks here.
+- Port `tools/m0/build_gpt_disk.py` into `serapis init`, so the image is assembled on the host with
+  no Cuttlefish and no KVM.
+- W2 onward (see the Windows plan): the control plane, the session window, and input.
+- Track `vendor.threadnetwork_hal` as a known peripheral gap; it does not gate the alpha.
 
 ## History
 
 | Date | Change |
 |---|---|
 | 2026-12-07 | First spike attempt: crosvm builds and runs; block needs `run-mp`; 2D window created; boot blocked on the GPT/composite disk. |
-| 2026-12-07 | Second attempt: self-built GPT disk boots to `system_server` and `SurfaceFlinger`; the sensors responder works over named pipes; `boot_completed` blocked on zygote instability (the M0 wall). |
+| 2026-12-07 | Second attempt: self-built GPT disk boots to `system_server` and `SurfaceFlinger`; the sensors responder works over named pipes; `boot_completed` blocked on the perceived zygote instability. |
+| 2026-12-07 | Third attempt: the blocker was the missing `frp` partition (`PersistentDataBlockService init timeout`); adding it reaches `sys.boot_completed=1`. |
+| 2026-12-07 | The disk builder moved into `tools/m0/build_gpt_disk.py` with tests; a fresh tool-built disk reaches `sys.boot_completed=1`. |

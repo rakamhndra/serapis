@@ -39,6 +39,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). During the d
 - Decision: **BYO-Play is not in v1** (purely Google-free); the BYO-Play script option is
   reviewed after M5.
 
+### Added
+
+- `tools/m0/build_gpt_disk.py`: a standard-library raw GPT disk builder for the Windows direct
+  boot, with tests. It runs on Windows with no WSL and no `sgdisk`, and replaces the desktop-only
+  `sgdisk` script.
+
 ### Changed
 
 - Windows audio is verified available inside crosvm (`win_audio`, Windows Core Audio, including
@@ -55,6 +61,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). During the d
 - M2 (Google layer) leaves the critical path; the execution order becomes M0 → M1 → M3 → M4 → M5.
 - M1 gains a developer bridge: `adb` over loopback, `logcat` streaming, fast reinstall, and a
   CLI for install/launch/screenshot.
+
+### Fixed
+
+- The WHPX boot reaches `sys.boot_completed=1`. The blocker was a missing `frp` partition, which
+  `PersistentDataBlockService` opens at boot; its absence timed the service out, `system_server`
+  was killed, and `zygote` appeared to crash-loop
+  ([spike evidence](docs/evidence/2026-12-07-windows-boot-spike.md)).
 
 ## [0.1.0] - 2026-12-01
 
