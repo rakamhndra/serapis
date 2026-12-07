@@ -17,12 +17,30 @@ EM_DASH = "\u2014"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
-def normalize(text: str) -> str:
+def _prose(text: str) -> str:
     text = text.replace(EN_DASH, "-")
-    text = re.sub(r"\|\s*\*\*" + EM_DASH + r"\*\*\s*\|", "| n/a |", text)
-    text = re.sub(r"\|\s*" + EM_DASH + r"\s*\|", "| n/a |", text)
+    # The lookahead leaves the closing `|` in place, so two adjacent empty cells do not share a
+    # delimiter and the cell count stays intact.
+    text = re.sub(r"\|\s*\*\*" + EM_DASH + r"\*\*\s*(?=\|)", "| n/a ", text)
+    text = re.sub(r"\|\s*" + EM_DASH + r"\s*(?=\|)", "| n/a ", text)
     text = text.replace(f" {EM_DASH} ", ": ")
     return text.replace(EM_DASH, "-")
+
+
+# Fenced blocks and inline spans are code, not prose: a dash inside a command or an expected
+# output must not be rewritten, the same way `tools/i18n_audit.py` masks code before scoring.
+CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+
+
+def normalize(text: str) -> str:
+    out = []
+    last = 0
+    for match in CODE.finditer(text):
+        out.append(_prose(text[last : match.start()]))
+        out.append(match.group(0))
+        last = match.end()
+    out.append(_prose(text[last:]))
+    return "".join(out)
 
 
 IGNORED_DIRS = {".git", "node_modules", "target", "build", "dist", "out", ".venv", "run"}

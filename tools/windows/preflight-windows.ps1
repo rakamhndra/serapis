@@ -31,9 +31,9 @@ function Find-Tool {
 }
 
 # OS: Windows 10 22H2 (build 19045) or newer.
-$os = Get-CimInstance Win32_OperatingSystem
-$build = [int]$os.BuildNumber
-Check 'os' ($build -ge 19045) ("Windows build {0}" -f $build)
+$os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+$build = if ($os) { [int]$os.BuildNumber } else { $null }
+Check 'os' ($null -ne $build -and $build -ge 19045) ("Windows build {0}" -f $(if ($null -ne $build) { $build } else { 'unknown (CIM query failed)' }))
 
 # Hypervisor: the Windows Hypervisor Platform must be running.
 $hv = (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
@@ -69,9 +69,10 @@ if (-not $sdk) {
     $candidate = Join-Path $localRoot 'android-sdk'
     if (Test-Path (Join-Path $candidate 'build-tools')) { $sdk = $candidate }
 }
-$hasBuildTools = [bool]($sdk -and (Test-Path (Join-Path $sdk 'build-tools')))
+$buildTools = if ($sdk) { Join-Path $sdk 'build-tools' } else { $null }
+$hasBuildTools = [bool]($buildTools -and (Get-ChildItem $buildTools -Filter '35.*' -ErrorAction SilentlyContinue))
 Check 'ANDROID_HOME' ([bool]$sdk) ($(if ($sdk) { $sdk } else { 'not set' }))
-Check 'build-tools 35' $hasBuildTools ($(if ($sdk) { Join-Path $sdk 'build-tools' } else { 'n/a' }))
+Check 'build-tools 35' $hasBuildTools ($(if ($buildTools) { $buildTools } else { 'n/a' }))
 
 if ($script:failed -gt 0) {
     Write-Host ("{0} check(s) failed" -f $script:failed)
