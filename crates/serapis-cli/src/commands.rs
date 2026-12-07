@@ -352,7 +352,9 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
     let supervisor = supervisor_binary()?;
     let crosvm = resolve_binary("SERAPIS_CROSVM", "crosvm.exe", "crosvm")?;
     let sensors_host = resolve_sensors_host()?;
-    let root = dir.join("run");
+    // The supervisor's `--root` is the data dir, so its `control.json` sits where the CLI looks
+    // for it (`control_path`) and its `state.json` matches `state_path`.
+    let root = dir.clone();
     std::fs::create_dir_all(&root)
         .map_err(|error| Failure::general(format!("cannot create {}: {error}", root.display())))?;
 
@@ -435,21 +437,66 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
     }
 }
 
-/// `session stop`: send the reserved supervisor-level method and expect an ok reply.
+/// `session stop`: a graceful stop over the control socket when the guest is ready, otherwise a
+/// termination of the supervisor tree, so no `crosvm` is left (acceptance row 9).
+///
+/// The control loop only runs after `boot_completed`, so before READY (for example while the
+/// guest agent is still Track A) the reserved method cannot be answered; the pid from the state
+/// file is the fallback.
 fn run_session_stop(cli: &Cli, control: &Path) -> Result<(), Failure> {
-    let response = call_named(control, 1, "session.stop", "{}", 5_000).map_err(from_client)?;
-    if !response.ok {
-        return Err(Failure::general(
-            response
-                .error
-                .unwrap_or_else(|| "the supervisor refused to stop".to_owned()),
-        ));
+    let dir = data_dir(cli);
+    let record = SessionRecord::read(&state_path(&dir)).ok();
+
+    match record.as_ref().map(|record| record.state) {
+        None => {}
+        Some(State::Ready) => {
+            let response =
+                call_named(control, 1, "session.stop", "{}", 5_000).map_err(from_client)?;
+            if !response.ok {
+                return Err(Failure::general(
+                    response
+                        .error
+                        .unwrap_or_else(|| "the supervisor refused to stop".to_owned()),
+                ));
+            }
+        }
+        Some(_) => {
+            if let Some(record) = &record {
+                terminate_tree(record.pid)?;
+            }
+        }
     }
+
     if cli.json {
         println!("{}", serde_json::json!({ "state": "stopping" }));
     } else {
         println!("stopping");
     }
+    Ok(())
+}
+
+/// Stop the supervisor and everything it spawned, by pid.
+#[cfg(windows)]
+fn terminate_tree(pid: u32) -> Result<(), Failure> {
+    let status = ProcessCommand::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .status()
+        .map_err(|error| Failure::general(format!("cannot run taskkill: {error}")))?;
+    if !status.success() {
+        return Err(Failure::general(format!(
+            "taskkill failed for pid {pid} (the session may already be stopped)"
+        )));
+    }
+    Ok(())
+}
+
+/// Stop the supervisor and everything it spawned, by pid.
+#[cfg(unix)]
+fn terminate_tree(pid: u32) -> Result<(), Failure> {
+    ProcessCommand::new("kill")
+        .arg(pid.to_string())
+        .status()
+        .map_err(|error| Failure::general(format!("cannot run kill: {error}")))?;
     Ok(())
 }
 

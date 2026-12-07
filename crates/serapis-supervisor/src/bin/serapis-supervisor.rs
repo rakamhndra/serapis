@@ -19,7 +19,7 @@ use serapis_supervisor::run::{Outcome, RunConfig, run_with_states};
 use serapis_supervisor::token;
 use serapis_supervisor::transport::{self, TransportOpts};
 use serapis_vmm_control::{ControlError, VmmControl};
-use tokio::sync::watch;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// The binary never receives an idle or wake request yet, so the guest control is unused.
 struct NoopControl;
@@ -206,6 +206,9 @@ impl Args {
     }
 }
 
+/// How many times the supervisor re-spawns the guest before it gives up and reports `failed`.
+const MAX_RESTARTS: u32 = 3;
+
 #[tokio::main]
 async fn main() -> ExitCode {
     match serve().await {
@@ -231,30 +234,46 @@ async fn serve() -> Result<Outcome, Box<dyn std::error::Error>> {
     };
 
     // The state file lets the CLI and the shell report the VM lifecycle without the guest agent.
-    let (state_tx, state_rx) = watch::channel(State::Cold);
+    // An unbounded channel, not a `watch`: every transition must be written, and a `watch` would
+    // coalesce a fast restart into no visible change.
+    let (state_tx, state_rx) = unbounded_channel();
+    let _ = state_tx.send(State::Cold);
     tokio::spawn(write_states(
         state_rx,
         args.root.join("state.json"),
         std::process::id(),
     ));
 
-    // spawn -> run, restarting on a watchdog restart or a link death (design W3 section 5).
+    // spawn -> run, restarting on a watchdog restart or a link death (design W3 section 5), up to
+    // `MAX_RESTARTS` times so a persistent failure ends as `failed` instead of a loop.
+    let mut restarts = 0u32;
     loop {
-        match run_once(&args, token, &state_tx).await {
-            Ok(Outcome::Restart) => {
-                eprintln!("serapis-supervisor: restarting the guest");
-                continue;
-            }
+        let result = run_once(&args, token, &state_tx).await;
+        match result {
             Ok(Outcome::Shutdown) => return Ok(Outcome::Shutdown),
-            Err(error) => return Err(error),
+            Ok(Outcome::Restart) => {
+                if restarts >= MAX_RESTARTS {
+                    return Ok(Outcome::Restart);
+                }
+            }
+            Err(error) => {
+                if restarts >= MAX_RESTARTS {
+                    let _ = state_tx.send(State::Failed);
+                    return Err(error);
+                }
+            }
         }
+        restarts += 1;
+        let _ = state_tx.send(State::Restarting);
+        eprintln!("serapis-supervisor: restarting the guest ({restarts}/{MAX_RESTARTS})");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 }
 
 async fn run_once(
     args: &Args,
     token: u64,
-    state_tx: &watch::Sender<State>,
+    state_tx: &UnboundedSender<State>,
 ) -> Result<Outcome, Box<dyn std::error::Error>> {
     let opts = TransportOpts {
         root: args.root.clone(),
@@ -386,15 +405,10 @@ async fn run_once(
     }
 }
 
-/// Writes the session state file on every change, so a reader never sees a stale state.
-async fn write_states(mut rx: watch::Receiver<State>, path: PathBuf, pid: u32) {
-    let mut current = *rx.borrow();
-    let _ = SessionRecord::now(current, pid).write(&path);
-    while rx.changed().await.is_ok() {
-        let next = *rx.borrow();
-        if next != current {
-            current = next;
-            let _ = SessionRecord::now(current, pid).write(&path);
-        }
+/// Writes the session state file on every transition, so a reader sees the lifecycle, including a
+/// restart, without a coalesced gap.
+async fn write_states(mut rx: UnboundedReceiver<State>, path: PathBuf, pid: u32) {
+    while let Some(state) = rx.recv().await {
+        let _ = SessionRecord::now(state, pid).write(&path);
     }
 }

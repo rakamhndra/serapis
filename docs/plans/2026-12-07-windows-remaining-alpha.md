@@ -49,14 +49,14 @@ infrastructure task with a short runbook.
 already downloads and verifies; the command is not wired. `session start` depends on it. Design
 needed: light (the CLI surface is in `cli.md`).
 
-## Track C: W3 session lifecycle, window, input (rows 4, 9, 10)
+## Track C: W3 session lifecycle, window, input (rows 4, 9, 10) — done 2026-12-07
 
-The biggest host-code track. `session start/stop` parse but have no handler; the supervisor is
-launched by hand today. Needs: a supervisor launch/stop from the CLI or shell; the egui window
-showing the guest surface (frame blit) and forwarding input; a clean stop that leaves no crosvm;
-recovery when the VM dies. Open design decisions (owner of the window, frame path, input mapping,
-stop semantics, Material You theming) mean this needs its own design spec first. Design needed:
-yes.
+Implemented: `session start/stop`, the `state.json` lifecycle file, the bounded restart loop,
+crosvm's guest window (`--display-window-keyboard/mouse`), and the Material You shell. Rows 4, 9
+and 10 pass live. Design and evidence:
+[W3 design](2026-12-07-windows-w3-session-window.md),
+[W3 evidence](../evidence/2026-12-07-windows-w3-session-window.md). A stable READY still waits on
+Track A.
 
 ## Track D: W4 apps (rows 5-8)
 
@@ -72,10 +72,9 @@ Design needed: no (the packaging plan is in the Windows plan section 10).
 
 ## Recommended sequence
 
-1. **C now** (design spec, then task-level plan, then build): it is fully doable on this host, it
-   has the most product value, and it is the largest risk.
-2. **A in parallel** (infrastructure): arrange the Linux build host so the agent is ready when C
-   finishes.
+1. **C is done** (2026-12-07).
+2. **A next** (infrastructure): the guest agent unblocks a real `status`, READY, and rows 5-7; the
+   Linux build host is the dependency.
 3. **B**, then **D** (D needs A and C), then **E**.
 
 The immediate next action is a design pass on W3 (Track C): the window/frame/input decisions, the

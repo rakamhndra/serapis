@@ -12,8 +12,8 @@ use crate::state::State;
 
 /// The session config file, under the data dir.
 pub const SESSION_CONFIG_FILE: &str = "session.json";
-/// The state file, under the data dir's `run` directory.
-pub const STATE_FILE: &str = "run/state.json";
+/// The state file, under the data dir (the supervisor's `--root`).
+pub const STATE_FILE: &str = "state.json";
 
 /// What `session start` needs to build the supervisor command line.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

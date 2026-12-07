@@ -49,6 +49,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). During the d
   `getrandom` session token, and a platform-agnostic binary; `serapis-cli` reaches the supervisor
   over a loopback TCP control socket that authenticates with the token. The Unix control path is
   unchanged ([ADR-0014](docs/adr/0014-windows-transport.md)).
+- The session lifecycle and shell run on Windows (W3): `serapis session start/stop` and
+  `serapis status` drive a `state.json` lifecycle file; the supervisor restarts crosvm on a link
+  death or a watchdog restart; `serapis-hypervisor` emits crosvm's window and input-capture flags;
+  and `serapis-shell` is a Material You status and controls window. Rows 4, 9 and 10 of the alpha
+  acceptance pass live ([W3 evidence](docs/evidence/2026-12-07-windows-w3-session-window.md)).
 
 ### Changed
 

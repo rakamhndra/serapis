@@ -1,6 +1,7 @@
 # Windows plan W3: session, window and input
 
-**Status:** design, not yet implemented. Track C of the
+**Status:** implemented (2026-12-07); see the
+[evidence](../evidence/2026-12-07-windows-w3-session-window.md). Track C of the
 [remaining-alpha plan](2026-12-07-windows-remaining-alpha.md) and Phase W3 of the
 [Windows plan](2026-12-07-windows-v0.1.0-alpha.md).
 
@@ -56,10 +57,10 @@ the shared control client.
 | Command | Behaviour |
 |---|---|
 | `serapis session start` | read `<data-dir>/session.toml`, resolve the supervisor binary (a sibling of `serapis`, overridable for tests), assemble its command line, spawn it detached, and return once `<data-dir>/run/session.json` reports the VM `running` (crosvm spawned and the transport connected). It does not wait for READY. |
-| `serapis session stop` | send the reserved method `session.stop` on the control socket; the supervisor kills crosvm, replies, and exits. No `crosvm` is left. |
+| `serapis session stop` | when the state is `ready`, send the reserved method `session.stop` on the control socket; the supervisor kills crosvm, replies, and exits. Otherwise the control loop is not running (it starts after `boot_completed`), so terminate the supervisor tree by the pid in `state.json`. Either way no `crosvm` is left. |
 | `serapis status --json` | read `<data-dir>/run/session.json` and report `{state, pid, updated_ms}` (row 10); when the state is `ready` and the agent answers, add the `getStatus` fields. |
 
-**State file.** The supervisor writes `<data-dir>/run/session.json` atomically (write then rename)
+**State file.** The supervisor writes `<data-dir>/state.json` atomically (write then rename)
 on every transition, carrying the supervisor state machine's state
 (`crates/serapis-core/src/state.rs`, lowercased: `booting`, `ready`, `restarting`, `stopping`,
 `failed`) plus its PID and a timestamp. The CLI and the shell read it, so `status` and the shell
@@ -76,7 +77,7 @@ guest window still opens and shows the surface during boot.
 
 ## 6. Config and data dir
 
-The supervisor keeps its flag interface. `session start` reads a small `<data-dir>/session.toml`:
+The supervisor keeps its flag interface. `session start` reads a small `<data-dir>/session.json`:
 
 | Key | Meaning |
 |---|---|

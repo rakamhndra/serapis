@@ -9,7 +9,7 @@ use serapis_agent_protocol::Kind;
 use serapis_core::state::State;
 use serapis_vmm_control::VmmControl;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::watch;
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::driver::{Driver, DriverConfig, Step};
 use crate::link::{LinkError, read_frame};
@@ -89,7 +89,7 @@ pub async fn run_with_states<R, E, C, L>(
     control: C,
     clients: &mut tokio::sync::mpsc::Receiver<L>,
     config: RunConfig,
-    states: Option<watch::Sender<State>>,
+    states: Option<UnboundedSender<State>>,
 ) -> Result<Outcome, RunError>
 where
     R: AsyncRead + AsyncWrite + Unpin,
