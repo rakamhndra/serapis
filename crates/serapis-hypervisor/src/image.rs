@@ -301,7 +301,17 @@ pub fn cpio_length(data: &[u8]) -> Result<usize, String> {
         };
         pos = align4(name_end);
         if name == b"TRAILER!!!" {
-            return Ok(align4(pos.saturating_add(filesize)));
+            // The trailer carries no data, so its `filesize` field is not part of the archive.
+            // `pos` is already the aligned end of the trailer name, which is the archive length.
+            // Bound it: a truncated archive must be an error here, not an out-of-range length
+            // that a caller slicing `data[..length]` would panic on.
+            if pos > data.len() {
+                return Err(std::format!(
+                    "trailer ends at {pos}, past the {} byte input",
+                    data.len()
+                ));
+            }
+            return Ok(pos);
         }
         pos = align4(pos.saturating_add(filesize));
     }
@@ -1322,6 +1332,18 @@ mod tests {
         let archive = cpio(&[("init", b"x")], false);
         let error = cpio_length(&archive[..120]).unwrap_err();
         assert!(error.contains("trailer"), "{error}");
+    }
+
+    #[test]
+    fn cpio_length_never_returns_more_than_the_buffer() {
+        // A truncated archive must be an error, never a length past the buffer: the caller slices
+        // `data[..length]`, so an out-of-range length would panic instead of a build error.
+        let archive = cpio(&[("init", b"x")], false);
+        for cut in 0..archive.len() {
+            if let Ok(length) = cpio_length(&archive[..cut]) {
+                assert!(length <= cut, "length {length} exceeds buffer {cut}");
+            }
+        }
     }
 
     #[test]

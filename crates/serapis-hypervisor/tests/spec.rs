@@ -484,6 +484,25 @@ fn whpx_uses_the_multiprocess_runner() {
 }
 
 #[test]
+fn linux_only_display_flags_are_rejected_on_whpx() {
+    // `--x-display` and `--disable-sandbox` are Linux-only; on WHPX they would produce an argv
+    // the Windows parser rejects, so validate must catch them like shared-dir and default audio.
+    let mut whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
+    whpx.x_display = Some(":99".to_owned());
+    whpx.disable_sandbox = true;
+
+    let violations = whpx.validate();
+    assert!(
+        violations.contains(&Violation::XDisplayNeedsUnix),
+        "{violations:?}"
+    );
+    assert!(
+        violations.contains(&Violation::SandboxNeedsUnix),
+        "{violations:?}"
+    );
+}
+
+#[test]
 fn display_input_emits_the_window_capture_flags() {
     let mut spec = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
     assert!(

@@ -218,6 +218,10 @@ pub enum Violation {
     SharedDirNeedsUnix,
     /// `--virtio-snd backend=file` is a Linux backend; Windows audio is v1.5.
     AudioNeedsUnix,
+    /// `--x-display` is Linux-only (`crosvm-flags.md` section 6).
+    XDisplayNeedsUnix,
+    /// `--disable-sandbox` is Linux-only (`crosvm-flags.md` section 6).
+    SandboxNeedsUnix,
     /// The path is used inside a comma-separated `key=value` list.
     PathNotEncodable,
 }
@@ -371,6 +375,15 @@ impl LaunchSpec {
         // Windows audio is `backend=winaudio` and arrives in v1.5 (ADR-0011).
         if self.backend == Backend::Whpx && self.audio == Some(AudioMode::Default) {
             out.push(Violation::AudioNeedsUnix);
+        }
+
+        // `--x-display` and `--disable-sandbox` are Linux-only (`crosvm-flags.md` section 6);
+        // passing them on WHPX produces an argv the Windows parser rejects.
+        if self.backend == Backend::Whpx && self.x_display.is_some() {
+            out.push(Violation::XDisplayNeedsUnix);
+        }
+        if self.backend == Backend::Whpx && self.disable_sandbox {
+            out.push(Violation::SandboxNeedsUnix);
         }
 
         // `--block` and `--serial` embed the path inside a comma-separated list.
