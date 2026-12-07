@@ -53,6 +53,10 @@ pub struct App {
     profile: Option<String>,
     package: String,
     message: String,
+    /// The result channel of an in-flight action, so the UI thread never blocks on the control
+    /// socket (`serapis_cli::client::call` can wait up to 40 s). While this is `Some`, one action
+    /// is running and the buttons are disabled.
+    pending: Option<std::sync::mpsc::Receiver<String>>,
 }
 
 impl Default for App {
@@ -65,6 +69,33 @@ impl Default for App {
             profile: None,
             package: String::new(),
             message: String::new(),
+            pending: None,
+        }
+    }
+}
+
+/// Drain a finished action's result into `message`, once. Returns whether a result was applied.
+///
+/// The work runs on a worker thread and sends a single message, so the UI thread only ever polls;
+/// a channel that closes without sending (the worker panicked) is reported instead of hanging.
+fn poll_pending(
+    pending: &mut Option<std::sync::mpsc::Receiver<String>>,
+    message: &mut String,
+) -> bool {
+    let Some(receiver) = pending else {
+        return false;
+    };
+    match receiver.try_recv() {
+        Ok(done) => {
+            *message = done;
+            *pending = None;
+            true
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => false,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            *message = "the action stopped before it answered".to_owned();
+            *pending = None;
+            true
         }
     }
 }
@@ -82,43 +113,71 @@ impl App {
         serapis_cli::commands::default_control_path()
     }
 
-    fn launch(&mut self) {
+    fn launch(&mut self, ctx: &egui::Context) {
         let request = Request {
             id: 2,
             method: Method::LaunchApp,
             params: serde_json::json!({ "package": self.package }).to_string(),
             deadline_ms: 30_000,
         };
-        self.message = match serapis_cli::client::call(&self.control(), &request) {
-            Ok(response) if response.ok => format!("launched {}", self.package),
-            Ok(response) => response.error.unwrap_or_else(|| "launch failed".to_owned()),
-            Err(error) => error.to_string(),
-        };
+        let control = self.control();
+        let package = self.package.clone();
+        self.message = "launching...".to_owned();
+        self.run_async(ctx, move || {
+            match serapis_cli::client::call(&control, &request) {
+                Ok(response) if response.ok => format!("launched {package}"),
+                Ok(response) => response.error.unwrap_or_else(|| "launch failed".to_owned()),
+                Err(error) => error.to_string(),
+            }
+        });
     }
 
-    fn shot(&mut self) {
+    fn shot(&mut self, ctx: &egui::Context) {
         let request = Request {
             id: 3,
             method: Method::GetScreenshot,
             params: serde_json::json!({ "package": self.package }).to_string(),
             deadline_ms: 5_000,
         };
+        let control = self.control();
         let output = self.data_dir.join("shot.png");
-        self.message = match serapis_cli::client::call(&self.control(), &request) {
-            Ok(response) if response.ok => {
-                match serapis_cli::commands::decode_screenshot(&response) {
-                    Ok(png) => match std::fs::write(&output, &png) {
-                        Ok(()) => format!("saved {} ({} bytes)", output.display(), png.len()),
-                        Err(error) => format!("cannot write {}: {error}", output.display()),
-                    },
-                    Err(error) => error,
+        self.message = "capturing...".to_owned();
+        self.run_async(ctx, move || {
+            match serapis_cli::client::call(&control, &request) {
+                Ok(response) if response.ok => {
+                    match serapis_cli::commands::decode_screenshot(&response) {
+                        Ok(png) => match std::fs::write(&output, &png) {
+                            Ok(()) => format!("saved {} ({} bytes)", output.display(), png.len()),
+                            Err(error) => format!("cannot write {}: {error}", output.display()),
+                        },
+                        Err(error) => error,
+                    }
                 }
+                Ok(response) => response
+                    .error
+                    .unwrap_or_else(|| "screenshot failed".to_owned()),
+                Err(error) => error.to_string(),
             }
-            Ok(response) => response
-                .error
-                .unwrap_or_else(|| "screenshot failed".to_owned()),
-            Err(error) => error.to_string(),
-        };
+        });
+    }
+
+    /// Run `work` on a worker thread and wake the UI when it finishes.
+    ///
+    /// `client::call` can block on the control socket for up to 40 s; running it on the UI thread
+    /// would freeze the window and make it "not responding". The result comes back over a channel
+    /// the frame polls ([`poll_pending`]), so the window keeps repainting while it waits.
+    fn run_async<F>(&mut self, ctx: &egui::Context, work: F)
+    where
+        F: FnOnce() -> String + Send + 'static,
+    {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(work());
+            // The UI only polls; this repaint is what makes the result appear.
+            ctx.request_repaint();
+        });
+        self.pending = Some(receiver);
     }
 }
 
@@ -129,6 +188,8 @@ impl eframe::App for App {
             self.theme_applied = true;
             self.refresh();
         }
+        // Pick up a finished background action; the worker requested a repaint when it sent.
+        poll_pending(&mut self.pending, &mut self.message);
         let error = crate::theme::roles(self.dark).error;
         let failed = self
             .state
@@ -172,11 +233,19 @@ impl eframe::App for App {
             ui.label("Application");
             ui.add(TextEdit::singleline(&mut self.package).hint_text("package name"));
             ui.horizontal(|ui| {
-                if ui.button("Launch").clicked() && !self.package.is_empty() {
-                    self.launch();
+                // One control call at a time: the buttons stay disabled until the worker answers.
+                let can_run = !self.package.is_empty() && self.pending.is_none();
+                if ui
+                    .add_enabled(can_run, egui::Button::new("Launch"))
+                    .clicked()
+                {
+                    self.launch(ctx);
                 }
-                if ui.button("Screenshot").clicked() && !self.package.is_empty() {
-                    self.shot();
+                if ui
+                    .add_enabled(can_run, egui::Button::new("Screenshot"))
+                    .clicked()
+                {
+                    self.shot(ctx);
                 }
                 if ui
                     .button(if self.dark { "Light" } else { "Dark" })
@@ -253,5 +322,38 @@ mod tests {
             map_pointer(pos2(370.0, 660.0), rect, (720, 1280)),
             Some((360, 640))
         );
+    }
+
+    #[test]
+    fn a_pending_action_is_polled_once() {
+        let mut pending = None;
+        let mut message = String::new();
+        assert!(!poll_pending(&mut pending, &mut message), "nothing pending");
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        pending = Some(receiver);
+        assert!(!poll_pending(&mut pending, &mut message), "still running");
+        assert!(message.is_empty());
+
+        sender.send("launched com.example".to_owned()).unwrap();
+        assert!(poll_pending(&mut pending, &mut message));
+        assert_eq!(message, "launched com.example");
+        assert!(pending.is_none(), "the channel is consumed once");
+        assert!(
+            !poll_pending(&mut pending, &mut message),
+            "no second result"
+        );
+    }
+
+    #[test]
+    fn a_closed_worker_channel_reports_instead_of_hanging() {
+        let (sender, receiver) = std::sync::mpsc::channel::<String>();
+        let mut pending = Some(receiver);
+        let mut message = String::new();
+        drop(sender);
+
+        assert!(poll_pending(&mut pending, &mut message));
+        assert!(pending.is_none());
+        assert!(message.contains("stopped"), "{message}");
     }
 }
