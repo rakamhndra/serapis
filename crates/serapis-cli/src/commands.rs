@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use serapis_agent_protocol::rpc::{Method, Request, Response};
 use serapis_core::error::AppError;
-use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
+use serapis_core::session::{
+    SessionConfig, SessionFileError, SessionRecord, config_path, state_path,
+};
 use serapis_core::state::State;
 
 use crate::cli::{AppCommand, Cli, Command, SessionCommand};
@@ -437,6 +439,39 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
     }
 }
 
+/// What `session stop` should do with the recorded session, decided from the state file alone.
+#[derive(Debug, PartialEq, Eq)]
+enum StopPlan {
+    /// No session is recorded; the stop is a no-op.
+    Nothing,
+    /// The guest is ready; ask the supervisor to stop over the control socket.
+    Graceful,
+    /// The guest is not ready; terminate the supervisor tree by pid.
+    Terminate(u32),
+}
+
+/// Decide how to stop, from the state file alone.
+///
+/// A *missing* file means there is no session, so the stop is idempotent. A file that exists but
+/// cannot be read or decoded is an error: reporting "stopping" and exiting 0 there would claim the
+/// VM was stopped while it keeps running, which acceptance row 9 forbids.
+fn stop_plan(state_file: &Path) -> Result<StopPlan, Failure> {
+    match SessionRecord::read(state_file) {
+        Ok(record) => Ok(match record.state {
+            State::Ready => StopPlan::Graceful,
+            _ => StopPlan::Terminate(record.pid),
+        }),
+        Err(SessionFileError::Read { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(StopPlan::Nothing)
+        }
+        Err(error) => Err(Failure::general(format!(
+            "cannot read the session state: {error}"
+        ))),
+    }
+}
+
 /// `session stop`: a graceful stop over the control socket when the guest is ready, otherwise a
 /// termination of the supervisor tree, so no `crosvm` is left (acceptance row 9).
 ///
@@ -445,11 +480,9 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
 /// file is the fallback.
 fn run_session_stop(cli: &Cli, control: &Path) -> Result<(), Failure> {
     let dir = data_dir(cli);
-    let record = SessionRecord::read(&state_path(&dir)).ok();
-
-    match record.as_ref().map(|record| record.state) {
-        None => {}
-        Some(State::Ready) => {
+    match stop_plan(&state_path(&dir))? {
+        StopPlan::Nothing => {}
+        StopPlan::Graceful => {
             let response =
                 call_named(control, 1, "session.stop", "{}", 5_000).map_err(from_client)?;
             if !response.ok {
@@ -460,11 +493,7 @@ fn run_session_stop(cli: &Cli, control: &Path) -> Result<(), Failure> {
                 ));
             }
         }
-        Some(_) => {
-            if let Some(record) = &record {
-                terminate_tree(record.pid)?;
-            }
-        }
+        StopPlan::Terminate(pid) => terminate_tree(pid)?,
     }
 
     if cli.json {
@@ -576,5 +605,49 @@ mod tests {
         assert_eq!(gpu_argument("none"), None);
         // An unknown mode falls back to the guest 2D path.
         assert!(gpu_argument("whatever").unwrap().contains("backend=2d"));
+    }
+
+    fn state_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("serapis-cli-stop-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_missing_state_file_plans_no_stop() {
+        let dir = state_dir("missing");
+        assert_eq!(stop_plan(&state_path(&dir)).unwrap(), StopPlan::Nothing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_state_file_is_an_error_not_a_silent_stop() {
+        let dir = state_dir("corrupt");
+        let path = state_path(&dir);
+        std::fs::write(&path, b"{ not json").unwrap();
+        assert!(stop_plan(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_ready_record_plans_a_graceful_stop() {
+        let dir = state_dir("ready");
+        let path = state_path(&dir);
+        SessionRecord::now(State::Ready, 4242).write(&path).unwrap();
+        assert_eq!(stop_plan(&path).unwrap(), StopPlan::Graceful);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_not_ready_record_plans_a_termination_by_pid() {
+        let dir = state_dir("booting");
+        let path = state_path(&dir);
+        SessionRecord::now(State::Booting, 4242)
+            .write(&path)
+            .unwrap();
+        assert_eq!(stop_plan(&path).unwrap(), StopPlan::Terminate(4242));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
