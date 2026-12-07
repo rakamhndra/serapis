@@ -57,10 +57,33 @@ pub enum RpcError {
     Json(#[from] serde_json::Error),
     #[error("wrong frame kind: {0}")]
     WrongKind(Kind),
+    #[error("inconsistent response: {0}")]
+    Inconsistent(&'static str),
     #[error(transparent)]
     Encode(#[from] crate::EncodeError),
     #[error("{0} trailing bytes after the frame")]
     TrailingBytes(usize),
+}
+
+impl Response {
+    /// Enforce the envelope invariant at the trust boundary.
+    ///
+    /// A guest is untrusted input, so a self-inconsistent response (`ok` with an `error`, no
+    /// `ok` without one, or a `result` on a failure) is rejected here rather than trusted via
+    /// [`Response::ok`] downstream.
+    fn check(&self) -> Result<(), RpcError> {
+        if self.ok == self.error.is_some() {
+            return Err(RpcError::Inconsistent(
+                "ok must be true exactly when error is absent",
+            ));
+        }
+        if !self.ok && self.result.is_some() {
+            return Err(RpcError::Inconsistent(
+                "a failed response must not carry a result",
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub fn encode_request(request: &Request) -> Result<Vec<u8>, RpcError> {
@@ -93,5 +116,7 @@ pub fn decode_response(bytes: &[u8]) -> Result<Response, RpcError> {
     if frame.kind != Kind::RpcResponse {
         return Err(RpcError::WrongKind(frame.kind));
     }
-    Ok(serde_json::from_slice(&frame.payload)?)
+    let response: Response = serde_json::from_slice(&frame.payload)?;
+    response.check()?;
+    Ok(response)
 }
