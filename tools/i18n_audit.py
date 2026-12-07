@@ -61,8 +61,10 @@ def main() -> int:
 
         try:
             t = p.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
-            # A generated or binary file that slipped past the filters is not prose.
+        except (UnicodeDecodeError, OSError) as exc:
+            # Report the skip: `tools/check_docs.py` only enforces UTF-8 on some suffixes, so a
+            # mis-encoded prose file would otherwise escape both checks silently.
+            print(f"skipped {key}: {exc}", file=sys.stderr)
             continue
         n = score(t)
         if n >= 5:
