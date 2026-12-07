@@ -290,7 +290,10 @@ fn run_assess(args: &[String]) -> ExitCode {
     }
 
     evidence.log = &log;
-    evidence.guest_booted = probe::log_shows_boot(&log);
+    // Match the strength of the `--booted` gate above: a bare marker is not enough, because
+    // SurfaceFlinger appears in a non-booting comparison log. The inferred boot state must also
+    // see the zygote trace, or omitting `--booted` would reach the same false pass.
+    evidence.guest_booted = probe::log_shows_boot(&log) && log.contains("zygote");
     evidence.screenshot_nonblank = screencap_claimed;
 
     let verdict = probe::assess(&evidence);

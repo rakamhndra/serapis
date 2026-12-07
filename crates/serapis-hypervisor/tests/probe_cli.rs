@@ -84,6 +84,18 @@ fn a_fully_substantiated_run_still_passes() {
 }
 
 #[test]
+fn an_inferred_boot_without_a_zygote_trace_is_not_a_pass() {
+    // Omitting `--booted` must not reach a pass from a SurfaceFlinger-only log: that is the same
+    // false positive the `--booted` gate rejects.
+    const SURFACEFLINGER_ONLY: &str = "init: starting service 'surfaceflinger'\n";
+
+    let (code, out) = assess(SURFACEFLINGER_ONLY, &["--screencap", "--frames", "1"]);
+
+    assert_ne!(code, 0, "a SurfaceFlinger-only log must not pass: {out}");
+    assert!(!out.contains("hypothesis: pass"), "{out}");
+}
+
+#[test]
 fn an_honest_non_pass_is_still_reported() {
     let (code, out) = assess(BOOTED_LOG, &["--booted", "--screencap", "--frames", "0"]);
 
