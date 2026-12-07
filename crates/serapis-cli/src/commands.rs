@@ -354,6 +354,10 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
     let supervisor = supervisor_binary()?;
     let crosvm = resolve_binary("SERAPIS_CROSVM", "crosvm.exe", "crosvm")?;
     let sensors_host = resolve_sensors_host()?;
+    // Sensors are required for `boot_completed` (M0 evidence), so a missing responder script must
+    // fail here with a clear prerequisite error rather than let the supervisor spawn `python` on a
+    // path that does not exist and leave the session waiting to a timeout.
+    require_file(&sensors_host, "the sensors host script")?;
     // The supervisor's `--root` is the data dir, so its `control.json` sits where the CLI looks
     // for it (`control_path`) and its `state.json` matches `state_path`.
     let root = dir.clone();
@@ -589,6 +593,18 @@ fn resolve_sensors_host() -> Result<PathBuf, Failure> {
     )
 }
 
+/// Fail with a prerequisite error when a file the run needs is not there.
+fn require_file(path: &Path, what: &str) -> Result<(), Failure> {
+    if path.is_file() {
+        Ok(())
+    } else {
+        Err(Failure::new(
+            AppError::Prerequisite,
+            format!("{what} is missing at {}", path.display()),
+        ))
+    }
+}
+
 fn sibling_binary(name: &str) -> Result<PathBuf, Failure> {
     let exe = std::env::current_exe()
         .map_err(|error| Failure::general(format!("cannot find this executable: {error}")))?;
@@ -675,6 +691,17 @@ mod tests {
             .write(&path)
             .unwrap();
         assert_eq!(stop_plan(&path).unwrap(), StopPlan::Terminate(4242));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_required_file_is_a_prerequisite_error() {
+        let dir = state_dir("require");
+        let script = dir.join("sensors_host_win.py");
+        assert!(require_file(&script, "the sensors host script").is_err());
+
+        std::fs::write(&script, b"#!/usr/bin/env python\n").unwrap();
+        assert!(require_file(&script, "the sensors host script").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
