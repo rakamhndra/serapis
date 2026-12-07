@@ -70,10 +70,13 @@ zygote stability on WHPX, which is the same wall M0 recorded.
 
 ### Defect found
 
-`serapis-m0 image build` reports "super.img expanded to a raw block device image" but writes
+`serapis-m0 image build` reports "super.img expanded to a raw block device image" but wrote
 `super.raw` at the sparse size (1,806,374,236 B) instead of the 8 GiB raw size, so a downstream
-direct boot reads a sparse image as if raw and `liblp` fails with "invalid geometry magic
-signature". The build should run the sparse expansion it already implements.
+direct boot read a sparse image as if raw and `liblp` failed with "invalid geometry magic
+signature". Cause: `SPARSE_MAGIC` was `0xED26_FF3C`; the Android header
+(`system/core/libsparse/sparse_format.h`) uses `0xED26_FF3A`, so the sparse branch never ran.
+Fixed with the correct constant and two guard tests; `image build` now writes an 8,589,934,592
+byte `super.raw`.
 
 ## Next
 

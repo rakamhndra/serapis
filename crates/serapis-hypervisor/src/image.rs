@@ -41,8 +41,9 @@ const LZ4_LEGACY: &[u8] = b"\x02\x21\x4c\x18";
 /// `4 MiB + 4 MiB / 255 + 16`.
 const LZ4_MAX_BLOCK: usize = 4_210_768;
 
-/// First bytes of a sparse (Android ext4) image.
-const SPARSE_MAGIC: u32 = 0xED26_FF3C;
+/// First bytes of a sparse (Android ext4) image: `SPARSE_HEADER_MAGIC` in
+/// `system/core/libsparse/sparse_format.h`.
+const SPARSE_MAGIC: u32 = 0xED26_FF3A;
 
 /// Trailer the kernel bootconfig parser requires at the end of an initrd.
 const BOOTCONFIG_TRAILER: &[u8] = b"#BOOTCONFIG\n";
@@ -1649,6 +1650,39 @@ kernel.vmw_vsock_virtio_transport_common.virtio_transport_max_vsock_pkt_buf_size
             out.extend_from_slice(body);
         }
         out
+    }
+
+    #[test]
+    fn the_sparse_magic_is_the_android_format_value() {
+        // `SPARSE_HEADER_MAGIC` in `system/core/libsparse/sparse_format.h`. The bytes on disk are
+        // `3a ff 26 ed`; a wrong constant made `image build` copy a sparse `super.img` verbatim.
+        assert_eq!(SPARSE_MAGIC, 0xed26_ff3a);
+    }
+
+    #[test]
+    fn a_real_sparse_header_is_recognised_and_expanded() {
+        // The header written with the literal Android magic, not the constant, so a wrong
+        // constant cannot make this pass by matching itself.
+        let mut image = Vec::new();
+        image.extend_from_slice(&[0x3a, 0xff, 0x26, 0xed]);
+        image.extend_from_slice(&1u16.to_le_bytes()); // major
+        image.extend_from_slice(&0u16.to_le_bytes()); // minor
+        image.extend_from_slice(&28u16.to_le_bytes()); // file header size
+        image.extend_from_slice(&12u16.to_le_bytes()); // chunk header size
+        image.extend_from_slice(&4u32.to_le_bytes()); // block size
+        image.extend_from_slice(&1u32.to_le_bytes()); // block count
+        image.extend_from_slice(&1u32.to_le_bytes()); // chunk count
+        image.extend_from_slice(&0u32.to_le_bytes()); // checksum
+        image.extend_from_slice(&0xCAC1u16.to_le_bytes()); // raw chunk
+        image.extend_from_slice(&0u16.to_le_bytes());
+        image.extend_from_slice(&1u32.to_le_bytes()); // one block
+        image.extend_from_slice(&16u32.to_le_bytes()); // total size
+        image.extend_from_slice(b"WXYZ");
+
+        let mut out = Vec::new();
+        let bytes = expand_sparse(&mut std::io::Cursor::new(image), &mut out).unwrap();
+        assert_eq!(bytes, 4);
+        assert_eq!(out, b"WXYZ");
     }
 
     #[test]
