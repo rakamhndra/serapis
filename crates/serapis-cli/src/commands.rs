@@ -142,7 +142,13 @@ pub fn control_path(cli: &Cli) -> PathBuf {
     default_data_dir().join(CONTROL_FILE)
 }
 
-fn default_data_dir() -> PathBuf {
+/// The default control endpoint under the default data dir (the shell has no CLI to parse).
+pub fn default_control_path() -> PathBuf {
+    default_data_dir().join(CONTROL_FILE)
+}
+
+/// The default data dir for this OS.
+pub fn default_data_dir() -> PathBuf {
     #[cfg(unix)]
     {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {

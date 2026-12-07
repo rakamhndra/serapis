@@ -33,40 +33,167 @@ pub fn map_pointer(
     Some((x, y))
 }
 
-/// The shell app. This first cut paints the surface area and records pointer positions; the
-/// frame blit and the input RPC arrive with the [ADR-0007] decision.
+use std::path::PathBuf;
+
+use eframe::egui::{self, TextEdit};
+use serapis_agent_protocol::rpc::{Method, Request};
+use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
+use serapis_core::state::State;
+
+/// The shell app: a Material You status and controls window beside crosvm's guest window.
 ///
-/// [ADR-0007]: https://github.com/rakamhndra/Serapis/blob/main/docs/adr/0007-window-ownership.md
-#[derive(Debug, Default)]
+/// crosvm owns and shows the guest surface (design W3 section 3), so this window never embeds it;
+/// it reports the session and drives the app actions over the control socket.
+#[derive(Debug)]
 pub struct App {
-    last: Option<(u16, u16)>,
-    events: usize,
+    data_dir: PathBuf,
+    theme_applied: bool,
+    dark: bool,
+    state: Option<SessionRecord>,
+    profile: Option<String>,
+    package: String,
+    message: String,
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self {
+            data_dir: serapis_cli::commands::default_data_dir(),
+            theme_applied: false,
+            dark: false,
+            state: None,
+            profile: None,
+            package: String::new(),
+            message: String::new(),
+        }
+    }
+}
+
+impl App {
+    fn refresh(&mut self) {
+        let dir = self.data_dir.clone();
+        self.state = SessionRecord::read(&state_path(&dir)).ok();
+        self.profile = SessionConfig::read(&config_path(&dir))
+            .ok()
+            .map(|config| config.profile);
+    }
+
+    fn control(&self) -> PathBuf {
+        serapis_cli::commands::default_control_path()
+    }
+
+    fn launch(&mut self) {
+        let request = Request {
+            id: 2,
+            method: Method::LaunchApp,
+            params: serde_json::json!({ "package": self.package }).to_string(),
+            deadline_ms: 30_000,
+        };
+        self.message = match serapis_cli::client::call(&self.control(), &request) {
+            Ok(response) if response.ok => format!("launched {}", self.package),
+            Ok(response) => response.error.unwrap_or_else(|| "launch failed".to_owned()),
+            Err(error) => error.to_string(),
+        };
+    }
+
+    fn shot(&mut self) {
+        let request = Request {
+            id: 3,
+            method: Method::GetScreenshot,
+            params: serde_json::json!({ "package": self.package }).to_string(),
+            deadline_ms: 5_000,
+        };
+        let output = self.data_dir.join("shot.png");
+        self.message = match serapis_cli::client::call(&self.control(), &request) {
+            Ok(response) if response.ok => {
+                match serapis_cli::commands::decode_screenshot(&response) {
+                    Ok(png) => match std::fs::write(&output, &png) {
+                        Ok(()) => format!("saved {} ({} bytes)", output.display(), png.len()),
+                        Err(error) => format!("cannot write {}: {error}", output.display()),
+                    },
+                    Err(error) => error,
+                }
+            }
+            Ok(response) => response
+                .error
+                .unwrap_or_else(|| "screenshot failed".to_owned()),
+            Err(error) => error.to_string(),
+        };
+    }
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
-        eframe::egui::CentralPanel::default().show(ctx, |ui| {
-            let rect = ui.available_rect_before_wrap();
-            let response = ui.allocate_rect(rect, eframe::egui::Sense::click_and_drag());
-            ui.painter()
-                .rect_filled(rect, 0.0, eframe::egui::Color32::BLACK);
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.theme_applied {
+            crate::theme::apply(ctx, self.dark);
+            self.theme_applied = true;
+            self.refresh();
+        }
+        let error = crate::theme::roles(self.dark).error;
+        let failed = self
+            .state
+            .as_ref()
+            .is_some_and(|record| record.state == State::Failed);
+        let state = self
+            .state
+            .as_ref()
+            .map(|record| record.state.as_str())
+            .unwrap_or("stopped");
 
-            if let Some(pos) = response.interact_pointer_pos() {
-                if let Some(pixel) = map_pointer(pos, rect, (GUEST_WIDTH, GUEST_HEIGHT)) {
-                    self.last = Some(pixel);
-                    self.events += 1;
+        egui::TopBottomPanel::top("title").show(ctx, |ui| {
+            ui.add_space(crate::theme::SPACE[2]);
+            ui.heading("Serapis");
+            ui.add_space(crate::theme::SPACE[1]);
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.label("Session");
+            ui.horizontal(|ui| {
+                if failed {
+                    ui.colored_label(error, state);
+                } else {
+                    ui.strong(state);
                 }
+                if let Some(record) = &self.state {
+                    ui.weak(format!("pid {}", record.pid));
+                }
+            });
+            if let Some(profile) = &self.profile {
+                ui.label(format!("profile: {profile}"));
+            }
+            if ui.button("Refresh").clicked() {
+                self.refresh();
             }
 
-            if let Some((x, y)) = self.last {
-                ui.painter().text(
-                    rect.left_top() + eframe::egui::vec2(8.0, 8.0),
-                    eframe::egui::Align2::LEFT_TOP,
-                    format!("guest {x},{y} ({})", self.events),
-                    eframe::egui::FontId::monospace(14.0),
-                    eframe::egui::Color32::WHITE,
-                );
+            ui.add_space(crate::theme::SPACE[3]);
+            ui.separator();
+            ui.add_space(crate::theme::SPACE[2]);
+
+            ui.label("Application");
+            ui.add(TextEdit::singleline(&mut self.package).hint_text("package name"));
+            ui.horizontal(|ui| {
+                if ui.button("Launch").clicked() && !self.package.is_empty() {
+                    self.launch();
+                }
+                if ui.button("Screenshot").clicked() && !self.package.is_empty() {
+                    self.shot();
+                }
+                if ui
+                    .button(if self.dark { "Light" } else { "Dark" })
+                    .clicked()
+                {
+                    self.dark = !self.dark;
+                    crate::theme::apply(ctx, self.dark);
+                }
+            });
+
+            if !self.message.is_empty() {
+                ui.add_space(crate::theme::SPACE[2]);
+                ui.label(&self.message);
             }
+
+            ui.add_space(crate::theme::SPACE[4]);
+            ui.weak("The Android surface is shown in crosvm's own window.");
         });
     }
 }

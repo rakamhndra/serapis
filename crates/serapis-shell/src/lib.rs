@@ -2,6 +2,7 @@
 
 pub mod clipboard;
 pub mod files;
+pub mod theme;
 pub mod window;
 
 pub use window::App;
