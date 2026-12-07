@@ -40,7 +40,7 @@ pub enum RunError {
     Link(#[from] LinkError),
     #[error("the guest did not finish booting in time")]
     BootTimeout,
-    #[error("a control call exceeded the deadline; the hvc3 stream is desynchronised")]
+    #[error("a control call failed mid-frame; the hvc3 stream is unusable")]
     ControlDesync,
 }
 
