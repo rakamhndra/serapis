@@ -32,7 +32,15 @@ impl ControlEndpoint {
 
     pub fn write(&self, path: &Path) -> Result<(), EndpointError> {
         let bytes = serde_json::to_vec(self).map_err(|source| EndpointError::Encode { source })?;
-        std::fs::write(path, bytes).map_err(|source| EndpointError::Write {
+        // A temporary file then a rename, as the session state file does, so a concurrent CLI read
+        // never sees a partial file. This file holds the session token, so a torn read would be a
+        // decode failure at best and the client would be unable to authenticate.
+        let temp = path.with_extension("json.tmp");
+        std::fs::write(&temp, bytes).map_err(|source| EndpointError::Write {
+            path: temp.display().to_string(),
+            source,
+        })?;
+        std::fs::rename(&temp, path).map_err(|source| EndpointError::Write {
             path: path.display().to_string(),
             source,
         })
@@ -102,5 +110,23 @@ mod tests {
             ControlEndpoint::read(&path),
             Err(EndpointError::Read { .. })
         ));
+    }
+
+    #[test]
+    fn the_write_is_atomic_leaving_no_temp_file() {
+        let dir = std::env::temp_dir().join("serapis-control-endpoint-atomic");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(CONTROL_ENDPOINT_FILE);
+
+        let endpoint = ControlEndpoint::loopback(1024, 7);
+        endpoint.write(&path).unwrap();
+        assert!(
+            !path.with_extension("json.tmp").exists(),
+            "no temp file may be left behind"
+        );
+        assert_eq!(ControlEndpoint::read(&path).unwrap(), endpoint);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
