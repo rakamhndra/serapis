@@ -1,0 +1,553 @@
+//! The host transport seam: the OS-specific pieces, behind one small interface.
+//!
+//! The Unix and Windows transports differ in the socket type and in the start order
+//! ([ADR-0014](../../../docs/adr/0014-windows-transport.md)):
+//!
+//! - Unix binds the `hvc3`/`hvc4` listeners and the control socket, then spawns crosvm, which
+//!   connects as a client.
+//! - Windows spawns crosvm first, which creates the `hvc3`/`hvc4` named-pipe servers, then
+//!   connects as a client. The control socket is a loopback TCP listener, and the supervisor
+//!   records the port and the session token for the CLI ([`serapis_core::control`]).
+//!
+//! [`prepare`] runs before crosvm is spawned and [`connect`] after, so both orders fit. The
+//! run loop in `run.rs` never sees the difference.
+
+use std::path::{Path, PathBuf};
+use std::process::Child;
+
+use serapis_hypervisor::{ConsoleKind, ConsolePort};
+use tokio::sync::mpsc;
+
+#[cfg(unix)]
+pub type RpcStream = tokio::net::UnixStream;
+#[cfg(unix)]
+pub type EventsStream = tokio::net::UnixStream;
+#[cfg(unix)]
+pub type ClientStream = tokio::net::UnixStream;
+
+#[cfg(windows)]
+pub type RpcStream = tokio::net::windows::named_pipe::NamedPipeClient;
+#[cfg(windows)]
+pub type EventsStream = tokio::net::windows::named_pipe::NamedPipeClient;
+#[cfg(windows)]
+pub type ClientStream = tokio::net::TcpStream;
+
+/// How long crosvm has to reach the RPC and event channels before the run is abandoned.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Everything the transport needs from the caller. The console list is derived here, so the
+/// caller does not build OS-specific paths.
+#[derive(Debug, Clone)]
+pub struct TransportOpts {
+    pub root: PathBuf,
+    /// The named-pipe prefix on Windows; ignored on Unix.
+    pub session: String,
+    pub sensors: bool,
+    pub sensors_host: PathBuf,
+    pub token: u64,
+    /// Unix only: a two-way FIFO for the kernel console (the M0/M1 test affordance).
+    pub console_input: Option<PathBuf>,
+    /// Unix only: a two-way FIFO on one more port.
+    pub transfer_port: Option<u8>,
+    pub transfer_input: Option<PathBuf>,
+}
+
+/// The host streams and the resources that must outlive the run.
+#[derive(Debug)]
+pub struct Wired {
+    pub rpc: RpcStream,
+    pub events: EventsStream,
+    pub clients: mpsc::Receiver<ClientStream>,
+    pub keepalive: Keepalive,
+}
+
+/// Keeps the sensors child and the FIFO writers alive for the run, and kills the child when it
+/// is dropped, whichever way `serve` returns.
+#[derive(Debug, Default)]
+pub struct Keepalive {
+    child: Option<Child>,
+    #[allow(dead_code)]
+    files: Vec<std::fs::File>,
+}
+
+impl Drop for Keepalive {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TransportError {
+    #[error("transport I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("crosvm did not connect to hvc3 and hvc4 within 15 s")]
+    Timeout,
+    #[error("{0}")]
+    Config(String),
+    #[error(transparent)]
+    Endpoint(#[from] serapis_core::control::EndpointError),
+}
+
+#[cfg(unix)]
+mod platform {
+    use super::*;
+    use serapis_hypervisor::{HVC_EVENT, HVC_KERNEL_LOG, HVC_LOGCAT, HVC_RPC};
+    use tokio::net::UnixListener;
+
+    /// The bound resources between [`prepare`] and [`connect`].
+    #[derive(Debug)]
+    pub struct Prepared {
+        pub consoles: Vec<ConsolePort>,
+        rpc_listener: UnixListener,
+        events_listener: UnixListener,
+        clients: mpsc::Receiver<ClientStream>,
+        keepalive: Keepalive,
+    }
+
+    fn rpc_path(root: &Path) -> PathBuf {
+        root.join("hvc3.sock")
+    }
+
+    fn events_path(root: &Path) -> PathBuf {
+        root.join("hvc4.sock")
+    }
+
+    fn control_path(root: &Path) -> PathBuf {
+        root.join("control.sock")
+    }
+
+    fn sensor_paths(root: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        (
+            root.join("sensors_control.out"),
+            root.join("sensors_control.in"),
+            root.join("sensors_data.out"),
+            root.join("sensors_data.in"),
+        )
+    }
+
+    pub async fn prepare(opts: &TransportOpts) -> Result<Prepared, TransportError> {
+        let rpc = rpc_path(&opts.root);
+        let events = events_path(&opts.root);
+        let control = control_path(&opts.root);
+        for path in [&rpc, &events, &control] {
+            let _ = std::fs::remove_file(path);
+        }
+
+        let mut keepalive = Keepalive::default();
+        if opts.sensors {
+            let (control_out, control_in, data_out, data_in) = sensor_paths(&opts.root);
+            for fifo in [&control_out, &control_in, &data_out, &data_in] {
+                make_fifo(fifo)?;
+            }
+            let child = std::process::Command::new("python3")
+                .arg(&opts.sensors_host)
+                .arg(&control_out)
+                .arg(&control_in)
+                .arg(&data_out)
+                .arg(&data_in)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()?;
+            keepalive.child = Some(child);
+        }
+
+        let mut consoles = base_consoles(opts, &rpc, &events);
+        if opts.sensors {
+            let (control_out, control_in, data_out, data_in) = sensor_paths(&opts.root);
+            consoles[18] = ConsolePort {
+                hvc: 18,
+                path: control_out,
+                kind: ConsoleKind::FileTwoWay { input: control_in },
+                console: false,
+            };
+            consoles[19] = ConsolePort {
+                hvc: 19,
+                path: data_out,
+                kind: ConsoleKind::FileTwoWay { input: data_in },
+                console: false,
+            };
+        }
+
+        // A FIFO read-open blocks until a writer exists, and crosvm opens the input for
+        // reading, so the writer is held open for the run.
+        if let Some(input) = &opts.console_input {
+            make_fifo(input)?;
+            consoles[0] = ConsolePort {
+                hvc: 0,
+                path: opts.root.join("hvc0.log"),
+                kind: ConsoleKind::FileTwoWay {
+                    input: input.clone(),
+                },
+                console: true,
+            };
+            keepalive.files.push(open_fifo(input)?);
+        }
+
+        if let (Some(port), Some(input)) = (opts.transfer_port, &opts.transfer_input) {
+            if matches!(port, HVC_RPC | HVC_EVENT) {
+                return Err(TransportError::Config(format!(
+                    "--transfer-port {port} is reserved for the RPC/event channels"
+                )));
+            }
+            if opts.sensors && matches!(port, 18 | 19) {
+                return Err(TransportError::Config(format!(
+                    "--transfer-port {port} is reserved for the sensors channels"
+                )));
+            }
+            let slot = consoles.get_mut(port as usize).ok_or_else(|| {
+                TransportError::Config(format!("--transfer-port {port} is out of range (0-19)"))
+            })?;
+            make_fifo(input)?;
+            *slot = ConsolePort {
+                hvc: port,
+                path: opts.root.join(format!("hvc{port}.log")),
+                kind: ConsoleKind::FileTwoWay {
+                    input: input.clone(),
+                },
+                console: false,
+            };
+            keepalive.files.push(open_fifo(input)?);
+        }
+
+        let rpc_listener = UnixListener::bind(&rpc)?;
+        let events_listener = UnixListener::bind(&events)?;
+        let control_listener = UnixListener::bind(&control)?;
+        println!("control socket {}", control.display());
+        let clients = accept_clients_unix(control_listener);
+
+        Ok(Prepared {
+            consoles,
+            rpc_listener,
+            events_listener,
+            clients,
+            keepalive,
+        })
+    }
+
+    pub async fn connect(prepared: Prepared) -> Result<Wired, TransportError> {
+        let Prepared {
+            rpc_listener,
+            events_listener,
+            clients,
+            keepalive,
+            ..
+        } = prepared;
+        let accepted = async {
+            let (rpc, _) = rpc_listener.accept().await?;
+            let (events, _) = events_listener.accept().await?;
+            Ok::<_, std::io::Error>((rpc, events))
+        };
+        match tokio::time::timeout(CONNECT_TIMEOUT, accepted).await {
+            Ok(result) => {
+                let (rpc, events) = result?;
+                Ok(Wired {
+                    rpc,
+                    events,
+                    clients,
+                    keepalive,
+                })
+            }
+            Err(_) => Err(TransportError::Timeout),
+        }
+    }
+
+    fn base_consoles(opts: &TransportOpts, rpc: &Path, events: &Path) -> Vec<ConsolePort> {
+        (0..20u8)
+            .map(|hvc| match hvc {
+                HVC_KERNEL_LOG => ConsolePort {
+                    hvc,
+                    path: opts.root.join("hvc0.log"),
+                    kind: ConsoleKind::File,
+                    console: true,
+                },
+                HVC_LOGCAT => ConsolePort {
+                    hvc,
+                    path: opts.root.join("hvc2.log"),
+                    kind: ConsoleKind::File,
+                    console: false,
+                },
+                HVC_RPC => ConsolePort {
+                    hvc,
+                    path: rpc.to_path_buf(),
+                    kind: ConsoleKind::UnixStreamTwoWay,
+                    console: false,
+                },
+                HVC_EVENT => ConsolePort {
+                    hvc,
+                    path: events.to_path_buf(),
+                    kind: ConsoleKind::UnixStream,
+                    console: false,
+                },
+                _ => ConsolePort {
+                    hvc,
+                    path: PathBuf::new(),
+                    kind: ConsoleKind::Sink,
+                    console: false,
+                },
+            })
+            .collect()
+    }
+
+    /// Best-effort removal of the socket files a run created.
+    pub fn cleanup(opts: &TransportOpts) {
+        for path in [
+            rpc_path(&opts.root),
+            events_path(&opts.root),
+            control_path(&opts.root),
+        ] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    fn accept_clients_unix(listener: UnixListener) -> mpsc::Receiver<ClientStream> {
+        let (tx, rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                if tx.send(stream).await.is_err() {
+                    break;
+                }
+            }
+        });
+        rx
+    }
+
+    fn open_fifo(path: &Path) -> std::io::Result<std::fs::File> {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+    }
+
+    fn make_fifo(path: &Path) -> std::io::Result<()> {
+        let _ = std::fs::remove_file(path);
+        let status = std::process::Command::new("mkfifo").arg(path).status()?;
+        if !status.success() {
+            return Err(std::io::Error::other(format!(
+                "mkfifo failed for {}",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use serapis_core::control::{CONTROL_ENDPOINT_FILE, ControlEndpoint};
+    use serapis_hypervisor::{HVC_EVENT, HVC_KERNEL_LOG, HVC_LOGCAT, HVC_RPC};
+    use tokio::net::windows::named_pipe::ClientOptions;
+    use tokio::net::{TcpListener, TcpStream};
+
+    /// The bound resources between [`prepare`] and [`connect`].
+    #[derive(Debug)]
+    pub struct Prepared {
+        pub consoles: Vec<ConsolePort>,
+        rpc_pipe: PathBuf,
+        events_pipe: PathBuf,
+        clients: mpsc::Receiver<ClientStream>,
+        keepalive: Keepalive,
+    }
+
+    fn rpc_pipe(session: &str) -> PathBuf {
+        PathBuf::from(format!(r"\\.\pipe\{session}-hvc3"))
+    }
+
+    fn events_pipe(session: &str) -> PathBuf {
+        PathBuf::from(format!(r"\\.\pipe\{session}-hvc4"))
+    }
+
+    /// crosvm's sensors HAL opens `hvc18` (control) and `hvc19` (data); the responder is
+    /// `tools/m0/sensors_host_win.py`, which defaults to the same two names.
+    const SENSOR_CONTROL: &str = r"\\.\pipe\serapis-sensors-control";
+    const SENSOR_DATA: &str = r"\\.\pipe\serapis-sensors-data";
+
+    pub async fn prepare(opts: &TransportOpts) -> Result<Prepared, TransportError> {
+        let control_path = opts.root.join(CONTROL_ENDPOINT_FILE);
+        let _ = std::fs::remove_file(&control_path);
+
+        let mut keepalive = Keepalive::default();
+        if opts.sensors {
+            let child = std::process::Command::new("python")
+                .arg(&opts.sensors_host)
+                .arg(SENSOR_CONTROL)
+                .arg(SENSOR_DATA)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()?;
+            keepalive.child = Some(child);
+        }
+
+        let consoles = base_consoles(opts);
+
+        // The control socket is a loopback TCP listener; the port is OS-assigned, so record it
+        // with the token for the CLI to read.
+        let control_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = control_listener.local_addr()?;
+        ControlEndpoint::loopback(addr.port(), opts.token).write(&control_path)?;
+        println!("control endpoint {}", control_path.display());
+        let clients = accept_clients_windows(control_listener, opts.token);
+
+        Ok(Prepared {
+            consoles,
+            rpc_pipe: rpc_pipe(&opts.session),
+            events_pipe: events_pipe(&opts.session),
+            clients,
+            keepalive,
+        })
+    }
+
+    pub async fn connect(prepared: Prepared) -> Result<Wired, TransportError> {
+        let Prepared {
+            rpc_pipe,
+            events_pipe,
+            clients,
+            keepalive,
+            ..
+        } = prepared;
+        let connected = async {
+            let rpc = connect_pipe(&rpc_pipe).await?;
+            let events = connect_pipe(&events_pipe).await?;
+            Ok::<_, std::io::Error>((rpc, events))
+        };
+        match tokio::time::timeout(CONNECT_TIMEOUT, connected).await {
+            Ok(result) => {
+                let (rpc, events) = result?;
+                Ok(Wired {
+                    rpc,
+                    events,
+                    clients,
+                    keepalive,
+                })
+            }
+            Err(_) => Err(TransportError::Timeout),
+        }
+    }
+
+    /// Open a named pipe crosvm created, retrying while it is not there yet.
+    async fn connect_pipe(
+        path: &Path,
+    ) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+        use std::io::ErrorKind;
+        loop {
+            match ClientOptions::new().open(path) {
+                Ok(client) => return Ok(client),
+                // The server may not have created the pipe yet.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::NotFound | ErrorKind::WouldBlock | ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn base_consoles(opts: &TransportOpts) -> Vec<ConsolePort> {
+        let rpc = rpc_pipe(&opts.session);
+        let events = events_pipe(&opts.session);
+        (0..20u8)
+            .map(|hvc| match hvc {
+                HVC_KERNEL_LOG => ConsolePort {
+                    hvc,
+                    path: opts.root.join("hvc0.log"),
+                    kind: ConsoleKind::File,
+                    console: true,
+                },
+                HVC_LOGCAT => ConsolePort {
+                    hvc,
+                    path: opts.root.join("hvc2.log"),
+                    kind: ConsoleKind::File,
+                    console: false,
+                },
+                HVC_RPC => ConsolePort {
+                    hvc,
+                    path: rpc.clone(),
+                    kind: ConsoleKind::NamedPipe,
+                    console: false,
+                },
+                HVC_EVENT => ConsolePort {
+                    hvc,
+                    path: events.clone(),
+                    kind: ConsoleKind::NamedPipe,
+                    console: false,
+                },
+                18 if opts.sensors => ConsolePort {
+                    hvc,
+                    path: PathBuf::from(SENSOR_CONTROL),
+                    kind: ConsoleKind::NamedPipe,
+                    console: false,
+                },
+                19 if opts.sensors => ConsolePort {
+                    hvc,
+                    path: PathBuf::from(SENSOR_DATA),
+                    kind: ConsoleKind::NamedPipe,
+                    console: false,
+                },
+                _ => ConsolePort {
+                    hvc,
+                    path: PathBuf::new(),
+                    kind: ConsoleKind::Sink,
+                    console: false,
+                },
+            })
+            .collect()
+    }
+
+    /// Best-effort removal of the endpoint file a run created.
+    pub fn cleanup(opts: &TransportOpts) {
+        let _ = std::fs::remove_file(opts.root.join(CONTROL_ENDPOINT_FILE));
+    }
+
+    fn accept_clients_windows(listener: TcpListener, token: u64) -> mpsc::Receiver<ClientStream> {
+        let (tx, rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                match authenticate(stream, token).await {
+                    Ok(stream) => {
+                        if tx.send(stream).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => eprintln!("control client rejected: {error}"),
+                }
+            }
+        });
+        rx
+    }
+
+    /// Read and check the token that a client must send before its first frame
+    /// ([ADR-0014](../../../docs/adr/0014-windows-transport.md)). A mismatch, or no token in
+    /// time, drops the connection.
+    async fn authenticate(mut stream: TcpStream, token: u64) -> std::io::Result<TcpStream> {
+        use std::time::Duration;
+        use tokio::io::AsyncReadExt;
+
+        let mut bytes = [0u8; 8];
+        match tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut bytes)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "no token before the deadline",
+                ));
+            }
+        }
+        if u64::from_le_bytes(bytes) != token {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the session token did not match",
+            ));
+        }
+        Ok(stream)
+    }
+}
+
+pub use platform::{Prepared, cleanup, connect, prepare};

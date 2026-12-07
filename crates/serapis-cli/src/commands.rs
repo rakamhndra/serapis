@@ -46,7 +46,7 @@ impl Failure {
 /// so a script can tell "cannot" apart from "failed".
 fn from_client(error: ClientError) -> Failure {
     let app = match error {
-        ClientError::Connect { .. } => AppError::Prerequisite,
+        ClientError::Connect { .. } | ClientError::Endpoint { .. } => AppError::Prerequisite,
         ClientError::Unsupported => AppError::Incompatible,
         ClientError::Io(_) | ClientError::Protocol(_) => AppError::General,
     };
@@ -121,15 +121,21 @@ pub fn install_commit_request(id: u64) -> Request {
     }
 }
 
-/// The supervisor control socket. `--control` wins, then `<data-dir>/control.sock`.
+/// The supervisor control endpoint file. `--control` wins, then the per-OS default under the
+/// data dir: a filesystem socket on Unix, a port-and-token descriptor on Windows (ADR-0014).
+#[cfg(unix)]
+const CONTROL_FILE: &str = "control.sock";
+#[cfg(windows)]
+const CONTROL_FILE: &str = serapis_core::control::CONTROL_ENDPOINT_FILE;
+
 pub fn control_path(cli: &Cli) -> PathBuf {
     if let Some(path) = &cli.control {
         return path.clone();
     }
     if let Some(data) = &cli.data_dir {
-        return data.join("control.sock");
+        return data.join(CONTROL_FILE);
     }
-    default_data_dir().join("control.sock")
+    default_data_dir().join(CONTROL_FILE)
 }
 
 fn default_data_dir() -> PathBuf {

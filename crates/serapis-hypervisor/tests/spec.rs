@@ -472,3 +472,41 @@ fn switching_gpu_mode_rewrites_the_boot_property() {
     assert!(!spec.kernel_cmdline.contains("gpu_mode=none"));
     assert_eq!(spec.validate(), Vec::new());
 }
+
+#[test]
+fn whpx_uses_the_multiprocess_runner() {
+    // `run --block` panics on Windows (the block device needs the broker), so the Windows
+    // spec must ask for `run-mp`; Linux keeps the single-process runner.
+    let whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
+    assert_eq!(whpx.argv_display()[0], "run-mp");
+
+    assert_eq!(spec().argv_display()[0], "run");
+}
+
+#[test]
+fn a_named_pipe_console_emits_the_namedpipe_form() {
+    let mut whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
+    for (hvc, name) in [(HVC_RPC, "serapis-hvc3"), (HVC_EVENT, "serapis-hvc4")] {
+        let port = whpx
+            .consoles
+            .iter_mut()
+            .find(|port| port.hvc == hvc)
+            .expect("the channel is present");
+        port.kind = ConsoleKind::NamedPipe;
+        port.path = PathBuf::from(format!(r"\\.\pipe\{name}"));
+    }
+
+    assert_eq!(whpx.validate(), Vec::new(), "{:?}", whpx.validate());
+
+    let values = serial_values(&whpx.argv_display());
+    let rpc = values
+        .into_iter()
+        .find(|value| value.contains("name=hvc3"))
+        .expect("hvc3 serial");
+    assert!(rpc.contains("type=namedpipe"), "{rpc}");
+    assert!(rpc.contains(r"\\.\pipe\serapis-hvc3"), "{rpc}");
+    assert!(
+        !rpc.contains("unix-stream"),
+        "a named pipe is not a unix stream: {rpc}"
+    );
+}

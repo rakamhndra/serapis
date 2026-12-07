@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+getrandom = "0.3"
 serapis-agent-protocol = { path = "../serapis-agent-protocol" }
 serapis-core = { path = "../serapis-core" }
 serapis-hypervisor = { path = "../serapis-hypervisor" }

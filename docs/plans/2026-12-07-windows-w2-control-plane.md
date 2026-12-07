@@ -29,6 +29,7 @@ Definition of done (the full round trip), all with evidence:
 | 3 | The session token comes from the `getrandom` crate on both platforms; no clock or `/dev/urandom` fallback | the user |
 | 4 | The Windows supervisor owns the whole boot, including the sensors responder | the user |
 | 5 | The OS differences live in one transport seam, not inline `#[cfg]` branches or a separate binary | the user |
+| 6 | The named-pipe client uses `tokio::net::windows::named_pipe::NamedPipeClient` (byte mode, read and write), so no FFI and no new dependency | the pinned tokio 1.54.1 |
 
 ## 3. Components
 

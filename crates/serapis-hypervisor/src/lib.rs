@@ -159,6 +159,11 @@ pub enum ConsoleKind {
     UnixStream,
     /// The host listens at `path`; crosvm uses the same socket for input as well.
     UnixStreamTwoWay,
+    /// A Windows named pipe. `path` is the pipe name (`\\.\pipe\<name>`); crosvm is the
+    /// server and the host connects as a client, so the start order is the reverse of
+    /// [`ConsoleKind::UnixStream`] ([ADR-0014](../../../docs/adr/0014-windows-transport.md)).
+    /// It is a two-way byte stream, so one pipe serves both directions.
+    NamedPipe,
     /// The port exists but carries nothing. The guest still numbers it, which keeps the
     /// virtio-console port order, and the sensor HAL's `hvc18`/`hvc19`, stable.
     Sink,
@@ -391,7 +396,15 @@ impl LaunchSpec {
     /// The spelling of every flag comes from `crosvm run --help` at pin `80376d9`
     /// (see `docs/reference/crosvm-flags.md`).
     pub fn argv(&self) -> Vec<OsString> {
-        let mut args: Vec<OsString> = vec!["run".into()];
+        // Windows uses the multiprocess runner: `run --block` panics on the WHPX path because a
+        // block device needs the broker there (the Windows boot spike), so the supervisor must
+        // ask for `run-mp`. Linux and the M0 direct boot use the single-process runner.
+        let subcommand = if self.backend == Backend::Whpx {
+            "run-mp"
+        } else {
+            "run"
+        };
+        let mut args: Vec<OsString> = vec![subcommand.into()];
 
         push(&mut args, "--initrd", &self.initrd);
         for block in &self.blocks {
@@ -508,6 +521,14 @@ fn console_serial(port: &ConsolePort) -> String {
         ),
         ConsoleKind::UnixStreamTwoWay => format!(
             "hardware=virtio-console,num={},name=hvc{},type=unix-stream,path={},input-unix-stream",
+            port.hvc + 1,
+            port.hvc,
+            port.path.display()
+        ),
+        // crosvm creates the named-pipe server (`SerialType::SystemSerialType`) and the host
+        // connects as a client; the name must be `\\.\pipe\<name>` (`crosvm-flags.md` §4.1).
+        ConsoleKind::NamedPipe => format!(
+            "hardware=virtio-console,num={},name=hvc{},type=namedpipe,path={}",
             port.hvc + 1,
             port.hvc,
             port.path.display()

@@ -2,6 +2,11 @@
 //!
 //! The caller sends one `RpcRequest` frame and reads one `RpcResponse` frame. The supervisor
 //! forwards the frame to the Guest Agent on `hvc3`, so this module never talks to the guest.
+//!
+//! On Unix the control socket is a filesystem socket. On Windows it is a loopback TCP listener
+//! whose port and session token the supervisor records in `control.json`
+//! ([ADR-0014](../../../docs/adr/0014-windows-transport.md)); the client sends the token before
+//! its first frame.
 
 use std::path::Path;
 
@@ -9,7 +14,6 @@ use serapis_agent_protocol::rpc::{Request, Response};
 
 /// The supervisor bounds one forwarded call at 35 s (`run.rs` `CONTROL_DEADLINE`); the client
 /// waits a little past that so the supervisor's own error arrives first.
-#[cfg(unix)]
 const SUPERVISOR_CALL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(40);
 
 #[derive(Debug, thiserror::Error)]
@@ -24,7 +28,9 @@ pub enum ClientError {
     Io(#[from] std::io::Error),
     #[error("invalid response: {0}")]
     Protocol(String),
-    #[error("the control socket is not available on this platform in M1")]
+    #[error("the control endpoint at {path} is not readable: {detail}")]
+    Endpoint { path: String, detail: String },
+    #[error("the control socket is not available on this platform")]
     Unsupported,
 }
 
@@ -55,13 +61,42 @@ pub fn call(path: &Path, request: &Request) -> Result<Response, ClientError> {
     decode_response(&frame).map_err(|error| ClientError::Protocol(error.to_string()))
 }
 
-#[cfg(not(unix))]
-pub fn call(_path: &Path, _request: &Request) -> Result<Response, ClientError> {
-    Err(ClientError::Unsupported)
+/// Send one request over the Windows loopback TCP control socket, with the token first.
+#[cfg(windows)]
+pub fn call(path: &Path, request: &Request) -> Result<Response, ClientError> {
+    use std::io::Write;
+    use std::net::TcpStream;
+
+    use serapis_agent_protocol::rpc::{decode_response, encode_request};
+    use serapis_core::control::ControlEndpoint;
+
+    let endpoint = ControlEndpoint::read(path).map_err(|error| ClientError::Endpoint {
+        path: path.display().to_string(),
+        detail: error.to_string(),
+    })?;
+    let address = format!("{}:{}", endpoint.host, endpoint.port);
+    let mut stream = TcpStream::connect(&address).map_err(|source| ClientError::Connect {
+        path: address.clone(),
+        source,
+    })?;
+
+    let deadline = Some(SUPERVISOR_CALL_DEADLINE);
+    stream.set_read_timeout(deadline)?;
+    stream.set_write_timeout(deadline)?;
+
+    // The token must arrive before the first frame ([ADR-0014]).
+    stream.write_all(&endpoint.token.to_le_bytes())?;
+
+    let bytes =
+        encode_request(request).map_err(|error| ClientError::Protocol(error.to_string()))?;
+    stream.write_all(&bytes)?;
+    stream.flush()?;
+
+    let frame = read_frame_bytes(&mut stream)?;
+    decode_response(&frame).map_err(|error| ClientError::Protocol(error.to_string()))
 }
 
 /// Read one length-prefixed frame. The prefix is a little-endian `u32` covering kind and payload.
-#[cfg(unix)]
 fn read_frame_bytes<R: std::io::Read>(reader: &mut R) -> Result<Vec<u8>, ClientError> {
     use serapis_agent_protocol::checked_frame_len;
 
