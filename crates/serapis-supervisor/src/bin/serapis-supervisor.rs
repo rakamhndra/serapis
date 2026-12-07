@@ -238,7 +238,7 @@ async fn serve() -> Result<Outcome, Box<dyn std::error::Error>> {
     // coalesce a fast restart into no visible change.
     let (state_tx, state_rx) = unbounded_channel();
     let _ = state_tx.send(State::Cold);
-    tokio::spawn(write_states(
+    let writer = tokio::spawn(write_states(
         state_rx,
         args.root.join("state.json"),
         std::process::id(),
@@ -247,23 +247,23 @@ async fn serve() -> Result<Outcome, Box<dyn std::error::Error>> {
     // spawn -> run, restarting on a watchdog restart or a link death (design W3 section 5), up to
     // `MAX_RESTARTS` times so a persistent failure ends as `failed` instead of a loop.
     let mut restarts = 0u32;
-    loop {
+    let outcome: Result<Outcome, Box<dyn std::error::Error>> = loop {
         let result = run_once(&args, token, &state_tx).await;
         match result {
-            Ok(Outcome::Shutdown) => return Ok(Outcome::Shutdown),
+            Ok(Outcome::Shutdown) => break Ok(Outcome::Shutdown),
             Ok(Outcome::Restart) => {
                 if restarts >= MAX_RESTARTS {
                     // The restart budget is spent. `run_with_states` already emitted
                     // `restarting`, so leave the state file in a terminal `failed` rather than a
-                    // live-looking `restarting` while the process exits, as the `Err` branch does.
+                    // live-looking `restarting` while the process exits.
                     let _ = state_tx.send(State::Failed);
-                    return Ok(Outcome::Restart);
+                    break Ok(Outcome::Restart);
                 }
             }
             Err(error) => {
                 if restarts >= MAX_RESTARTS {
                     let _ = state_tx.send(State::Failed);
-                    return Err(error);
+                    break Err(error);
                 }
             }
         }
@@ -271,7 +271,15 @@ async fn serve() -> Result<Outcome, Box<dyn std::error::Error>> {
         let _ = state_tx.send(State::Restarting);
         eprintln!("serapis-supervisor: restarting the guest ({restarts}/{MAX_RESTARTS})");
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
+    };
+
+    // `write_states` runs on a spawned task and only consumes the channel when it is polled.
+    // Dropping the last sender makes `recv` return `None` and the task drain and finish, and
+    // awaiting it guarantees the final state (including `failed`) reaches disk before the runtime
+    // is dropped; otherwise `status` could report a stale live-looking state after exit.
+    drop(state_tx);
+    let _ = writer.await;
+    outcome
 }
 
 async fn run_once(
