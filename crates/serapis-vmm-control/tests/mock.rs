@@ -46,7 +46,7 @@ fn a_rejected_call_names_the_operation() {
 }
 
 #[test]
-fn the_socket_path_has_one_definition() {
+fn the_socket_path_helper_builds_the_crosvm_socket() {
     let path = serapis_vmm_control::socket_path(std::path::Path::new("/data/serapis"));
 
     assert_eq!(path, std::path::Path::new("/data/serapis/crosvm.sock"));
