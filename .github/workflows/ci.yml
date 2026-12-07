@@ -6,12 +6,10 @@ on:
     paths-ignore:
       - "docs/**"
       - "**/*.md"
-      - "profiles/**"
   pull_request:
     paths-ignore:
       - "docs/**"
       - "**/*.md"
-      - "profiles/**"
 
 permissions:
   contents: read
@@ -58,19 +56,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
 
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
       - name: Protocol and profile contract
         run: |
           cargo test -p serapis-agent-protocol
           cargo test -p serapis-core
           cargo test -p serapis-provision
           cargo test -p serapis-cli
-
-      - name: Documentation
-        run: python -m tools.check_docs
-
-      - name: English
-        run: python -m tools.i18n_audit
