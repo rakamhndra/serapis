@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
-use serapis_hypervisor::{ConsoleKind, ConsolePort};
+use serapis_hypervisor::{ConsoleKind, ConsolePort, HVC_EVENT, HVC_KERNEL_LOG, HVC_RPC};
 use tokio::sync::mpsc;
 
 #[cfg(unix)]
@@ -89,6 +89,34 @@ pub enum TransportError {
     Config(String),
     #[error(transparent)]
     Endpoint(#[from] serapis_core::control::EndpointError),
+}
+
+impl TransportOpts {
+    /// Reject a transfer port that collides with a channel already wired on the console list.
+    ///
+    /// The check lives here, not in a platform module, so it is exercised on every platform even
+    /// though only the Unix transport applies `--transfer-port`. Transferring onto the kernel
+    /// console (0), RPC (3) or event (4) channel would silently overwrite it, and onto the sensors
+    /// channels (18/19) when sensors are on.
+    pub fn check_transfer_port(&self) -> Result<(), TransportError> {
+        let Some(port) = self.transfer_port else {
+            return Ok(());
+        };
+        if self.transfer_input.is_none() {
+            return Ok(());
+        }
+        if matches!(port, HVC_KERNEL_LOG | HVC_RPC | HVC_EVENT) {
+            return Err(TransportError::Config(format!(
+                "--transfer-port {port} is reserved for the console/RPC/event channels"
+            )));
+        }
+        if self.sensors && matches!(port, 18 | 19) {
+            return Err(TransportError::Config(format!(
+                "--transfer-port {port} is reserved for the sensors channels"
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(unix)]
@@ -186,17 +214,8 @@ mod platform {
             keepalive.files.push(open_fifo(input)?);
         }
 
+        opts.check_transfer_port()?;
         if let (Some(port), Some(input)) = (opts.transfer_port, &opts.transfer_input) {
-            if matches!(port, HVC_RPC | HVC_EVENT) {
-                return Err(TransportError::Config(format!(
-                    "--transfer-port {port} is reserved for the RPC/event channels"
-                )));
-            }
-            if opts.sensors && matches!(port, 18 | 19) {
-                return Err(TransportError::Config(format!(
-                    "--transfer-port {port} is reserved for the sensors channels"
-                )));
-            }
             let slot = consoles.get_mut(port as usize).ok_or_else(|| {
                 TransportError::Config(format!("--transfer-port {port} is out of range (0-19)"))
             })?;
@@ -551,3 +570,60 @@ mod platform {
 }
 
 pub use platform::{Prepared, cleanup, connect, prepare};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serapis_hypervisor::{HVC_EVENT, HVC_KERNEL_LOG, HVC_RPC};
+
+    fn opts(transfer: Option<u8>, sensors: bool) -> TransportOpts {
+        TransportOpts {
+            root: PathBuf::from("/tmp/run"),
+            session: "serapis".to_owned(),
+            sensors,
+            sensors_host: PathBuf::from("/tmp/sensors.py"),
+            token: 1,
+            console_input: None,
+            transfer_port: transfer,
+            transfer_input: transfer.map(|_| PathBuf::from("/tmp/in.fifo")),
+        }
+    }
+
+    #[test]
+    fn a_transfer_on_the_kernel_console_port_is_rejected() {
+        // Port 0 is `HVC_KERNEL_LOG`; the guard used to miss it and let a transfer overwrite the
+        // `--console-input` FIFO wired on that slot.
+        assert!(matches!(
+            opts(Some(HVC_KERNEL_LOG), false).check_transfer_port(),
+            Err(TransportError::Config(_))
+        ));
+    }
+
+    #[test]
+    fn a_transfer_on_the_rpc_or_event_port_is_rejected() {
+        for port in [HVC_RPC, HVC_EVENT] {
+            assert!(matches!(
+                opts(Some(port), false).check_transfer_port(),
+                Err(TransportError::Config(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_sensors_port_is_reserved_only_when_sensors_are_on() {
+        assert!(opts(Some(18), true).check_transfer_port().is_err());
+        assert!(opts(Some(18), false).check_transfer_port().is_ok());
+    }
+
+    #[test]
+    fn a_free_transfer_port_is_allowed() {
+        assert!(opts(Some(5), false).check_transfer_port().is_ok());
+    }
+
+    #[test]
+    fn a_transfer_port_without_an_input_is_ignored() {
+        let mut options = opts(Some(HVC_KERNEL_LOG), false);
+        options.transfer_input = None;
+        assert!(options.check_transfer_port().is_ok());
+    }
+}
