@@ -91,7 +91,11 @@ mod tests {
 
     #[test]
     fn an_endpoint_round_trips_through_a_file() {
-        let dir = std::env::temp_dir().join("serapis-control-endpoint-test");
+        let dir = std::env::temp_dir().join(format!(
+            "serapis-control-endpoint-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(CONTROL_ENDPOINT_FILE);
 
@@ -99,7 +103,7 @@ mod tests {
         endpoint.write(&path).unwrap();
         assert_eq!(ControlEndpoint::read(&path).unwrap(), endpoint);
 
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -114,7 +118,11 @@ mod tests {
 
     #[test]
     fn the_write_is_atomic_leaving_no_temp_file() {
-        let dir = std::env::temp_dir().join("serapis-control-endpoint-atomic");
+        // A per-process directory: two concurrent `cargo test` runs must not share this file.
+        let dir = std::env::temp_dir().join(format!(
+            "serapis-control-endpoint-atomic-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(CONTROL_ENDPOINT_FILE);
