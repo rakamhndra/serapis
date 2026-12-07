@@ -28,7 +28,11 @@ pub trait VmmControl {
     fn inflate(&self, bytes: u64) -> Result<(), ControlError>;
 }
 
-/// The socket path the supervisor uses. One place, so there is no second source of truth.
+/// The Unix socket path the supervisor asks crosvm to create.
+///
+/// Kept for the control-plane callers that use it; it is not the only definition of the path, and
+/// it does not cover the Windows named-pipe transport ([ADR-0014]). The supervisor's binary and
+/// `serapis-hypervisor` also build the equivalent path.
 pub fn socket_path(data_dir: &Path) -> PathBuf {
     data_dir.join("crosvm.sock")
 }
@@ -81,6 +85,8 @@ mod abi {
 
         fn resume(&self) -> Result<(), ControlError> {
             let socket = self.socket_c()?;
+            // Safe: `socket` lives for the whole call, and crosvm_control does not keep the
+            // pointer after it returns.
             if unsafe { crosvm_client_resume_vm(socket.as_ptr()) } {
                 Ok(())
             } else {
@@ -90,6 +96,8 @@ mod abi {
 
         fn inflate(&self, bytes: u64) -> Result<(), ControlError> {
             let socket = self.socket_c()?;
+            // Safe: `socket` lives for the whole call, and crosvm_control does not keep the
+            // pointer after it returns.
             if unsafe { crosvm_client_balloon_vms(socket.as_ptr(), bytes) } {
                 Ok(())
             } else {
