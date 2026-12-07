@@ -495,6 +495,14 @@ fn stop_plan(state_file: &Path) -> Result<StopPlan, Failure> {
     }
 }
 
+/// Remove the recorded session after a stop, best effort.
+///
+/// Clearing it makes a repeat stop a no-op and closes the window in which a recorded pid could be
+/// reused by an unrelated process group before the next `session start`.
+fn forget_session(state_file: &Path) {
+    let _ = std::fs::remove_file(state_file);
+}
+
 /// `session stop`: a graceful stop over the control socket when the guest is ready, otherwise a
 /// termination of the supervisor tree, so no `crosvm` is left (acceptance row 9).
 ///
@@ -519,6 +527,10 @@ fn run_session_stop(cli: &Cli, control: &Path) -> Result<(), Failure> {
         StopPlan::Terminate(pid) => terminate_tree(pid)?,
     }
 
+    // A completed stop forgets the record, so a repeat stop hits `StopPlan::Nothing` and the pid
+    // cannot later be reused to signal an unrelated process group.
+    forget_session(&state_path(&dir));
+
     if cli.json {
         println!("{}", serde_json::json!({ "state": "stopping" }));
     } else {
@@ -535,9 +547,10 @@ fn terminate_tree(pid: u32) -> Result<(), Failure> {
         .status()
         .map_err(|error| Failure::general(format!("cannot run taskkill: {error}")))?;
     if !status.success() {
-        return Err(Failure::general(format!(
-            "taskkill failed for pid {pid} (the session may already be stopped)"
-        )));
+        // A failure here usually means the process is already gone (a repeat stop, or a supervisor
+        // that crashed). The stop's goal is met, so warn rather than fail; the record is cleared
+        // afterwards so a repeat stop is a no-op.
+        eprintln!("warning: taskkill reported failure for pid {pid}; it may already be gone");
     }
     Ok(())
 }
@@ -554,9 +567,10 @@ fn terminate_tree(pid: u32) -> Result<(), Failure> {
         .status()
         .map_err(|error| Failure::general(format!("cannot run kill: {error}")))?;
     if !status.success() {
-        return Err(Failure::general(format!(
-            "kill failed for process group {pid} (the session may already be stopped)"
-        )));
+        // `kill` fails when the group no longer exists, which is the goal of the stop (a repeat
+        // stop, or a supervisor and crosvm that already exited). Warn rather than fail; the record
+        // is cleared afterwards so a repeat stop is a no-op.
+        eprintln!("warning: kill reported failure for process group {pid}; it may already be gone");
     }
     Ok(())
 }
@@ -701,6 +715,25 @@ mod tests {
 
         std::fs::write(&script, b"#!/usr/bin/env python\n").unwrap();
         assert!(require_file(&script, "the sensors host script").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stopped_session_is_forgotten() {
+        let dir = state_dir("forget");
+        let path = state_path(&dir);
+        SessionRecord::now(State::Booting, 4242)
+            .write(&path)
+            .unwrap();
+        assert_eq!(stop_plan(&path).unwrap(), StopPlan::Terminate(4242));
+
+        forget_session(&path);
+
+        assert_eq!(
+            stop_plan(&path).unwrap(),
+            StopPlan::Nothing,
+            "a repeat stop must be a no-op"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
