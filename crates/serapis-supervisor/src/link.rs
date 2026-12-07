@@ -34,6 +34,45 @@ where
     Ok(frame)
 }
 
+/// Read one frame, keeping partial progress in `buffer` across calls.
+///
+/// [`read_frame`] discards a half-read frame when its future is dropped: `read_exact` consumes
+/// bytes before it completes, so a caller that cancels it mid-frame (for example under
+/// `tokio::time::timeout`) loses them and the next read misinterprets payload bytes as a length
+/// header. This variant appends every byte it has read into `buffer` before awaiting again, so a
+/// retry resumes exactly where the last attempt stopped. On success the frame is removed from
+/// `buffer`; the buffer is left empty because only the bytes of this frame are ever read.
+pub async fn read_frame_into<S>(link: &mut S, buffer: &mut Vec<u8>) -> Result<Frame, LinkError>
+where
+    S: AsyncRead + Unpin,
+{
+    fill_buffer(link, buffer, 4).await?;
+    let declared = u32::from_le_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
+    let total = checked_frame_len(declared)?;
+    fill_buffer(link, buffer, total).await?;
+    let (frame, _) = decode(&buffer[..total])?;
+    buffer.drain(..total);
+    Ok(frame)
+}
+
+/// Read until `buffer` holds at least `n` bytes, reading only what is still missing, so no byte
+/// past `n` is consumed and a cancellation keeps whatever was read.
+async fn fill_buffer<S>(link: &mut S, buffer: &mut Vec<u8>, n: usize) -> Result<(), LinkError>
+where
+    S: AsyncRead + Unpin,
+{
+    while buffer.len() < n {
+        let mut chunk = [0u8; 1024];
+        let want = (n - buffer.len()).min(chunk.len());
+        let read = link.read(&mut chunk[..want]).await?;
+        if read == 0 {
+            return Err(LinkError::Closed);
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+    Ok(())
+}
+
 pub async fn write_frame<S>(link: &mut S, frame: &Frame) -> Result<(), LinkError>
 where
     S: AsyncWrite + Unpin,
