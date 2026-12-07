@@ -15,7 +15,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
-use serapis_hypervisor::{ConsoleKind, ConsolePort, HVC_EVENT, HVC_KERNEL_LOG, HVC_RPC};
+use serapis_hypervisor::{
+    ConsoleKind, ConsolePort, HVC_EVENT, HVC_KERNEL_LOG, HVC_LOGCAT, HVC_RPC,
+};
 use tokio::sync::mpsc;
 
 #[cfg(unix)]
@@ -96,8 +98,8 @@ impl TransportOpts {
     ///
     /// The check lives here, not in a platform module, so it is exercised on every platform even
     /// though only the Unix transport applies `--transfer-port`. Transferring onto the kernel
-    /// console (0), RPC (3) or event (4) channel would silently overwrite it, and onto the sensors
-    /// channels (18/19) when sensors are on.
+    /// console (0), logcat (2), RPC (3) or event (4) channel would silently overwrite it, and onto
+    /// the sensors channels (18/19) when sensors are on.
     pub fn check_transfer_port(&self) -> Result<(), TransportError> {
         let Some(port) = self.transfer_port else {
             return Ok(());
@@ -105,9 +107,9 @@ impl TransportOpts {
         if self.transfer_input.is_none() {
             return Ok(());
         }
-        if matches!(port, HVC_KERNEL_LOG | HVC_RPC | HVC_EVENT) {
+        if matches!(port, HVC_KERNEL_LOG | HVC_LOGCAT | HVC_RPC | HVC_EVENT) {
             return Err(TransportError::Config(format!(
-                "--transfer-port {port} is reserved for the console/RPC/event channels"
+                "--transfer-port {port} is reserved for the console/logcat/RPC/event channels"
             )));
         }
         if self.sensors && matches!(port, 18 | 19) {
@@ -574,7 +576,7 @@ pub use platform::{Prepared, cleanup, connect, prepare};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serapis_hypervisor::{HVC_EVENT, HVC_KERNEL_LOG, HVC_RPC};
+    use serapis_hypervisor::{HVC_EVENT, HVC_KERNEL_LOG, HVC_LOGCAT, HVC_RPC};
 
     fn opts(transfer: Option<u8>, sensors: bool) -> TransportOpts {
         TransportOpts {
@@ -600,8 +602,8 @@ mod tests {
     }
 
     #[test]
-    fn a_transfer_on_the_rpc_or_event_port_is_rejected() {
-        for port in [HVC_RPC, HVC_EVENT] {
+    fn a_transfer_on_a_wired_channel_is_rejected() {
+        for port in [HVC_LOGCAT, HVC_RPC, HVC_EVENT] {
             assert!(matches!(
                 opts(Some(port), false).check_transfer_port(),
                 Err(TransportError::Config(_))
