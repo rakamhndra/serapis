@@ -388,6 +388,24 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+
+    // Detach the supervisor so it outlives this CLI. On Windows a console Ctrl+C or closing the
+    // terminal delivers CTRL_C_EVENT/CTRL_CLOSE_EVENT to every process attached to the console,
+    // which would tear down the VM just started; on Unix a new process group lets `session stop`
+    // signal the supervisor and crosvm together.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+
     if let Some(gpu) = gpu_argument(&config.gpu_mode) {
         command.arg("--gpu-argument").arg(gpu);
     }
@@ -522,10 +540,19 @@ fn terminate_tree(pid: u32) -> Result<(), Failure> {
 /// Stop the supervisor and everything it spawned, by pid.
 #[cfg(unix)]
 fn terminate_tree(pid: u32) -> Result<(), Failure> {
-    ProcessCommand::new("kill")
-        .arg(pid.to_string())
+    // The supervisor runs in its own process group whose id is its pid (`run_session_start` sets
+    // `process_group(0)`), so signalling the group with a negative pid reaches crosvm and its
+    // children too. Signalling only the supervisor would orphan crosvm, which keeps the disk image
+    // and control sockets busy. `--` ends the options so `-<pid>` is read as a process group.
+    let status = ProcessCommand::new("kill")
+        .args(["--", &format!("-{pid}")])
         .status()
         .map_err(|error| Failure::general(format!("cannot run kill: {error}")))?;
+    if !status.success() {
+        return Err(Failure::general(format!(
+            "kill failed for process group {pid} (the session may already be stopped)"
+        )));
+    }
     Ok(())
 }
 
