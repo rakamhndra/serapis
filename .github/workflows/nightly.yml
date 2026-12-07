@@ -20,8 +20,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup show
+      - name: Build the binaries the CLI resolves beside itself
+        run: cargo build --workspace
       - name: Boot and test
         run: cargo xtask vm-test
+        env:
+          # `serapis-cli` resolves the supervisor next to its own binary (built above) and the
+          # sensors responder from `SERAPIS_SENSORS_HOST`; crosvm comes from PATH on this runner.
+          SERAPIS_CROSVM: crosvm
+          SERAPIS_SENSORS_HOST: tools/m0/sensors_host.py
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@v7
