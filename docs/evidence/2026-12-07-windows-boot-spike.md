@@ -43,6 +43,38 @@ The guest's own log (hvc0) on the `run-mp` attempt:
 So the spike's window item is half-proven (crosvm creates the 2D window) and the `boot_completed`
 item is blocked on the partition/GPT disk.
 
+## Second attempt: a self-built GPT disk and the sensors pipes
+
+Because `assemble_cvd` refuses to run without KVM, the GPT was built by hand with `sgdisk`:
+
+- `simg2img` converted `super.img` (an Android sparse image, 8 GiB raw) and `userdata.img` to
+  raw; `serapis-m0 image build` had **not** expanded them (a defect, see below).
+- A 12 GiB disk with named partitions (`boot_a`, `init_boot_*`, `vendor_boot_*`, `vbmeta_*`,
+  `super` 8 GiB, `userdata`, `metadata`) was written and its contents `dd`'d in.
+- The sensors ports 19 and 20 were wired to `type=namedpipe`
+  (`\\.\pipe\serapis-sensors-control`, `...-data`), and `tools/m0/sensors_host_win.py` connected
+  as a client.
+
+Result, booting `run-mp` with the full M0 `--params`:
+
+| Milestone | Result |
+|---|---|
+| GPT partitions visible | yes: `vda: vda1 vda2 ... vda18` |
+| first-stage mount | passed (metadata and super read) |
+| `zygote`, `SurfaceFlinger`, `system_server` | all started |
+| sensors HAL | answered: `list-sensors` replied with mask 0, then `time:` and `set-delay:` frames |
+| `sys.boot_completed=1` | **not reached**: `init` SIGKILLs `zygote` at about 223 s ("exited 4 times before boot completed", repeated), the M0 Windows zygote instability |
+
+So the disk, the GPU window, and the sensors path all work on Windows; the remaining blocker is
+zygote stability on WHPX, which is the same wall M0 recorded.
+
+### Defect found
+
+`serapis-m0 image build` reports "super.img expanded to a raw block device image" but writes
+`super.raw` at the sparse size (1,806,374,236 B) instead of the 8 GiB raw size, so a downstream
+direct boot reads a sparse image as if raw and `liblp` fails with "invalid geometry magic
+signature". The build should run the sparse expansion it already implements.
+
 ## Next
 
 - Build the GPT disk ourselves: create a GPT with the by-name partitions (`boot_a`, `boot_b`,
@@ -56,3 +88,4 @@ item is blocked on the partition/GPT disk.
 | Date | Change |
 |---|---|
 | 2026-12-07 | First spike attempt: crosvm builds and runs; block needs `run-mp`; 2D window created; boot blocked on the GPT/composite disk. |
+| 2026-12-07 | Second attempt: self-built GPT disk boots to `system_server` and `SurfaceFlinger`; the sensors responder works over named pipes; `boot_completed` blocked on zygote instability (the M0 wall). |
