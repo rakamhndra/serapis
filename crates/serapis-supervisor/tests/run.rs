@@ -259,3 +259,47 @@ async fn a_supervisor_stop_is_answered_locally_and_ends_the_run() {
 
     assert_eq!(handle.await.unwrap().unwrap(), Outcome::Shutdown);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_link_error_during_a_control_call_ends_the_run_as_a_desync() {
+    let (mut rpc_host, mut rpc_agent) = tokio::io::duplex(4096);
+    let (events_host, mut events_agent) = tokio::io::duplex(4096);
+    let (client_host, mut client_side) = tokio::io::duplex(4096);
+    let (tx, mut clients) = mpsc::channel(1);
+    tx.send(client_host).await.unwrap();
+    drop(tx);
+
+    tokio::spawn(async move {
+        write_frame(
+            &mut events_agent,
+            &Frame::new(Kind::Event, b"boot_completed".to_vec()),
+        )
+        .await
+        .unwrap();
+        let token = read_frame(&mut rpc_agent).await.unwrap();
+        write_frame(&mut rpc_agent, &Frame::new(Kind::Event, token.payload))
+            .await
+            .unwrap();
+        // Read the forwarded request, then close the guest end. The supervisor's read of the
+        // response fails with a link error, which leaves `hvc3`'s frame boundary unknown.
+        let _ = read_frame(&mut rpc_agent).await.unwrap();
+        drop(rpc_agent);
+    });
+
+    client_side
+        .write_all(&encode_request(&status_request()).unwrap())
+        .await
+        .unwrap();
+
+    let error = run(
+        &mut rpc_host,
+        events_host,
+        FakeControl::default(),
+        &mut clients,
+        RunConfig::new(7),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(error, RunError::ControlDesync), "{error}");
+}

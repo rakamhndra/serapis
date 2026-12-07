@@ -11,6 +11,7 @@ use serapis_vmm_control::VmmControl;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::control::ControlError;
 use crate::driver::{Driver, DriverConfig, Step};
 use crate::link::{LinkError, read_frame};
 use crate::session::{SessionError, boot};
@@ -181,9 +182,18 @@ where
                         .await
                         {
                             Ok(Ok(response)) => response,
-                            Ok(Err(error)) => {
+                            // Only `NotResponse` leaves the frame boundary intact: the guest
+                            // sent a whole frame that is simply the wrong kind. Any `Link`
+                            // error (a partial write, or a read cancelled by the deadline) may
+                            // have left `hvc3` desynchronised, so the next read would misparse
+                            // it; end the run as the deadline branch below does.
+                            Ok(Err(error @ ControlError::NotResponse(_))) => {
                                 eprintln!("control guest error: {error}");
                                 continue;
+                            }
+                            Ok(Err(error)) => {
+                                eprintln!("control guest error: {error}");
+                                break Err(RunError::ControlDesync);
                             }
                             Err(_) => break Err(RunError::ControlDesync),
                         };
