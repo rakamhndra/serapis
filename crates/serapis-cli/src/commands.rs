@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use serapis_agent_protocol::rpc::{Method, Request, Response};
 use serapis_core::error::AppError;
+use serapis_core::profile::GpuMode;
 use serapis_core::session::{
     SessionConfig, SessionFileError, SessionRecord, config_path, state_path,
 };
@@ -410,7 +411,7 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
         command.process_group(0);
     }
 
-    if let Some(gpu) = gpu_argument(&config.gpu_mode) {
+    if let Some(gpu) = gpu_argument(config.gpu_mode) {
         command.arg("--gpu-argument").arg(gpu);
     }
     let child = command.spawn().map_err(|error| {
@@ -615,11 +616,11 @@ fn sibling_binary(name: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The `--gpu` value for a mode; `None` means no `--gpu-argument`.
-fn gpu_argument(mode: &str) -> Option<String> {
+fn gpu_argument(mode: GpuMode) -> Option<String> {
     match mode {
-        "host" => Some("displays=[[mode=windowed[720,1280]]],backend=gfxstream".to_owned()),
-        "none" => None,
-        _ => Some("displays=[[mode=windowed[720,1280]]],backend=2d".to_owned()),
+        GpuMode::Host => Some("displays=[[mode=windowed[720,1280]]],backend=gfxstream".to_owned()),
+        GpuMode::None => None,
+        GpuMode::Guest => Some("displays=[[mode=windowed[720,1280]]],backend=2d".to_owned()),
     }
 }
 
@@ -638,16 +639,14 @@ mod tests {
     #[test]
     fn the_gpu_argument_matches_the_mode() {
         assert_eq!(
-            gpu_argument("guest").as_deref(),
+            gpu_argument(GpuMode::Guest).as_deref(),
             Some("displays=[[mode=windowed[720,1280]]],backend=2d")
         );
         assert_eq!(
-            gpu_argument("host").as_deref(),
+            gpu_argument(GpuMode::Host).as_deref(),
             Some("displays=[[mode=windowed[720,1280]]],backend=gfxstream")
         );
-        assert_eq!(gpu_argument("none"), None);
-        // An unknown mode falls back to the guest 2D path.
-        assert!(gpu_argument("whatever").unwrap().contains("backend=2d"));
+        assert_eq!(gpu_argument(GpuMode::None), None);
     }
 
     fn state_dir(name: &str) -> PathBuf {

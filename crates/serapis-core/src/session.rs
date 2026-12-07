@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::profile::GpuMode;
 use crate::state::State;
 
 /// The session config file, under the data dir.
@@ -21,7 +22,7 @@ pub struct SessionConfig {
     pub profile: String,
     pub memory_mb: u32,
     /// The `--gpu` mode: `guest` (the 2D backend) for the alpha.
-    pub gpu_mode: String,
+    pub gpu_mode: GpuMode,
     /// The named-pipe and endpoint session name.
     pub session: String,
     /// The extracted image directory (kernel, initramfs).
@@ -165,7 +166,7 @@ mod tests {
         let config = SessionConfig {
             profile: "phone".to_owned(),
             memory_mb: 3072,
-            gpu_mode: "guest".to_owned(),
+            gpu_mode: GpuMode::Guest,
             session: "serapis".to_owned(),
             image_dir: PathBuf::from(r"C:\serapis\image"),
             disk: PathBuf::from(r"C:\serapis\disk\gpt.raw"),
@@ -205,7 +206,7 @@ mod tests {
         let path = state_path(&dir);
         SessionRecord::now(State::Booting, 1).write(&path).unwrap();
         SessionRecord::now(State::Ready, 1).write(&path).unwrap();
-        assert!(!dir.join("run").join("state.json.tmp").exists());
+        assert!(!path.with_extension("json.tmp").exists());
         assert_eq!(SessionRecord::read(&path).unwrap().state, State::Ready);
         let _ = std::fs::remove_dir_all(&dir);
     }
