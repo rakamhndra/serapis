@@ -253,6 +253,10 @@ async fn serve() -> Result<Outcome, Box<dyn std::error::Error>> {
             Ok(Outcome::Shutdown) => return Ok(Outcome::Shutdown),
             Ok(Outcome::Restart) => {
                 if restarts >= MAX_RESTARTS {
+                    // The restart budget is spent. `run_with_states` already emitted
+                    // `restarting`, so leave the state file in a terminal `failed` rather than a
+                    // live-looking `restarting` while the process exits, as the `Err` branch does.
+                    let _ = state_tx.send(State::Failed);
                     return Ok(Outcome::Restart);
                 }
             }
