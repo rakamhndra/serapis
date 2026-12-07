@@ -11,12 +11,15 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use serapis_core::session::SessionRecord;
+use serapis_core::state::State;
 use serapis_hypervisor::{AudioMode, Backend, GpuMode, LaunchSpec, NetMode};
 use serapis_supervisor::process;
-use serapis_supervisor::run::{Outcome, RunConfig, run};
+use serapis_supervisor::run::{Outcome, RunConfig, run_with_states};
 use serapis_supervisor::token;
 use serapis_supervisor::transport::{self, TransportOpts};
 use serapis_vmm_control::{ControlError, VmmControl};
+use tokio::sync::watch;
 
 /// The binary never receives an idle or wake request yet, so the guest control is unused.
 struct NoopControl;
@@ -227,6 +230,32 @@ async fn serve() -> Result<Outcome, Box<dyn std::error::Error>> {
         None => token::mint()?,
     };
 
+    // The state file lets the CLI and the shell report the VM lifecycle without the guest agent.
+    let (state_tx, state_rx) = watch::channel(State::Cold);
+    tokio::spawn(write_states(
+        state_rx,
+        args.root.join("state.json"),
+        std::process::id(),
+    ));
+
+    // spawn -> run, restarting on a watchdog restart or a link death (design W3 section 5).
+    loop {
+        match run_once(&args, token, &state_tx).await {
+            Ok(Outcome::Restart) => {
+                eprintln!("serapis-supervisor: restarting the guest");
+                continue;
+            }
+            Ok(Outcome::Shutdown) => return Ok(Outcome::Shutdown),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn run_once(
+    args: &Args,
+    token: u64,
+    state_tx: &watch::Sender<State>,
+) -> Result<Outcome, Box<dyn std::error::Error>> {
     let opts = TransportOpts {
         root: args.root.clone(),
         session: args.session.clone(),
@@ -291,6 +320,9 @@ async fn serve() -> Result<Outcome, Box<dyn std::error::Error>> {
         shared_dir: args.shared_dir.clone(),
         net: NetMode::Slirp,
         audio: args.audio,
+        // crosvm's Windows display window captures the keyboard and mouse, so the alpha needs no
+        // host-side input path.
+        display_input: cfg!(windows),
     };
 
     if args.print_argv {
@@ -328,9 +360,17 @@ async fn serve() -> Result<Outcome, Box<dyn std::error::Error>> {
     config.handshake_timeout = std::time::Duration::from_secs(args.handshake_timeout);
     config.handshake_attempts = args.handshake_attempts;
     config.boot_timeout = std::time::Duration::from_secs(args.boot_timeout);
-    let outcome = run(&mut rpc, events, NoopControl, &mut clients, config).await;
+    let outcome = run_with_states(
+        &mut rpc,
+        events,
+        NoopControl,
+        &mut clients,
+        config,
+        Some(state_tx.clone()),
+    )
+    .await;
 
-    // The clean stop is the control socket; it arrives with the shell (W3).
+    // The clean stop is the `session.stop` control method or the shell.
     let _ = child.kill();
     let _ = child.wait();
     // `keepalive` kills the sensors process when it is dropped.
@@ -343,5 +383,18 @@ async fn serve() -> Result<Outcome, Box<dyn std::error::Error>> {
             Ok(outcome)
         }
         Err(error) => Err(Box::new(error)),
+    }
+}
+
+/// Writes the session state file on every change, so a reader never sees a stale state.
+async fn write_states(mut rx: watch::Receiver<State>, path: PathBuf, pid: u32) {
+    let mut current = *rx.borrow();
+    let _ = SessionRecord::now(current, pid).write(&path);
+    while rx.changed().await.is_ok() {
+        let next = *rx.borrow();
+        if next != current {
+            current = next;
+            let _ = SessionRecord::now(current, pid).write(&path);
+        }
     }
 }

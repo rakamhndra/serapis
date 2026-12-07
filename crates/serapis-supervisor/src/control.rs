@@ -63,3 +63,85 @@ where
     write_frame(client, response).await?;
     Ok(())
 }
+
+/// The reserved supervisor-level method that stops the session.
+///
+/// It is a supervisor-level method, not a guest one, so it is never forwarded on `hvc3`. A
+/// dotted name cannot collide with a guest method: [`serapis_agent_protocol::rpc::Method`] uses
+/// `snake_case` names.
+pub const STOP_METHOD: &str = "session.stop";
+
+/// The request id when the frame asks the supervisor to stop, otherwise `None`.
+///
+/// The supervisor reads only the `method` field here, so a frame with an unknown method (which
+/// the guest would reject) is handled locally instead of forwarded.
+pub fn supervisor_stop_id(request: &Frame) -> Option<u64> {
+    let value: serde_json::Value = serde_json::from_slice(&request.payload).ok()?;
+    if value.get("method")?.as_str()? != STOP_METHOD {
+        return None;
+    }
+    value.get("id")?.as_u64()
+}
+
+/// The frame that answers a supervisor-level stop.
+pub fn stop_response(id: u64) -> Frame {
+    let response = serapis_agent_protocol::rpc::Response {
+        id,
+        ok: true,
+        error: None,
+        result: Some("\"stopping\"".to_owned()),
+    };
+    let json = serde_json::to_vec(&response).expect("a Response always serializes");
+    Frame::new(Kind::RpcResponse, json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serapis_agent_protocol::rpc::{Method, Request};
+
+    fn raw_request(method: &str, id: u64) -> Frame {
+        let json = serde_json::json!({
+            "id": id,
+            "method": method,
+            "params": "{}",
+            "deadline_ms": 5_000,
+        });
+        Frame::new(Kind::RpcRequest, serde_json::to_vec(&json).unwrap())
+    }
+
+    #[test]
+    fn the_reserved_stop_method_is_detected_with_its_id() {
+        assert_eq!(supervisor_stop_id(&raw_request(STOP_METHOD, 9)), Some(9));
+    }
+
+    #[test]
+    fn a_guest_request_is_not_a_supervisor_method() {
+        let request = Request {
+            id: 3,
+            method: Method::GetStatus,
+            params: "{}".to_owned(),
+            deadline_ms: 5_000,
+        };
+        let frame = Frame::new(Kind::RpcRequest, serde_json::to_vec(&request).unwrap());
+        assert_eq!(supervisor_stop_id(&frame), None);
+    }
+
+    #[test]
+    fn a_non_json_payload_is_not_a_supervisor_method() {
+        assert_eq!(
+            supervisor_stop_id(&Frame::new(Kind::RpcRequest, b"not json".to_vec())),
+            None
+        );
+    }
+
+    #[test]
+    fn the_stop_response_is_ok_and_carries_the_id() {
+        let frame = stop_response(11);
+        assert_eq!(frame.kind, Kind::RpcResponse);
+        let response: serapis_agent_protocol::rpc::Response =
+            serde_json::from_slice(&frame.payload).unwrap();
+        assert_eq!(response.id, 11);
+        assert!(response.ok);
+    }
+}

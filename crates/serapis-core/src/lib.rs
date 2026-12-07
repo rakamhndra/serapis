@@ -6,4 +6,5 @@
 pub mod control;
 pub mod error;
 pub mod profile;
+pub mod session;
 pub mod state;

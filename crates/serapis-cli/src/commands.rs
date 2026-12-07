@@ -1,13 +1,17 @@
 //! Turns a parsed command into one RPC call and renders the response.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, Stdio};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serapis_agent_protocol::rpc::{Method, Request, Response};
 use serapis_core::error::AppError;
+use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
+use serapis_core::state::State;
 
-use crate::cli::{AppCommand, Cli, Command};
-use crate::client::{ClientError, call};
+use crate::cli::{AppCommand, Cli, Command, SessionCommand};
+use crate::client::{ClientError, call, call_named};
 use crate::exit::Exit;
 
 const TIMEOUT_MS: u64 = 5_000;
@@ -162,10 +166,13 @@ fn default_data_dir() -> PathBuf {
 pub fn execute(cli: &Cli) -> Result<(), Failure> {
     let path = control_path(cli);
     match &cli.command {
-        Command::Status => {
-            let response = call(&path, &status_request(1)).map_err(from_client)?;
-            print_status(&response, cli.json)
-        }
+        Command::Status => run_status(cli),
+        Command::Session {
+            command: SessionCommand::Start,
+        } => run_session_start(cli),
+        Command::Session {
+            command: SessionCommand::Stop,
+        } => run_session_stop(cli, &path),
         Command::App {
             command:
                 AppCommand::Launch {
@@ -283,25 +290,212 @@ fn payload(response: &Response) -> Result<&str, String> {
         .ok_or_else(|| "the agent returned no result".to_owned())
 }
 
-fn print_status(response: &Response, json: bool) -> Result<(), Failure> {
-    let result = payload(response).map_err(Failure::general)?;
-    if json {
-        println!("{result}");
-        return Ok(());
+/// The data dir: `--data-dir`, else the per-OS default.
+fn data_dir(cli: &Cli) -> PathBuf {
+    cli.data_dir.clone().unwrap_or_else(default_data_dir)
+}
+
+/// `status` reads the session state file, so it works without the guest agent; when the state is
+/// `ready` it adds the agent's `getStatus` fields (design W3 section 5).
+fn run_status(cli: &Cli) -> Result<(), Failure> {
+    let dir = data_dir(cli);
+    let record = SessionRecord::read(&state_path(&dir)).ok();
+    let state = record.as_ref().map(|record| record.state);
+    let state_name = state.map(State::as_str).unwrap_or("stopped");
+
+    let mut value = serde_json::json!({ "state": state_name });
+    if let Some(record) = &record {
+        value["pid"] = serde_json::json!(record.pid);
+        value["updated_ms"] = serde_json::json!(record.updated_ms);
     }
-    let value: serde_json::Value = serde_json::from_str(result)
-        .map_err(|error| Failure::general(format!("invalid status JSON: {error}")))?;
-    let state = value
-        .get("boot_state")
-        .and_then(|value| value.as_str())
-        .unwrap_or("unknown");
-    let version = value
-        .get("agent_version")
-        .and_then(|value| value.as_str())
-        .unwrap_or("unknown");
-    println!("state: {state}");
-    println!("agent: {version}");
+    if state == Some(State::Ready) {
+        if let Ok(response) = call(&control_path(cli), &status_request(1)) {
+            if let Ok(result) = payload(&response) {
+                if let Ok(agent) = serde_json::from_str::<serde_json::Value>(result) {
+                    value["agent"] = agent;
+                }
+            }
+        }
+    }
+
+    if cli.json {
+        println!("{value}");
+    } else {
+        println!("state: {state_name}");
+        if let Some(record) = &record {
+            println!("pid: {}", record.pid);
+        }
+    }
     Ok(())
+}
+
+/// `session start`: read the config, spawn the supervisor detached, and wait for the VM to be up.
+fn run_session_start(cli: &Cli) -> Result<(), Failure> {
+    let dir = data_dir(cli);
+    let config_file = config_path(&dir);
+    let config = SessionConfig::read(&config_file).map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!(
+                "no session config at {}: {error}. Run `serapis init` first.",
+                config_file.display()
+            ),
+        )
+    })?;
+
+    let supervisor = supervisor_binary()?;
+    let crosvm = resolve_binary("SERAPIS_CROSVM", "crosvm.exe", "crosvm")?;
+    let sensors_host = resolve_sensors_host()?;
+    let root = dir.join("run");
+    std::fs::create_dir_all(&root)
+        .map_err(|error| Failure::general(format!("cannot create {}: {error}", root.display())))?;
+
+    // A stale state file from a previous run would make the wait below return at once.
+    let state_file = state_path(&dir);
+    let _ = std::fs::remove_file(&state_file);
+
+    let mut command = ProcessCommand::new(&supervisor);
+    command
+        .arg("--crosvm")
+        .arg(&crosvm)
+        .arg("--root")
+        .arg(&root)
+        .arg("--kernel")
+        .arg(config.image_dir.join("kernel.bin"))
+        .arg("--initrd")
+        .arg(config.image_dir.join("initramfs.img"))
+        .arg("--block")
+        .arg(&config.disk)
+        .arg("--mem")
+        .arg(config.memory_mb.to_string())
+        .arg("--session")
+        .arg(&config.session)
+        .arg("--profile")
+        .arg(&config.profile)
+        .arg("--sensors")
+        .arg("--sensors-host")
+        .arg(&sensors_host)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(gpu) = gpu_argument(&config.gpu_mode) {
+        command.arg("--gpu-argument").arg(gpu);
+    }
+    let child = command.spawn().map_err(|error| {
+        Failure::general(format!("cannot start {}: {error}", supervisor.display()))
+    })?;
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(record) = SessionRecord::read(&state_file) {
+            match record.state {
+                State::Booting | State::Ready => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "state": record.state.as_str(),
+                                "pid": record.pid,
+                            })
+                        );
+                    } else {
+                        println!(
+                            "session started ({}), pid {}",
+                            record.state.as_str(),
+                            record.pid
+                        );
+                    }
+                    return Ok(());
+                }
+                State::Failed => {
+                    return Err(Failure::new(
+                        AppError::GuestBoot,
+                        "the guest failed to start".to_owned(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(Failure::new(
+                AppError::Prerequisite,
+                format!(
+                    "the supervisor (pid {}) did not start the VM in time",
+                    child.id()
+                ),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// `session stop`: send the reserved supervisor-level method and expect an ok reply.
+fn run_session_stop(cli: &Cli, control: &Path) -> Result<(), Failure> {
+    let response = call_named(control, 1, "session.stop", "{}", 5_000).map_err(from_client)?;
+    if !response.ok {
+        return Err(Failure::general(
+            response
+                .error
+                .unwrap_or_else(|| "the supervisor refused to stop".to_owned()),
+        ));
+    }
+    if cli.json {
+        println!("{}", serde_json::json!({ "state": "stopping" }));
+    } else {
+        println!("stopping");
+    }
+    Ok(())
+}
+
+/// The supervisor binary: `SERAPIS_SUPERVISOR`, else a sibling of this executable.
+fn supervisor_binary() -> Result<PathBuf, Failure> {
+    if let Some(path) = std::env::var_os("SERAPIS_SUPERVISOR") {
+        return Ok(PathBuf::from(path));
+    }
+    sibling_binary(if cfg!(windows) {
+        "serapis-supervisor.exe"
+    } else {
+        "serapis-supervisor"
+    })
+}
+
+/// A helper binary: an env override, else a sibling of this executable.
+fn resolve_binary(env: &str, windows_name: &str, unix_name: &str) -> Result<PathBuf, Failure> {
+    if let Some(path) = std::env::var_os(env) {
+        return Ok(PathBuf::from(path));
+    }
+    sibling_binary(if cfg!(windows) {
+        windows_name
+    } else {
+        unix_name
+    })
+}
+
+/// The sensors host script: `SERAPIS_SENSORS_HOST`, else a sibling of this executable.
+fn resolve_sensors_host() -> Result<PathBuf, Failure> {
+    resolve_binary(
+        "SERAPIS_SENSORS_HOST",
+        "sensors_host_win.py",
+        "sensors_host.py",
+    )
+}
+
+fn sibling_binary(name: &str) -> Result<PathBuf, Failure> {
+    let exe = std::env::current_exe()
+        .map_err(|error| Failure::general(format!("cannot find this executable: {error}")))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| Failure::general("this executable has no directory"))?;
+    Ok(dir.join(name))
+}
+
+/// The `--gpu` value for a mode; `None` means no `--gpu-argument`.
+fn gpu_argument(mode: &str) -> Option<String> {
+    match mode {
+        "host" => Some("displays=[[mode=windowed[720,1280]]],backend=gfxstream".to_owned()),
+        "none" => None,
+        _ => Some("displays=[[mode=windowed[720,1280]]],backend=2d".to_owned()),
+    }
 }
 
 /// `getScreenshot` returns the base64 PNG in the response `result` string.
@@ -310,4 +504,24 @@ pub fn decode_screenshot(response: &Response) -> Result<Vec<u8>, String> {
     base64::engine::general_purpose::STANDARD
         .decode(result)
         .map_err(|error| format!("invalid base64: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gpu_argument_matches_the_mode() {
+        assert_eq!(
+            gpu_argument("guest").as_deref(),
+            Some("displays=[[mode=windowed[720,1280]]],backend=2d")
+        );
+        assert_eq!(
+            gpu_argument("host").as_deref(),
+            Some("displays=[[mode=windowed[720,1280]]],backend=gfxstream")
+        );
+        assert_eq!(gpu_argument("none"), None);
+        // An unknown mode falls back to the guest 2D path.
+        assert!(gpu_argument("whatever").unwrap().contains("backend=2d"));
+    }
 }

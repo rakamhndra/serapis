@@ -2818,6 +2818,7 @@ dependencies = [
  "serapis-core",
  "serapis-hypervisor",
  "serapis-vmm-control",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
 ]

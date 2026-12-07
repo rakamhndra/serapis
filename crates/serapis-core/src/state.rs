@@ -5,7 +5,8 @@
 //! state the diagram does not allow.
 
 /// What the supervisor is doing. Every state has a UI consequence in design §3.4.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum State {
     Unprovisioned,
     Provisioning,
@@ -16,6 +17,23 @@ pub enum State {
     Restarting,
     ShuttingDown,
     Failed,
+}
+
+impl State {
+    /// The lowercase name, the same string the state file uses.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Unprovisioned => "unprovisioned",
+            State::Provisioning => "provisioning",
+            State::Cold => "cold",
+            State::Booting => "booting",
+            State::Ready => "ready",
+            State::Dozing => "dozing",
+            State::Restarting => "restarting",
+            State::ShuttingDown => "shutting_down",
+            State::Failed => "failed",
+        }
+    }
 }
 
 /// Inputs that can move the supervisor. External watches (boot timeout, agent death) are

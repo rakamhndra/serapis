@@ -260,6 +260,10 @@ pub struct LaunchSpec {
     pub net: NetMode,
     /// `--virtio-snd` when set. `Null` is the CI sink; `Default` is the Linux backend.
     pub audio: Option<AudioMode>,
+    /// Capture the keyboard and the mouse from crosvm's display window
+    /// (`--display-window-keyboard`, `--display-window-mouse`). Windows uses this for the guest
+    /// window, so the alpha needs no host-side input path.
+    pub display_input: bool,
 }
 
 impl LaunchSpec {
@@ -298,6 +302,7 @@ impl LaunchSpec {
             shared_dir: None,
             net: NetMode::Slirp,
             audio: None,
+            display_input: false,
         }
     }
 
@@ -457,6 +462,12 @@ impl LaunchSpec {
         }
         if self.disable_sandbox {
             args.push("--disable-sandbox".into());
+        }
+        // The display window captures the keyboard and mouse itself, so the alpha needs no
+        // host-side input path.
+        if self.display_input {
+            args.push("--display-window-keyboard".into());
+            args.push("--display-window-mouse".into());
         }
         if let Some(mode) = self.audio {
             args.push("--virtio-snd".into());

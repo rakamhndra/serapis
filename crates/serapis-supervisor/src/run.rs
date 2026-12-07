@@ -6,8 +6,10 @@
 use std::time::Duration;
 
 use serapis_agent_protocol::Kind;
+use serapis_core::state::State;
 use serapis_vmm_control::VmmControl;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::watch;
 
 use crate::driver::{Driver, DriverConfig, Step};
 use crate::link::{LinkError, read_frame};
@@ -65,7 +67,7 @@ impl RunConfig {
 
 pub async fn run<R, E, C, L>(
     rpc: &mut R,
-    mut events: E,
+    events: E,
     control: C,
     clients: &mut tokio::sync::mpsc::Receiver<L>,
     config: RunConfig,
@@ -76,9 +78,35 @@ where
     C: VmmControl,
     L: AsyncRead + AsyncWrite + Unpin,
 {
+    run_with_states(rpc, events, control, clients, config, None).await
+}
+
+/// As [`run`], but reports each state transition to `states`, so the supervisor can write the
+/// session state file (`serapis_core::session`).
+pub async fn run_with_states<R, E, C, L>(
+    rpc: &mut R,
+    mut events: E,
+    control: C,
+    clients: &mut tokio::sync::mpsc::Receiver<L>,
+    config: RunConfig,
+    states: Option<watch::Sender<State>>,
+) -> Result<Outcome, RunError>
+where
+    R: AsyncRead + AsyncWrite + Unpin,
+    E: AsyncRead + Unpin + Send + 'static,
+    C: VmmControl,
+    L: AsyncRead + AsyncWrite + Unpin,
+{
+    let emit = |state: State| {
+        if let Some(sender) = &states {
+            let _ = sender.send(state);
+        }
+    };
+
     let mut driver = Driver::new(control, config.driver);
     driver.on_provisioned();
     driver.on_spawned();
+    emit(State::Booting);
 
     let booted = tokio::time::timeout(
         config.boot_timeout,
@@ -96,6 +124,7 @@ where
         Err(_) => return Err(RunError::BootTimeout),
     }
     driver.on_boot_completed();
+    emit(State::Ready);
     println!("handshake complete; the guest reported boot_completed");
 
     // Read the event stream on its own task: a timeout around `read_frame` would cancel it
@@ -131,6 +160,17 @@ where
                 .await
                 {
                     Ok(Ok(request)) => {
+                        // A reserved supervisor-level method is answered here and never forwarded
+                        // to the guest: `session.stop` ends the run cleanly.
+                        if let Some(id) = crate::control::supervisor_stop_id(&request) {
+                            let response = crate::control::stop_response(id);
+                            let _ = tokio::time::timeout(
+                                CONTROL_DEADLINE,
+                                crate::control::write_response(&mut client, &response),
+                            )
+                            .await;
+                            break Ok(Outcome::Shutdown);
+                        }
                         // This touches the shared `hvc3` stream, so a timeout can leave a
                         // half-written frame; a deadline overrun ends the run instead of
                         // continuing on a desynchronised stream.
@@ -191,5 +231,10 @@ where
     };
 
     reader.abort();
+    emit(match &outcome {
+        Ok(Outcome::Restart) => State::Restarting,
+        Ok(Outcome::Shutdown) => State::ShuttingDown,
+        Err(_) => State::Failed,
+    });
     outcome
 }

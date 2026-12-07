@@ -484,6 +484,29 @@ fn whpx_uses_the_multiprocess_runner() {
 }
 
 #[test]
+fn display_input_emits_the_window_capture_flags() {
+    let mut spec = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
+    assert!(
+        !spec
+            .argv_display()
+            .iter()
+            .any(|arg| arg.starts_with("--display-window")),
+        "capture is opt-in"
+    );
+
+    spec.display_input = true;
+    let argv = spec.argv_display();
+    assert!(
+        argv.iter().any(|arg| arg == "--display-window-keyboard"),
+        "{argv:?}"
+    );
+    assert!(
+        argv.iter().any(|arg| arg == "--display-window-mouse"),
+        "{argv:?}"
+    );
+}
+
+#[test]
 fn a_named_pipe_console_emits_the_namedpipe_form() {
     let mut whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
     for (hvc, name) in [(HVC_RPC, "serapis-hvc3"), (HVC_EVENT, "serapis-hvc4")] {

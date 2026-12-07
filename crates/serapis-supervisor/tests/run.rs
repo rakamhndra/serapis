@@ -203,3 +203,59 @@ async fn a_control_request_is_forwarded_to_the_agent() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn a_supervisor_stop_is_answered_locally_and_ends_the_run() {
+    let (mut rpc_host, mut rpc_agent) = tokio::io::duplex(4096);
+    let (events_host, mut events_agent) = tokio::io::duplex(4096);
+    let (client_host, mut client_side) = tokio::io::duplex(4096);
+    let (tx, mut clients) = mpsc::channel(1);
+    tx.send(client_host).await.unwrap();
+    drop(tx);
+
+    tokio::spawn(async move {
+        write_frame(
+            &mut events_agent,
+            &Frame::new(Kind::Event, b"boot_completed".to_vec()),
+        )
+        .await
+        .unwrap();
+        let token = read_frame(&mut rpc_agent).await.unwrap();
+        write_frame(&mut rpc_agent, &Frame::new(Kind::Event, token.payload))
+            .await
+            .unwrap();
+        // A stop must not reach the guest, so no RpcRequest is written to `rpc_agent`.
+        park().await;
+    });
+
+    let stop = serde_json::json!({
+        "id": 9,
+        "method": "session.stop",
+        "params": "{}",
+        "deadline_ms": 5_000,
+    });
+    let frame = Frame::new(Kind::RpcRequest, serde_json::to_vec(&stop).unwrap());
+    client_side
+        .write_all(&encode(&frame).unwrap())
+        .await
+        .unwrap();
+
+    let handle = tokio::spawn(async move {
+        run(
+            &mut rpc_host,
+            events_host,
+            FakeControl::default(),
+            &mut clients,
+            RunConfig::new(7),
+        )
+        .await
+    });
+
+    let reply = read_frame(&mut client_side).await.unwrap();
+    assert_eq!(reply.kind, Kind::RpcResponse);
+    let response = decode_response(&encode(&reply).unwrap()).unwrap();
+    assert_eq!(response.id, 9);
+    assert!(response.ok, "{response:?}");
+
+    assert_eq!(handle.await.unwrap().unwrap(), Outcome::Shutdown);
+}
