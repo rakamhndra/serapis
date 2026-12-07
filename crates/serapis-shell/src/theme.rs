@@ -120,7 +120,9 @@ pub fn apply(ctx: &Context, dark: bool) {
     ctx.set_visuals(visuals(roles, dark));
 
     let mut style = (*ctx.style()).clone();
-    style.text_styles = text_styles();
+    // Extend, not replace: the guest-coordinates readout may use `TextStyle::Monospace`, which is
+    // a default egui style that `text_styles()` does not list (design section 2).
+    style.text_styles.extend(text_styles());
     style.spacing.item_spacing = Vec2::new(SPACE[1], SPACE[1]);
     style.spacing.button_padding = Vec2::new(SPACE[2], SPACE[1]);
     style.spacing.window_margin = Margin::same(SPACE[2] as i8);
@@ -163,5 +165,21 @@ mod tests {
         for step in SPACE {
             assert_eq!(step % 4.0, 0.0, "{step} is off the 4 px grid");
         }
+    }
+
+    #[test]
+    fn apply_preserves_the_default_monospace_style() {
+        let ctx = Context::default();
+        assert!(
+            ctx.style().text_styles.contains_key(&TextStyle::Monospace),
+            "egui ships a default monospace style"
+        );
+
+        apply(&ctx, false);
+
+        assert!(
+            ctx.style().text_styles.contains_key(&TextStyle::Monospace),
+            "the theme must not drop the default monospace style"
+        );
     }
 }
