@@ -5,6 +5,7 @@ import android.util.Base64
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** M1 serves the status, launch, screenshot and install methods. */
@@ -31,6 +32,7 @@ class Commands(private val context: Context) {
                 )
                 "launch_app" -> launch(request)
                 "get_screenshot" -> screenshot(request)
+                "list_packages" -> listPackages(request)
                 "install_package" -> install(request)
                 else -> Json.error(request.id, "unknown method: ${request.method}")
             }
@@ -47,6 +49,15 @@ class Commands(private val context: Context) {
         }
         Shell.launch(context, packageName)
         return Json.result(request.id, "ok")
+    }
+
+    /** The installed package names, sorted, so `serapis app list` can show them. */
+    private fun listPackages(request: Json.Request): ByteArray {
+        val packages = context.packageManager
+            .getInstalledPackages(0)
+            .map { it.packageName }
+            .sorted()
+        return Json.result(request.id, JSONObject().put("packages", JSONArray(packages)).toString())
     }
 
     private fun screenshot(request: Json.Request): ByteArray {

@@ -88,6 +88,16 @@ pub fn screenshot_request(id: u64, package: &str) -> Request {
     }
 }
 
+/// `listPackages` returns the installed packages.
+pub fn list_packages_request(id: u64) -> Request {
+    Request {
+        id,
+        method: Method::ListPackages,
+        params: "{}".to_owned(),
+        deadline_ms: TIMEOUT_MS,
+    }
+}
+
 /// Raw bytes per install chunk. The base64 frame must stay under the 1 MiB cap.
 pub const INSTALL_CHUNK: usize = 512 * 1024;
 
@@ -230,8 +240,33 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
         Command::App {
             command: AppCommand::Install { apk, reinstall },
         } => run_install(&path, apk, *reinstall, cli.json),
+        Command::App {
+            command: AppCommand::List,
+        } => run_list(&path, cli.json),
         other => Err(Failure::general(format!("not implemented: {other:?}"))),
     }
+}
+
+/// `app list`: the installed packages, from the guest agent.
+fn run_list(control: &Path, json: bool) -> Result<(), Failure> {
+    let response = call(control, &list_packages_request(4)).map_err(from_client)?;
+    let result = payload(&response).map_err(Failure::general)?;
+    if json {
+        println!("{result}");
+        return Ok(());
+    }
+    let value: serde_json::Value = serde_json::from_str(result)
+        .map_err(|error| Failure::general(format!("invalid package list: {error}")))?;
+    let packages = value
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| Failure::general("the agent returned no package list".to_owned()))?;
+    for package in packages {
+        if let Some(name) = package.as_str() {
+            println!("{name}");
+        }
+    }
+    Ok(())
 }
 
 fn run_install(

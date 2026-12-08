@@ -2,7 +2,8 @@ use base64::Engine;
 use serapis_agent_protocol::rpc::{Method, Response};
 use serapis_cli::commands::{
     INSTALL_CHUNK, decode_screenshot, install_begin_request, install_chunk_request,
-    install_commit_request, launch_request, screenshot_request, status_request,
+    install_commit_request, launch_request, list_packages_request, screenshot_request,
+    status_request,
 };
 
 #[test]
@@ -20,6 +21,14 @@ fn a_launch_request_carries_the_package() {
     assert_eq!(request.method, Method::LaunchApp);
     let params: serde_json::Value = serde_json::from_str(&request.params).unwrap();
     assert_eq!(params["package"], "com.example.app");
+}
+
+#[test]
+fn a_list_request_asks_for_list_packages() {
+    let request = list_packages_request(4);
+    assert_eq!(request.id, 4);
+    assert_eq!(request.method, Method::ListPackages);
+    assert_eq!(request.params, "{}");
 }
 
 #[test]
