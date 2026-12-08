@@ -42,6 +42,11 @@ the platform key; inject into `super.raw` with the M1 `tools/m1/lp_tool.py` path
 `app list --json` shows an installed package. Design needed: no (the M1 tooling exists); it is an
 infrastructure task with a short runbook.
 
+Status (2026-12-08): **done** on a GitHub Codespace build host. The agent was built, injected, and
+the real guest answered `status` and `app shot`; `app list` is still unimplemented (Track D). The
+graceful `session stop` leaves crosvm multiprocess workers (row 9), which needs a tree kill. See
+[the evidence](../evidence/2026-12-08-track-a-guest-agent.md).
+
 ## Track B: `serapis init` (row 3)
 
 `serapis init` must download or verify the image, write the config, and assemble the boot disk
