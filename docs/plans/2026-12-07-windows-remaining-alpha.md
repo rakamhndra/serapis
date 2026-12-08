@@ -105,17 +105,22 @@ The immediate next action is a design pass on W3 (Track C): the window/frame/inp
 - **C** done (2026-12-07).
 - **A** done: the guest agent is built, injected and verified
   ([evidence](../evidence/2026-12-08-track-a-guest-agent.md)).
-- **B** done for a local `--vendor` image: `serapis init` assembles the disk
-  ([evidence](../evidence/2026-12-08-track-b-init.md)).
-- **D** done: `app list`/`launch`/`shot` live ([evidence](../evidence/2026-12-08-track-d-app-surface.md)).
-- **E** started: the portable zip and docs are built
+- **B** done: `serapis init` assembles the disk, and `--channel` downloads, verifies and extracts
+  the image ([evidence](../evidence/2026-12-08-track-b-init.md)).
+- **D** done: `app list`/`launch`/`shot` live, and a user APK installs
+  ([evidence](../evidence/2026-12-08-track-d-app-surface.md),
+  [row 5](../evidence/2026-12-08-row-5-user-apk.md)).
+- **E** done: the portable zip ships crosvm's runtime DLLs and was exercised end to end
   ([evidence](../evidence/2026-12-08-track-e-packaging.md)).
 
-The remaining alpha gates are the one-hour stability run (row 11) and the `v0.1.0-alpha` tag
-(row 13), then a clean-machine install check (row 2).
+The one-hour stability run (row 11) passes, the forced power-off recovers (row 10), and the
+session-stop race is fixed (row 9). Rows 1-12 of the acceptance table are done; the `v0.1.0-alpha`
+tag (row 13) is deliberately deferred, with the artifact and its checksums ready.
+A machine with none of the build toolchain is still untested for row 2.
 
 ## Revision history
 
 | Date | Change |
 |---|---|
 | 2026-12-07 | Created after verifying W1 and W2 and the green CI. |
+| 2026-12-08 | Rows 1-12 completed; tag deferred by the maintainer. |

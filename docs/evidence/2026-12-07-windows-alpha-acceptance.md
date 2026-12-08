@@ -1,7 +1,9 @@
 # Windows alpha acceptance
 
-Date: 2026-12-07
-Status: not run. This file holds the alpha acceptance results
+Date: 2026-12-07, filled 2026-12-08
+Status: rows 1-12 are done (row 8 is an accepted limitation); row 13 (the `v0.1.0-alpha` tag)
+is deliberately deferred by the maintainer, with the artifact and checksums prepared.
+This file holds the alpha acceptance results
 ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md),
 [Windows plan](../plans/2026-12-07-windows-v0.1.0-alpha.md) section 7). Fill one row per run; do
 not write "pass" without evidence for that row.
@@ -10,10 +12,10 @@ not write "pass" without evidence for that row.
 
 | Item | Value |
 |---|---|
-| date | |
-| OS / version | |
-| CPU / RAM / GPU | |
-| driver version | |
+| date | 2026-12-08 |
+| OS / version | Windows 10 Pro 22H2, build 19045 |
+| CPU / RAM / GPU | Intel Core i5-8350U (4c/8t) / 7.8 GB / Intel UHD Graphics 620 |
+| driver version | 31.0.101.2141 |
 | crosvm commit | `80376d9` |
 | image build ID | `16968706` (`CP2A.260605.016`) |
 
@@ -33,7 +35,7 @@ not write "pass" without evidence for that row.
 | 10 | Recovery after a forced power-off | pass | [recovery run](2026-12-08-recovery-poweroff.md): after killing every crosvm process the supervisor restarted the guest and `status` returned to `ready` in ~23 s; `app shot` worked afterwards |
 | 11 | One-hour stability run | pass | [stability run](2026-12-08-stability-run.md): `ready` for an hour with no restart (constant `updated_ms` and crosvm PIDs) |
 | 12 | Docs: quickstart, troubleshooting, limitations, uninstall | pass | [Track E](2026-12-08-track-e-packaging.md): `docs/alpha/` (quickstart, troubleshooting, limitations, uninstall), shipped in the zip |
-| 13 | Release `v0.1.0-alpha` with checksums | | |
+| 13 | Release `v0.1.0-alpha` with checksums | pending | artifact prepared but deliberately not published: `dist/serapis-0.1.0-alpha-win-x64.zip` (5,933,221 B, SHA-256 `99bd83db…e67575`) with `SHA256SUMS`; the tag/release decision is the maintainer's |
 
 ## Measurements
 
