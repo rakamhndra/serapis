@@ -9,6 +9,7 @@
 //! --help` from the binary that is actually used. What must not change is the invariant, not
 //! the spelling of the flag: see [`LaunchSpec::validate`].
 
+pub mod gpt;
 pub mod image;
 pub mod probe;
 

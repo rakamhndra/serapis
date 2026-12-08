@@ -38,6 +38,9 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     Init {
+        /// The extracted image directory (boot.img, vendor_boot.img, super.img, ...).
+        #[arg(long)]
+        vendor: Option<PathBuf>,
         #[arg(long)]
         force: bool,
         /// Confirm a destructive `--force` reset without an interactive prompt.

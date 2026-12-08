@@ -2773,6 +2773,7 @@ dependencies = [
  "clap",
  "serapis-agent-protocol",
  "serapis-core",
+ "serapis-hypervisor",
  "serde_json",
  "thiserror 2.0.21",
 ]

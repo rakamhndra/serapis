@@ -1608,6 +1608,15 @@ mod tests {
     }
 
     #[test]
+    fn the_default_bootconfig_boots_permissive_for_the_agent() {
+        let text = std::str::from_utf8(DEFAULT_BOOTCONFIG).expect("the bootconfig is ASCII");
+        assert!(
+            text.contains("androidboot.selinux=permissive"),
+            "the alpha boots permissive so the guest agent can use /dev/hvc3"
+        );
+    }
+
+    #[test]
     fn merge_keeps_one_line_per_key_and_the_later_source_wins() {
         let merged = merge_bootconfig(b"a=1\nb=2\n", b"b=3\nc=4\n");
         assert_eq!(merged, b"a=1\nb=3\nc=4\n");

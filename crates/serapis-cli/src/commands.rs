@@ -12,6 +12,7 @@ use serapis_core::session::{
     SessionConfig, SessionFileError, SessionRecord, config_path, state_path,
 };
 use serapis_core::state::State;
+use serapis_hypervisor::{gpt, image};
 
 use crate::cli::{AppCommand, Cli, Command, SessionCommand};
 use crate::client::{ClientError, call, call_named};
@@ -243,8 +244,128 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
         Command::App {
             command: AppCommand::List,
         } => run_list(&path, cli.json),
+        Command::Init { vendor, force, yes } => run_init(cli, vendor.as_deref(), *force, *yes),
         other => Err(Failure::general(format!("not implemented: {other:?}"))),
     }
+}
+
+/// `init`: assemble the boot image set and the GPT disk from a vendor image directory, then write
+/// the session config. Safe to run repeatedly: it skips when the artifacts already exist.
+fn run_init(cli: &Cli, vendor: Option<&Path>, force: bool, yes: bool) -> Result<(), Failure> {
+    let data = data_dir(cli);
+    let config_file = config_path(&data);
+    let disk = data.join("gpt.raw");
+
+    let ready = config_file.is_file()
+        && disk.is_file()
+        && data.join("kernel.bin").is_file()
+        && data.join("initramfs.img").is_file();
+    if ready && !force {
+        if cli.json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "data_dir": data.display().to_string(),
+                    "status": "already-initialized",
+                })
+            );
+        } else {
+            println!(
+                "already initialized at {} (use --force --yes to rebuild)",
+                data.display()
+            );
+        }
+        return Ok(());
+    }
+    if force && !yes {
+        return Err(Failure::general(
+            "--force needs --yes to confirm the reset".to_owned(),
+        ));
+    }
+
+    let vendor_dir = vendor
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| data.join("vendor"));
+    if !vendor_dir.is_dir() {
+        return Err(Failure::new(
+            AppError::Prerequisite,
+            format!(
+                "no image to install from: {} is not a directory (pass --vendor <dir>)",
+                vendor_dir.display()
+            ),
+        ));
+    }
+
+    std::fs::create_dir_all(&data).map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!("cannot create {}: {error}", data.display()),
+        )
+    })?;
+
+    if force {
+        for name in [
+            "kernel.bin",
+            "initramfs.img",
+            "bootconfig.txt",
+            "super.raw",
+            "gpt.raw",
+            "session.json",
+        ] {
+            let _ = std::fs::remove_file(data.join(name));
+        }
+    }
+
+    let artifacts = image::build(&vendor_dir, &data, None).map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!(
+                "cannot build the image from {}: {error}",
+                vendor_dir.display()
+            ),
+        )
+    })?;
+    let super_raw = data.join("super.raw");
+    let rows = gpt::build_gpt_disk(&vendor_dir, &super_raw, &disk, gpt::DEFAULT_SIZE, "serapis")
+        .map_err(|error| {
+            Failure::new(
+                AppError::Prerequisite,
+                format!("cannot build the boot disk: {error}"),
+            )
+        })?;
+
+    let config = SessionConfig {
+        profile: cli.profile.clone(),
+        memory_mb: 3072,
+        gpu_mode: GpuMode::Guest,
+        session: "serapis".to_owned(),
+        image_dir: data.clone(),
+        disk: disk.clone(),
+    };
+    config.write(&config_file).map_err(|error| {
+        Failure::general(format!("cannot write {}: {error}", config_file.display()))
+    })?;
+
+    if cli.json {
+        let names: Vec<&str> = artifacts.iter().map(|a| a.name.as_str()).collect();
+        println!(
+            "{}",
+            serde_json::json!({
+                "data_dir": data.display().to_string(),
+                "disk": disk.display().to_string(),
+                "artifacts": names,
+                "partitions": rows.len(),
+            })
+        );
+    } else {
+        println!(
+            "initialized {} ({} artifacts, {} partitions)",
+            data.display(),
+            artifacts.len(),
+            rows.len()
+        );
+    }
+    Ok(())
 }
 
 /// `app list`: the installed packages, from the guest agent.

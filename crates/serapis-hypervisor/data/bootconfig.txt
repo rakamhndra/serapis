@@ -13,6 +13,9 @@
 # time. M1 curates the list for the Serapis device.
 androidboot.hardware=cutf_cvm
 androidboot.force_normal_boot=1
+# The alpha boots permissive: the guest agent reads and writes /dev/hvc3 and /dev/hvc4 as a
+# system app, and there is no sepolicy rule for that yet (the M1 bring-up used permissive too).
+androidboot.selinux=permissive
 androidboot.slot_suffix=_a
 androidboot.fstab_suffix=cf.f2fs.hctr2
 androidboot.serialno=CUTTLEFISHCVD01
