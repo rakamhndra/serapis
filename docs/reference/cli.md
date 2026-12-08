@@ -58,6 +58,19 @@ project root:
 | Linux | `$XDG_DATA_HOME/serapis` or `~/.local/share/serapis` |
 | Windows | `%LOCALAPPDATA%\Serapis` |
 
+### 3.1 `init` options
+
+| Option | Meaning |
+|---|---|
+| `--vendor <dir>` | use an already extracted image directory (`boot.img`, `vendor_boot.img`, `super.img`, `vbmeta*.img`) |
+| `--channel <json-or-url>` | read the channel, download the newest entry with `curl`, verify the size and SHA-256, then extract it under `<data-dir>/images/<id>` |
+| `--force --yes` | erase the generated artifacts and set up again |
+
+`--vendor` and `--channel` are mutually exclusive. The channel entry `id` is the SHA-256 of the
+archive, so `init` reuses an already verified `<data-dir>/images/<id>` instead of downloading it
+again. A download that fails verification leaves no file behind ([images](images.md) §3). An
+HTTPS URL is required, except a loopback HTTP address used by local tests.
+
 ## 4. Idempotence
 
 `serapis init` must be safe to run repeatedly. Running `init` on a correct installation must

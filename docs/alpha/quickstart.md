@@ -15,16 +15,20 @@ The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, and a DirectX 11 GPU.
 
 ## 2. Provide the guest image
 
-The image is not bundled. Put the extracted image set (`boot.img`, `init_boot.img`,
-`vendor_boot.img`, `super.img`, the `vbmeta*.img` files) in a directory, then run once:
+The image is not bundled. Use the official channel when one is published, or put the extracted
+image set (`boot.img`, `init_boot.img`, `vendor_boot.img`, `super.img`, the `vbmeta*.img` files)
+in a directory and use that instead:
 
 ```powershell
 $env:SERAPIS_CROSVM = ".\crosvm.exe"
+.\serapis.exe --data-dir .\data init --channel https://<channel>/channel.json
+# or, with an extracted image directory:
 .\serapis.exe --data-dir .\data init --vendor <image-dir>
 ```
 
-`init` assembles `kernel.bin`, `initramfs.img`, `super.raw`, and a 12 GiB `gpt.raw`. It is safe to
-run again: a correct install reports `already-initialized`.
+`--channel` downloads the newest entry, verifies its size and SHA-256, and extracts it. `init`
+assembles `kernel.bin`, `initramfs.img`, `super.raw`, and a 12 GiB `gpt.raw`. It is safe to run
+again: a correct install reports `already-initialized`, and a verified download is not repeated.
 
 ## 3. Start a session
 

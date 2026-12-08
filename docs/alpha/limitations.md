@@ -14,5 +14,4 @@ These are accepted for the alpha and are stated in the UI rather than hidden.
 | Unsigned binaries | the alpha is unsigned; verify against `SHA256SUMS` |
 | SELinux is permissive | the guest agent's `/dev/hvc3` access has no sepolicy rule yet |
 
-Not finished in this alpha: `app uninstall`, `app stop`, `app launch --wait-ready`, audio playback,
-and `serapis init` from a remote channel (init takes a local `--vendor` image directory).
+Not finished in this alpha: `app uninstall`, `app stop`, and `app launch --wait-ready`.

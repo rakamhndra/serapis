@@ -1,7 +1,7 @@
 //! Image channel format: a JSON list of dated entries.
 //!
-//! The schema is in `docs/reference/images.md` §2. Only HTTPS URLs are accepted, and the entry
-//! with the largest `datetime` is the candidate.
+//! The schema is in `docs/reference/images.md` §2. URLs must be HTTPS, except a loopback HTTP
+//! address used by local tests, and the entry with the largest `datetime` is the candidate.
 
 use serde::Deserialize;
 
@@ -30,6 +30,8 @@ pub enum ChannelError {
 
 impl Channel {
     pub fn from_json(json: &str) -> Result<Self, ChannelError> {
+        // Files written on Windows often start with a UTF-8 BOM; serde_json rejects it.
+        let json = json.strip_prefix('\u{feff}').unwrap_or(json);
         let channel: Channel = serde_json::from_str(json)?;
         channel.check()?;
         Ok(channel)
@@ -40,7 +42,7 @@ impl Channel {
             return Err(ChannelError::Empty);
         }
         for entry in &self.response {
-            if !entry.url.to_ascii_lowercase().starts_with("https://") {
+            if !is_allowed_url(&entry.url) {
                 return Err(ChannelError::NotHttps {
                     id: entry.id.clone(),
                     url: entry.url.clone(),
@@ -63,4 +65,12 @@ impl Channel {
             (Some(newest), Some(current)) => newest.datetime > current.datetime,
         }
     }
+}
+
+/// HTTPS is required, except a loopback HTTP URL used by local tests.
+fn is_allowed_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("https://")
+        || lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
 }

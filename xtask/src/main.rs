@@ -232,7 +232,10 @@ fn run_package() -> ExitCode {
             "serapis-supervisor.exe",
         ),
         (crosvm, "crosvm.exe"),
-        (root.join("tools/m0/sensors_host_win.py"), "sensors_host_win.py"),
+        (
+            root.join("tools/m0/sensors_host_win.py"),
+            "sensors_host_win.py",
+        ),
         (root.join("tools/windows/launcher.ps1"), "launcher.ps1"),
         (
             root.join("tools/windows/preflight-windows.ps1"),
@@ -268,7 +271,7 @@ fn run_package() -> ExitCode {
     let readme = std::format!(
         "Serapis {version}-alpha (Windows x64, unsigned)\n\n\
 This is an early alpha. Run preflight-windows.ps1 first, then launcher.ps1.\n\
-The guest image is provided separately: `serapis init --vendor <image-dir>`.\n\
+The guest image is provided separately: `serapis init --channel <url>` (or --vendor <image-dir>).\n\
 No Play Services, no ARM, no Widevine; see docs/limitations.md and docs/quickstart.md.\n"
     );
     if let Err(error) = fs::write(stage.join("README.txt"), readme) {
@@ -280,7 +283,10 @@ No Play Services, no ARM, no Widevine; see docs/limitations.md and docs/quicksta
     if let Ok(read) = fs::read_dir(&stage) {
         for entry in read.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if entry.file_type().map(|kind| kind.is_file()).unwrap_or(false)
+            if entry
+                .file_type()
+                .map(|kind| kind.is_file())
+                .unwrap_or(false)
                 && name != "SHA256SUMS"
             {
                 files.push(name);

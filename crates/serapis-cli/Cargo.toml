@@ -20,5 +20,6 @@ clap = { version = "4", features = ["derive"] }
 serapis-agent-protocol = { path = "../serapis-agent-protocol" }
 serapis-core = { path = "../serapis-core" }
 serapis-hypervisor = { path = "../serapis-hypervisor" }
+serapis-provision = { path = "../serapis-provision" }
 serde_json = "1.0"
 thiserror = "2.0"

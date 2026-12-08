@@ -41,6 +41,9 @@ pub enum Command {
         /// The extracted image directory (boot.img, vendor_boot.img, super.img, ...).
         #[arg(long)]
         vendor: Option<PathBuf>,
+        /// A channel JSON file or URL; init downloads the newest image and verifies it.
+        #[arg(long)]
+        channel: Option<String>,
         #[arg(long)]
         force: bool,
         /// Confirm a destructive `--force` reset without an interactive prompt.

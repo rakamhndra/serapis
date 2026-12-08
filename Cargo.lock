@@ -2774,6 +2774,7 @@ dependencies = [
  "serapis-agent-protocol",
  "serapis-core",
  "serapis-hypervisor",
+ "serapis-provision",
  "serde_json",
  "thiserror 2.0.21",
 ]

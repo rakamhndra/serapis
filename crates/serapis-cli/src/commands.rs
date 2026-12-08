@@ -13,10 +13,14 @@ use serapis_core::session::{
 };
 use serapis_core::state::State;
 use serapis_hypervisor::{gpt, image};
+use serapis_provision::channel::Channel;
 
 use crate::cli::{AppCommand, Cli, Command, SessionCommand};
 use crate::client::{ClientError, call, call_named};
 use crate::exit::Exit;
+
+/// Written inside an extracted channel image; its presence means extraction finished.
+const CHANNEL_MARKER: &str = ".serapis-channel";
 
 const TIMEOUT_MS: u64 = 5_000;
 const LAUNCH_TIMEOUT_MS: u64 = 30_000;
@@ -244,14 +248,32 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
         Command::App {
             command: AppCommand::List,
         } => run_list(&path, cli.json),
-        Command::Init { vendor, force, yes } => run_init(cli, vendor.as_deref(), *force, *yes),
+        Command::Init {
+            vendor,
+            channel,
+            force,
+            yes,
+        } => run_init(cli, vendor.as_deref(), channel.as_deref(), *force, *yes),
         other => Err(Failure::general(format!("not implemented: {other:?}"))),
     }
 }
 
 /// `init`: assemble the boot image set and the GPT disk from a vendor image directory, then write
 /// the session config. Safe to run repeatedly: it skips when the artifacts already exist.
-fn run_init(cli: &Cli, vendor: Option<&Path>, force: bool, yes: bool) -> Result<(), Failure> {
+fn run_init(
+    cli: &Cli,
+    vendor: Option<&Path>,
+    channel: Option<&str>,
+    force: bool,
+    yes: bool,
+) -> Result<(), Failure> {
+    if channel.is_some() && vendor.is_some() {
+        return Err(Failure::new(
+            AppError::Usage,
+            "--vendor and --channel are mutually exclusive; pass one".to_owned(),
+        ));
+    }
+
     let data = data_dir(cli);
     let config_file = config_path(&data);
     let disk = data.join("gpt.raw");
@@ -283,18 +305,24 @@ fn run_init(cli: &Cli, vendor: Option<&Path>, force: bool, yes: bool) -> Result<
         ));
     }
 
-    let vendor_dir = vendor
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| data.join("vendor"));
-    if !vendor_dir.is_dir() {
-        return Err(Failure::new(
-            AppError::Prerequisite,
-            format!(
-                "no image to install from: {} is not a directory (pass --vendor <dir>)",
-                vendor_dir.display()
-            ),
-        ));
-    }
+    let vendor_dir = match channel {
+        Some(reference) => install_from_channel(&data, reference)?,
+        None => {
+            let dir = vendor
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| data.join("vendor"));
+            if !dir.is_dir() {
+                return Err(Failure::new(
+                    AppError::Prerequisite,
+                    format!(
+                        "no image to install from: {} is not a directory (pass --vendor <dir> or --channel <url>)",
+                        dir.display()
+                    ),
+                ));
+            }
+            dir
+        }
+    };
 
     std::fs::create_dir_all(&data).map_err(|error| {
         Failure::new(
@@ -364,6 +392,204 @@ fn run_init(cli: &Cli, vendor: Option<&Path>, force: bool, yes: bool) -> Result<
             artifacts.len(),
             rows.len()
         );
+    }
+    Ok(())
+}
+
+/// `init --channel`: fetch the channel, pick the newest entry, download it with `curl`, verify the
+/// size and SHA-256, and extract it under `<data-dir>/images/<id>`.
+///
+/// The entry `id` is the SHA-256 of the archive, so a complete directory for that id is the same
+/// bytes; it is reused instead of downloaded again. A failed download leaves no file behind
+/// (`serapis_provision::verify_to` deletes the temporary sibling), and extraction never starts
+/// before verification passes.
+fn install_from_channel(data: &Path, reference: &str) -> Result<PathBuf, Failure> {
+    let images = data.join("images");
+    std::fs::create_dir_all(&images).map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!("cannot create {}: {error}", images.display()),
+        )
+    })?;
+
+    let json = if reference.starts_with("http://") || reference.starts_with("https://") {
+        curl_text(reference)?
+    } else {
+        std::fs::read_to_string(reference).map_err(|error| {
+            Failure::new(
+                AppError::Prerequisite,
+                format!("cannot read channel {reference}: {error}"),
+            )
+        })?
+    };
+    let channel = Channel::from_json(&json).map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!("invalid channel {reference}: {error}"),
+        )
+    })?;
+    let entry = channel.newest().ok_or_else(|| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!("channel {reference} has no entries"),
+        )
+    })?;
+
+    let dir = images.join(&entry.id);
+    if dir.join(CHANNEL_MARKER).is_file() {
+        return Ok(dir);
+    }
+
+    // The zip only exists under this name after `verify_to` succeeded, so an existing file is a
+    // verified copy; only the extraction has to be retried.
+    let archive = images.join(format!("{}.zip", entry.id));
+    if !archive.is_file() {
+        download_verified(&entry.url, &archive, entry.size, &entry.id)?;
+    }
+
+    let staging = images.join(format!("{}.extract", entry.id));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!("cannot create {}: {error}", staging.display()),
+        )
+    })?;
+
+    let extracted = extract_archive(&archive, &staging).and_then(|()| {
+        let marker = serde_json::json!({
+            "datetime": entry.datetime,
+            "id": entry.id,
+            "url": entry.url,
+            "size": entry.size,
+        });
+        std::fs::write(staging.join(CHANNEL_MARKER), marker.to_string()).map_err(|error| {
+            Failure::new(
+                AppError::Prerequisite,
+                format!(
+                    "cannot write the channel marker in {}: {error}",
+                    staging.display()
+                ),
+            )
+        })
+    });
+    if let Err(error) = extracted {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+
+    // A directory without the marker is a leftover from an interrupted run; replace it.
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|error| {
+            Failure::new(
+                AppError::Prerequisite,
+                format!("cannot replace {}: {error}", dir.display()),
+            )
+        })?;
+    }
+    std::fs::rename(&staging, &dir).map_err(|error| {
+        let _ = std::fs::remove_dir_all(&staging);
+        Failure::new(
+            AppError::Prerequisite,
+            format!(
+                "cannot move the extracted image to {}: {error}",
+                dir.display()
+            ),
+        )
+    })?;
+    Ok(dir)
+}
+
+/// Runs `curl` and returns its stdout. Used for the small channel JSON.
+fn curl_text(url: &str) -> Result<String, Failure> {
+    let output = ProcessCommand::new("curl")
+        .args(["--fail", "--location", "--silent", "--show-error"])
+        .arg(url)
+        .output()
+        .map_err(|error| {
+            Failure::new(
+                AppError::Prerequisite,
+                format!("cannot run curl (needed for --channel): {error}"),
+            )
+        })?;
+    if !output.status.success() {
+        return Err(Failure::new(
+            AppError::Prerequisite,
+            format!("cannot fetch {url}: curl exited with {}", output.status),
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!("the channel at {url} is not UTF-8: {error}"),
+        )
+    })
+}
+
+/// Streams `url` through `verify_to`, so the bytes are hashed as they arrive and the file only
+/// appears at `target` after both the size and the digest match.
+fn download_verified(url: &str, target: &Path, size: u64, sha256: &str) -> Result<(), Failure> {
+    let mut child = ProcessCommand::new("curl")
+        .args(["--fail", "--location", "--silent", "--show-error"])
+        .arg(url)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            Failure::new(
+                AppError::Prerequisite,
+                format!("cannot run curl (needed for --channel): {error}"),
+            )
+        })?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        Failure::new(
+            AppError::Prerequisite,
+            "curl started without a stdout pipe".to_owned(),
+        )
+    })?;
+
+    let verified = serapis_provision::verify_to(stdout, target, size, sha256);
+    let status = child.wait();
+    verified.map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!("cannot download {url}: {error}"),
+        )
+    })?;
+    match status {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(Failure::new(
+            AppError::Prerequisite,
+            format!("cannot download {url}: curl exited with {status}"),
+        )),
+        Err(error) => Err(Failure::new(
+            AppError::Prerequisite,
+            format!("cannot wait for curl: {error}"),
+        )),
+    }
+}
+
+/// Extracts a zip with the `tar` shipped by Windows 10+ (bsdtar) and by every supported Linux.
+fn extract_archive(archive: &Path, dest: &Path) -> Result<(), Failure> {
+    let status = ProcessCommand::new("tar")
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(dest)
+        .status()
+        .map_err(|error| {
+            Failure::new(
+                AppError::Prerequisite,
+                format!("cannot run tar (needed to extract the image): {error}"),
+            )
+        })?;
+    if !status.success() {
+        return Err(Failure::new(
+            AppError::Prerequisite,
+            format!(
+                "cannot extract {}: tar exited with {status}",
+                archive.display()
+            ),
+        ));
     }
     Ok(())
 }

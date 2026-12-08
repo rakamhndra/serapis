@@ -35,6 +35,13 @@ fn a_non_https_url_is_rejected() {
 }
 
 #[test]
+fn a_utf8_bom_is_accepted() {
+    let json = "\u{feff}{\"response\":[{\"datetime\":1,\"id\":\"a\",\"url\":\"https://x/a.zip\",\"size\":1}]}";
+    let channel = Channel::from_json(json).unwrap();
+    assert_eq!(channel.newest().map(|e| e.id.as_str()), Some("a"));
+}
+
+#[test]
 fn a_corrupt_download_is_deleted_not_kept() {
     let target = temp_target("corrupt");
     let result = verify_to(&b"hello"[..], &target, 5, "deadbeef");
