@@ -1095,6 +1095,28 @@ mod tests {
         dir
     }
 
+    /// The pid this test harness runs under is not necessarily a process-group leader, so asking
+    /// `process_alive` about it would test the platform's group semantics rather than the check.
+    /// Start a process that is its own group leader, the way `session start` starts the supervisor,
+    /// and ask about that pid instead.
+    #[cfg(unix)]
+    #[test]
+    fn process_alive_sees_a_group_leader_and_not_a_finished_one() {
+        use std::os::unix::process::CommandExt;
+
+        let mut child = ProcessCommand::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        assert!(process_alive(pid), "the leader {pid} is running");
+        child.kill().expect("kill sleep");
+        child.wait().expect("reap sleep");
+        assert!(!process_alive(pid), "a reaped leader {pid} is gone");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn process_alive_sees_this_process() {
         assert!(process_alive(std::process::id()));

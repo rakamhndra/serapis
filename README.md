@@ -8,19 +8,24 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <img alt="Status: M1 Linux x64" src="https://img.shields.io/badge/status-M1%20Linux%20x64-blueviolet">
+  <img alt="Release: v0.1.0-alpha" src="https://img.shields.io/badge/release-v0.1.0--alpha-blueviolet">
   <img alt="Platforms: Windows, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey">
 </p>
 
 <p align="center">Runs Android apps as native windows on Windows 10/11 and Linux x64, from one codebase.</p>
 
 > [!IMPORTANT]
-> **Project stage: M1 on Linux x64.** The specification and the reference contracts are
-> written, and the Rust workspace builds, but no user-facing application runs yet. M0 returned
-> fail on boot time, gfxstream fps and Windows, while the direct kernel boot, dm-verity and the
-> sensors service work ([M0 verdict](docs/evidence/2026-12-01-m0-decision.md)). M1 is Linux x64
-> only; Windows 10/11 x64 is v1.5 ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)). Task status and
-> open gates are tracked in [docs/plans/](docs/plans/).
+> **Project stage: `v0.1.0-alpha`, Windows x64 only.** There is a working build on the
+> [releases page](https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0-alpha): a portable,
+> unsigned zip that boots a real AOSP guest under WHPX, installs an APK, launches it, and
+> screenshots it. It has **no audio**, no Play Services, no ARM, and it needs Python 3 on a
+> WHPX-capable Windows 10 22H2+ or Windows 11 host. Start with the
+> [quickstart](docs/alpha/quickstart.md) and read the [limitations](docs/alpha/limitations.md)
+> first.
+>
+> Linux is still at M1 and paused until a non-nested KVM host with a GPU exists
+> ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)); the older `v0.1.0` release holds only the
+> design documents. Task status and open gates are tracked in [docs/plans/](docs/plans/).
 
 ## Contents
 
@@ -180,9 +185,12 @@ profiles/         device profiles (phone, tablet, desktop, snapshot)
 tools/            documentation checks, M0 probes, and the M1 image tools
 ```
 
-Crates that exist today: `serapis-hypervisor` (the `LaunchSpec` model and the M0
-hypothesis classifier), `serapis-agent-protocol` (the `hvc` frame codec), and `xtask`. The
-rest arrive in M1 as described in the [M1 plan](docs/plans/2026-12-01-m1-single-window.md).
+Crates that exist today: `serapis-hypervisor` (the `LaunchSpec` model, the GPT and image
+builders, and the M0 hypothesis classifier), `serapis-agent-protocol` (the `hvc` frame and RPC
+codec), `serapis-core` (profiles and the supervisor state machine), `serapis-supervisor`,
+`serapis-cli`, `serapis-shell` (the Material You controls window), `serapis-provision` (channel
+downloads and digests), `serapis-vmm-control`, and `xtask`. The guest agent is Kotlin under
+`guest/agent`. The M1 detail is in the [M1 plan](docs/plans/2026-12-01-m1-single-window.md).
 
 ## Documentation
 
@@ -194,6 +202,7 @@ rest arrive in M1 as described in the [M1 plan](docs/plans/2026-12-01-m1-single-
 | [Reference contracts](docs/reference/) | boot properties, CLI, control API, images and channels |
 | [Evidence](docs/evidence/) | raw numbers and gate verdicts |
 | [Device profiles](profiles/) | phone, tablet, desktop, snapshot |
+| [Alpha user docs](docs/alpha/) | quickstart, troubleshooting, limitations, uninstall |
 | [Prior-art research](docs/research/2026-12-01-prior-art.md) | what we took from nine Android projects |
 | [Attribution](ATTRIBUTION.md) | CC BY 3.0 for the Bugdroid head, trademark limits |
 | [Changelog](CHANGELOG.md) | change history |

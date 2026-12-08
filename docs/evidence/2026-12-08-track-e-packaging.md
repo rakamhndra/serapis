@@ -23,7 +23,8 @@ The package is unsigned (stated in `README.txt`). The guest image is not bundled
 
 - A machine with none of the build toolchain (a *clean* Windows 10 22H2 or Windows 11 host), for
   acceptance row 2.
-- `v0.1.0-alpha` is not tagged yet (row 13).
+- ~~`v0.1.0-alpha` is not tagged yet (row 13).~~ Tagged and published 2026-12-09 after a rebuild
+  from the release commit ([rebuild](2026-12-09-alpha-rebuild.md)).
 
 ## The portable zip exercised (acceptance row 2)
 

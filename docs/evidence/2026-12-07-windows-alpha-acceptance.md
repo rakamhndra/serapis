@@ -1,8 +1,9 @@
 # Windows alpha acceptance
 
 Date: 2026-12-07, filled 2026-12-08
-Status: rows 1-12 are done (row 8 is an accepted limitation); row 13 (the `v0.1.0-alpha` tag)
-is deliberately deferred by the maintainer, with the artifact and checksums prepared.
+Status: all 13 rows are closed. Rows 1-12 are verified (row 8 is an accepted limitation), and
+row 13 was published on 2026-12-09 after the artifact was rebuilt from the release commit and
+re-exercised ([rebuild](2026-12-09-alpha-rebuild.md)).
 This file holds the alpha acceptance results
 ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md),
 [Windows plan](../plans/2026-12-07-windows-v0.1.0-alpha.md) section 7). Fill one row per run; do
@@ -35,7 +36,7 @@ not write "pass" without evidence for that row.
 | 10 | Recovery after a forced power-off | pass | [recovery run](2026-12-08-recovery-poweroff.md): after killing every crosvm process the supervisor restarted the guest and `status` returned to `ready` in ~23 s; `app shot` worked afterwards |
 | 11 | One-hour stability run | pass | [stability run](2026-12-08-stability-run.md): `ready` for an hour with no restart (constant `updated_ms` and crosvm PIDs) |
 | 12 | Docs: quickstart, troubleshooting, limitations, uninstall | pass | [Track E](2026-12-08-track-e-packaging.md): `docs/alpha/` (quickstart, troubleshooting, limitations, uninstall), shipped in the zip |
-| 13 | Release `v0.1.0-alpha` with checksums | pending | artifact prepared but deliberately not published: `dist/serapis-0.1.0-alpha-win-x64.zip` (5,933,221 B, SHA-256 `99bd83db…e67575`) with `SHA256SUMS`; the tag/release decision is the maintainer's |
+| 13 | Release `v0.1.0-alpha` with checksums | pass | [rebuild](2026-12-09-alpha-rebuild.md): `serapis-0.1.0-alpha-win-x64.zip` (5,933,206 B, SHA-256 `9480e8bc…2932c6`) is on the [v0.1.0-alpha release](https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0-alpha) with `SHA256SUMS`; the binary hashes match the tagged commit |
 
 ## Measurements
 
@@ -51,3 +52,4 @@ not write "pass" without evidence for that row.
 |---|---|
 | 2026-12-07 | Created as the empty skeleton (Windows plan P0.7). |
 | 2026-12-08 | Rows 1 and 2: preflight passes and the portable zip installs and runs end to end; row 3: `init --channel` downloads and verifies; row 5: a user APK installs and runs; row 8: audio recorded as an accepted limitation; row 9: a stop state-write race fixed; row 10: a forced power-off recovers to `ready`. |
+| 2026-12-09 | Row 13: the artifact was rebuilt from the release commit (the first zip predated the stop fix), re-exercised end to end, and published as `v0.1.0-alpha`. |
