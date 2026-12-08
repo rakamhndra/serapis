@@ -191,7 +191,7 @@ fn run_vm_test() -> ExitCode {
 fn run_package() -> ExitCode {
     let root = root();
     let version = env!("CARGO_PKG_VERSION");
-    let name = std::format!("serapis-{version}-alpha-win-x64");
+    let name = std::format!("serapis-{version}-win-x64");
     let dist = root.join("dist");
     let stage = dist.join(&name);
 
@@ -299,7 +299,7 @@ fn run_package() -> ExitCode {
     }
 
     let readme = std::format!(
-        "Serapis {version}-alpha (Windows x64, unsigned)\n\n\
+        "Serapis {version} (Windows x64, unsigned)\n\n\
 This is an early alpha. Run preflight-windows.ps1 first, then launcher.ps1.\n\
 The guest image is provided separately: `serapis init --channel <url>` (or --vendor <image-dir>).\n\
 Python 3 is required: the sensors responder is a Python script.\n\

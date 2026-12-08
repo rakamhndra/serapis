@@ -2758,7 +2758,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serapis-agent-protocol"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "serde",
  "serde_json",
@@ -2767,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "serapis-cli"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "base64",
  "clap",
@@ -2781,7 +2781,7 @@ dependencies = [
 
 [[package]]
 name = "serapis-core"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "proptest",
  "serde",
@@ -2791,11 +2791,11 @@ dependencies = [
 
 [[package]]
 name = "serapis-hypervisor"
-version = "0.1.0"
+version = "0.1.0-alpha"
 
 [[package]]
 name = "serapis-provision"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "serde",
  "serde_json",
@@ -2805,7 +2805,7 @@ dependencies = [
 
 [[package]]
 name = "serapis-shell"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "eframe",
  "serapis-agent-protocol",
@@ -2816,7 +2816,7 @@ dependencies = [
 
 [[package]]
 name = "serapis-supervisor"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "getrandom 0.3.4",
  "serapis-agent-protocol",
@@ -2830,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "serapis-vmm-control"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -4312,7 +4312,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "sha2",
 ]
