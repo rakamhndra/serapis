@@ -36,7 +36,7 @@ not write "pass" without evidence for that row.
 | 10 | Recovery after a forced power-off | pass | [recovery run](2026-12-08-recovery-poweroff.md): after killing every crosvm process the supervisor restarted the guest and `status` returned to `ready` in ~23 s; `app shot` worked afterwards |
 | 11 | One-hour stability run | pass | [stability run](2026-12-08-stability-run.md): `ready` for an hour with no restart (constant `updated_ms` and crosvm PIDs) |
 | 12 | Docs: quickstart, troubleshooting, limitations, uninstall | pass | [Track E](2026-12-08-track-e-packaging.md): `docs/alpha/` (quickstart, troubleshooting, limitations, uninstall), shipped in the zip |
-| 13 | Release `v0.1.0-alpha` with checksums | pass | [rebuild](2026-12-09-alpha-rebuild.md): `serapis-0.1.0-alpha-win-x64.zip` (5,933,206 B, SHA-256 `9480e8bc…2932c6`) is on the [v0.1.0-alpha release](https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0-alpha) with `SHA256SUMS`; the binary hashes match the tagged commit |
+| 13 | Release `v0.1.0-alpha` with checksums | pass | [rebuild](2026-12-09-alpha-rebuild.md): `serapis-0.1.0-alpha-win-x64.zip` (5,933,206 B, SHA-256 `9480e8bc…2932c6`) is on the [v0.1.0-alpha release](https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0-alpha) with `SHA256SUMS`; a rebuild from the tagged commit reproduces the code bytes, differing only in the PE timestamp and build-id |
 
 ## Measurements
 

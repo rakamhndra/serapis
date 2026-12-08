@@ -33,6 +33,25 @@ $ certutil -hashfile dist/serapis-0.1.0-alpha-win-x64.zip SHA256
 `xtask package` starts the packaged `crosvm.exe version` as a self-check; it printed
 `crosvm 0.1.0` and exited 0, so the two runtime DLLs travelled with the archive.
 
+## Does a rebuild reproduce the artifact?
+
+Not byte for byte, and the difference is explained rather than assumed. Building the two binaries
+from the merged commit on this host gives:
+
+| Binary | Shipped | Rebuilt from `6ead024` |
+|---|---|---|
+| `serapis.exe` | `c208d22a…088` | `1dc31637…87b3` |
+| `serapis-supervisor.exe` | `15069333…744a` | `15069333…744a` |
+
+The supervisor matches exactly. For `serapis.exe`, a byte comparison (`fc /b`) finds two
+differences, both metadata the MSVC linker writes at build time: the PE `TimeDateStamp`
+(`2026-12-08T16:46:05Z` shipped, `2026-12-08T17:17:30Z` rebuilt) and an 18-byte build-id GUID in
+`.rdata`. Every other byte, including the code the `session stop` fix changed, is identical. So the
+shipped binary is the tagged source; it is simply not a reproducible build, which a build with two
+different timestamps cannot be. Anyone auditing this should compare code bytes and the tag, not the
+zip's hash against a fresh build.
+
+
 ## Method
 
 The zip was extracted into an empty directory, and every step below used only the files it
