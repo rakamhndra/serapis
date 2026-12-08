@@ -22,8 +22,8 @@ not write "pass" without evidence for that row.
 | # | Requirement | Result | Evidence |
 |---|---|---|---|
 | 1 | Prerequisites pass the preflight | | |
-| 2 | Install from the portable zip plus launcher | | |
-| 3 | `serapis init` downloads and verifies the image | | |
+| 2 | Install from the portable zip plus launcher | partial | [Track E](2026-12-08-track-e-packaging.md): the zip builds with checksums and docs; a clean-machine run is pending |
+| 3 | `serapis init` downloads and verifies the image | partial | [Track B](2026-12-08-track-b-init.md): `init --vendor` assembles from a local image and is idempotent; the remote download channel is not built |
 | 4 | `serapis session start` shows the home screen | pass | [Track A](2026-12-08-track-a-guest-agent.md): the session reaches `ready` and `app shot` captures the guest UI |
 | 5 | `serapis app install <apk>` | partial | [Track D](2026-12-08-track-d-app-surface.md): the pipeline works and returns a structured result; a user APK is still needed for a clean pass |
 | 6 | `serapis app launch <pkg>` | pass | [Track D](2026-12-08-track-d-app-surface.md): `app launch com.android.settings` -> `launched` |
@@ -32,7 +32,7 @@ not write "pass" without evidence for that row.
 | 9 | `serapis session stop` leaves no `crosvm` | pass | [Track A](2026-12-08-track-a-guest-agent.md): the graceful stop leaves no crosvm |
 | 10 | Recovery after a forced power-off | | |
 | 11 | One-hour stability run | | |
-| 12 | Docs: quickstart, troubleshooting, limitations, uninstall | | |
+| 12 | Docs: quickstart, troubleshooting, limitations, uninstall | pass | [Track E](2026-12-08-track-e-packaging.md): `docs/alpha/` (quickstart, troubleshooting, limitations, uninstall), shipped in the zip |
 | 13 | Release `v0.1.0-alpha` with checksums | | |
 
 ## Measurements

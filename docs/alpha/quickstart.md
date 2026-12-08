@@ -1,0 +1,47 @@
+# Serapis alpha: quickstart
+
+This is the first Windows x64 alpha of Serapis: run an Android APK as a desktop window, from a
+real AOSP guest in a lightweight VM. It is **unsigned** and **early**.
+
+## 1. Check the host
+
+Run the preflight (it changes nothing):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File preflight-windows.ps1
+```
+
+The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, and a DirectX 11 GPU.
+
+## 2. Provide the guest image
+
+The image is not bundled. Put the extracted image set (`boot.img`, `init_boot.img`,
+`vendor_boot.img`, `super.img`, the `vbmeta*.img` files) in a directory, then run once:
+
+```powershell
+$env:SERAPIS_CROSVM = ".\crosvm.exe"
+.\serapis.exe --data-dir .\data init --vendor <image-dir>
+```
+
+`init` assembles `kernel.bin`, `initramfs.img`, `super.raw`, and a 12 GiB `gpt.raw`. It is safe to
+run again: a correct install reports `already-initialized`.
+
+## 3. Start a session
+
+```powershell
+powershell -ExecutionPolicy Bypass -File launcher.ps1
+```
+
+The guest window is crosvm's own window. `launcher.ps1 -DataDir .\data` reuses the install.
+
+## 4. Use the apps
+
+```powershell
+.\serapis.exe --data-dir .\data status --json
+.\serapis.exe --data-dir .\data app list --json
+.\serapis.exe --data-dir .\data app launch com.android.settings
+.\serapis.exe --data-dir .\data app shot com.android.settings -o shot.png
+.\serapis.exe --data-dir .\data session stop
+```
+
+See [limitations](limitations.md) and [troubleshooting](troubleshooting.md).

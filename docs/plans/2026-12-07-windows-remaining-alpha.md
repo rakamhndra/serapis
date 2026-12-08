@@ -54,6 +54,11 @@ graceful `session stop` leaves crosvm multiprocess workers (row 9), which needs 
 already downloads and verifies; the command is not wired. `session start` depends on it. Design
 needed: light (the CLI surface is in `cli.md`).
 
+Status (2026-12-08): `serapis init --vendor <dir>` is wired (`image::build` plus a Rust port of the
+GPT builder in `serapis-hypervisor::gpt`), idempotent, and the produced disk boots (`vda1..vda19`).
+The remote download channel is not built, so row 3 is partial. See
+[the evidence](../evidence/2026-12-08-track-b-init.md).
+
 ## Track C: W3 session lifecycle, window, input (rows 4, 9, 10) — done 2026-12-07
 
 Implemented: `session start/stop`, the `state.json` lifecycle file, the bounded restart loop,
@@ -79,6 +84,11 @@ Portable zip + launcher, quickstart/troubleshooting/limitations/uninstall docs, 
 stability run, and the `v0.1.0-alpha` tag with checksums and changelog. Depends on C and D.
 Design needed: no (the packaging plan is in the Windows plan section 10).
 
+Status (2026-12-08): `cargo xtask package` builds the portable zip (binaries, crosvm, sensors host,
+launcher, preflight, licence files, docs, `SHA256SUMS`); the user docs are in `docs/alpha/`. The
+one-hour stability run (row 11) and the `v0.1.0-alpha` tag (row 13) are the remaining gates. See
+[the evidence](../evidence/2026-12-08-track-e-packaging.md).
+
 ## Recommended sequence
 
 1. **C is done** (2026-12-07).
@@ -88,6 +98,20 @@ Design needed: no (the packaging plan is in the Windows plan section 10).
 
 The immediate next action is a design pass on W3 (Track C): the window/frame/input decisions, the
 `session start/stop` semantics, and the Material You application to the shell.
+
+## Status
+
+- **C** done (2026-12-07).
+- **A** done: the guest agent is built, injected and verified
+  ([evidence](../evidence/2026-12-08-track-a-guest-agent.md)).
+- **B** done for a local `--vendor` image: `serapis init` assembles the disk
+  ([evidence](../evidence/2026-12-08-track-b-init.md)).
+- **D** done: `app list`/`launch`/`shot` live ([evidence](../evidence/2026-12-08-track-d-app-surface.md)).
+- **E** started: the portable zip and docs are built
+  ([evidence](../evidence/2026-12-08-track-e-packaging.md)).
+
+The remaining alpha gates are the one-hour stability run (row 11) and the `v0.1.0-alpha` tag
+(row 13), then a clean-machine install check (row 2).
 
 ## Revision history
 

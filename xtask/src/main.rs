@@ -3,8 +3,12 @@
 //! `cargo xtask <task>` runs from anywhere inside the repository.
 
 use std::env;
+use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+
+use sha2::{Digest, Sha256};
 
 const USAGE: &str = "\
 cargo xtask <task>
@@ -13,6 +17,7 @@ cargo xtask <task>
   fmt    format the whole workspace
   ci     run the same gate as CI: fmt, clippy, test, docs, language
   vm-test  run the CLI acceptance steps against a booted VM (needs a KVM host)
+  package  build the portable Windows alpha zip under dist/ (needs SERAPIS_CROSVM)
   help   print this message";
 
 fn main() -> ExitCode {
@@ -22,6 +27,7 @@ fn main() -> ExitCode {
         "fmt" => exit(run("cargo", &["fmt", "--all"])),
         "ci" => run_ci(),
         "vm-test" => run_vm_test(),
+        "package" => run_package(),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -174,6 +180,169 @@ fn run_vm_test() -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+/// Build the portable Windows alpha zip under `dist/`.
+///
+/// Needs the pinned `crosvm.exe` at `SERAPIS_CROSVM`. Ships the two Serapis binaries, crosvm, the
+/// sensors host script, the launcher and preflight, the licence files, a short README, and a
+/// `SHA256SUMS`.
+fn run_package() -> ExitCode {
+    let root = root();
+    let version = env!("CARGO_PKG_VERSION");
+    let name = std::format!("serapis-{version}-alpha-win-x64");
+    let dist = root.join("dist");
+    let stage = dist.join(&name);
+
+    let Some(crosvm) = env::var_os("SERAPIS_CROSVM").map(PathBuf::from) else {
+        eprintln!("set SERAPIS_CROSVM to the pinned crosvm.exe");
+        return ExitCode::FAILURE;
+    };
+    if !crosvm.is_file() {
+        eprintln!("crosvm not found at {}", crosvm.display());
+        return ExitCode::FAILURE;
+    }
+
+    if run(
+        "cargo",
+        &[
+            "build",
+            "--release",
+            "--bin",
+            "serapis",
+            "--bin",
+            "serapis-supervisor",
+        ],
+    ) != 0
+    {
+        return ExitCode::FAILURE;
+    }
+
+    let _ = fs::remove_dir_all(&stage);
+    if let Err(error) = fs::create_dir_all(&stage) {
+        eprintln!("cannot create {}: {error}", stage.display());
+        return ExitCode::FAILURE;
+    }
+
+    let release = root.join("target").join("release");
+    let entries: [(PathBuf, &str); 8] = [
+        (release.join("serapis.exe"), "serapis.exe"),
+        (
+            release.join("serapis-supervisor.exe"),
+            "serapis-supervisor.exe",
+        ),
+        (crosvm, "crosvm.exe"),
+        (root.join("tools/m0/sensors_host_win.py"), "sensors_host_win.py"),
+        (root.join("tools/windows/launcher.ps1"), "launcher.ps1"),
+        (
+            root.join("tools/windows/preflight-windows.ps1"),
+            "preflight-windows.ps1",
+        ),
+        (root.join("LICENSE"), "LICENSE"),
+        (root.join("NOTICE"), "NOTICE"),
+    ];
+    for (source, file) in &entries {
+        if let Err(error) = fs::copy(source, stage.join(file)) {
+            eprintln!("cannot copy {}: {error}", source.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    let _ = fs::copy(root.join("ATTRIBUTION.md"), stage.join("ATTRIBUTION.md"));
+
+    // Ship the alpha user docs beside the README.
+    let docs_stage = stage.join("docs");
+    let _ = fs::create_dir_all(&docs_stage);
+    for file in [
+        "quickstart.md",
+        "limitations.md",
+        "troubleshooting.md",
+        "uninstall.md",
+    ] {
+        let source = root.join("docs/alpha").join(file);
+        if let Err(error) = fs::copy(&source, docs_stage.join(file)) {
+            eprintln!("cannot copy {}: {error}", source.display());
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let readme = std::format!(
+        "Serapis {version}-alpha (Windows x64, unsigned)\n\n\
+This is an early alpha. Run preflight-windows.ps1 first, then launcher.ps1.\n\
+The guest image is provided separately: `serapis init --vendor <image-dir>`.\n\
+No Play Services, no ARM, no Widevine; see docs/limitations.md and docs/quickstart.md.\n"
+    );
+    if let Err(error) = fs::write(stage.join("README.txt"), readme) {
+        eprintln!("cannot write README.txt: {error}");
+        return ExitCode::FAILURE;
+    }
+
+    let mut files: Vec<String> = Vec::new();
+    if let Ok(read) = fs::read_dir(&stage) {
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type().map(|kind| kind.is_file()).unwrap_or(false)
+                && name != "SHA256SUMS"
+            {
+                files.push(name);
+            }
+        }
+    }
+    files.sort();
+    let mut lines = String::new();
+    for file in &files {
+        match sha256(&stage.join(file)) {
+            Ok(hash) => lines.push_str(&std::format!("{hash}  {file}\n")),
+            Err(error) => {
+                eprintln!("cannot hash {file}: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if let Err(error) = fs::write(stage.join("SHA256SUMS"), lines) {
+        eprintln!("cannot write SHA256SUMS: {error}");
+        return ExitCode::FAILURE;
+    }
+
+    let zip = dist.join(std::format!("{name}.zip"));
+    let _ = fs::remove_file(&zip);
+    match Command::new("tar")
+        .args(["-a", "-c", "-f"])
+        .arg(&zip)
+        .arg("-C")
+        .arg(&dist)
+        .arg(&name)
+        .status()
+    {
+        Ok(status) if status.success() => {
+            println!("packaged {}", zip.display());
+            ExitCode::SUCCESS
+        }
+        Ok(status) => {
+            eprintln!("tar exited {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!(
+                "cannot run tar: {error}; compress {} yourself",
+                stage.display()
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn sha256(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(std::format!("{:x}", hasher.finalize()))
 }
 
 /// Returns the child process exit code; `0` means pass.
