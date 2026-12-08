@@ -50,7 +50,7 @@ class Commands(private val context: Context) {
     }
 
     private fun screenshot(request: Json.Request): ByteArray {
-        val png = Shell.screenshot()
+        val png = Shell.screenshot(stagingDir())
         val encoded = Base64.encodeToString(png, Base64.NO_WRAP)
         // The frame limit is 1 MiB. An oversized reply would be rejected by the host and desync
         // `hvc3`, so report it as an error that still fits in one frame.
@@ -70,7 +70,7 @@ class Commands(private val context: Context) {
                 resetUpload()
                 val name = safeName(request.params.optString("name", "upload.apk"))
                 reinstall = request.params.optBoolean("reinstall", false)
-                val file = File(context.cacheDir, name)
+                val file = File(stagingDir(), name)
                 upload = file
                 uploadOut = FileOutputStream(file)
                 Json.result(request.id, "started")
@@ -101,10 +101,11 @@ class Commands(private val context: Context) {
             } else {
                 arrayOf("pm", "install", file.absolutePath)
             }
-            val output = Shell.exec(*args)
+            val (code, output) = Shell.run(*args)
             // `pm install` can exit 0 while printing `Failure [reason]`, so success comes from the
-            // output, not the exit code.
-            val success = output.contains("Success", ignoreCase = true)
+            // output; a non-zero exit is also a failure. Both are reported as a structured result
+            // instead of being swallowed by a thrown exception.
+            val success = code == 0 && output.contains("Success", ignoreCase = true)
             val result = JSONObject()
                 .put("success", success)
                 .put("output", output.trim())
@@ -124,6 +125,14 @@ class Commands(private val context: Context) {
     /** Keep the uploaded name inside the cache dir: a client must not escape with `../`. */
     private fun safeName(raw: String): String =
         File(raw).name.takeUnless { it.isBlank() || it == "." || it == ".." } ?: "upload.apk"
+
+    /**
+     * Staging for uploads and screenshots. The service is `directBootAware`, so it can run before
+     * the user unlocks; `cacheDir` is credential-encrypted and not mounted then, while the
+     * device-protected context's cache is available from direct boot.
+     */
+    private fun stagingDir(): File =
+        context.createDeviceProtectedStorageContext().cacheDir.apply { mkdirs() }
 
     private fun resetUpload() {
         try {

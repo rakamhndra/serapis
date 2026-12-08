@@ -7,10 +7,15 @@ import android.content.Intent
 
 /** The small set of guest actions M1 needs. */
 object Shell {
-    fun exec(vararg command: String): String {
+    /** Run a command and return its exit code and combined output, without throwing on failure. */
+    fun run(vararg command: String): Pair<Int, String> {
         val process = ProcessBuilder(*command).redirectErrorStream(true).start()
         val output = process.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-        val code = process.waitFor()
+        return process.waitFor() to output
+    }
+
+    fun exec(vararg command: String): String {
+        val (code, output) = run(*command)
         check(code == 0) { "${command.joinToString(" ")} exited $code: ${output.trim()}" }
         return output
     }
@@ -27,9 +32,12 @@ object Shell {
         context.startActivity(intent)
     }
 
-    /** PNG bytes of the current screen. `screencap` needs a system app, which this is. */
-    fun screenshot(): ByteArray {
-        val file = File.createTempFile("serapis-shot", ".png")
+    /**
+     * PNG bytes of the current screen. `screencap` needs a system app, which this is. The temp
+     * file goes in [directory] (the device-protected cache), which exists before the user unlocks.
+     */
+    fun screenshot(directory: File): ByteArray {
+        val file = File.createTempFile("serapis-shot", ".png", directory)
         try {
             exec("screencap", "-p", file.absolutePath)
             return file.readBytes()
