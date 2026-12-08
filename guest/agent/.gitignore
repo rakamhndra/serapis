@@ -1,3 +1,10 @@
 build/
 .gradle/
+.kotlin/
 local.properties
+
+# The documented build/sign workflow writes these here (tools/m1/README.md); never commit key
+# material or signed artifacts.
+platform.pk8
+platform.x509.pem
+*.apk
