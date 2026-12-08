@@ -63,6 +63,16 @@ foreach ($tool in $tools) {
     Check ("tool: {0}" -f $tool.Name) ($null -ne $path) ($(if ($path) { $path } else { 'not found' }))
 }
 
+# Python 3 runs the sensors responder that `session start` spawns. The Microsoft Store provides a
+# `python` alias that exits non-zero, so the check runs the interpreter instead of looking it up.
+$python = Find-Tool 'python' $null
+$pythonOk = $false
+if ($python) {
+    & $python -c 'import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)' 2>$null
+    $pythonOk = ($LASTEXITCODE -eq 0)
+}
+Check 'tool: python 3' $pythonOk ($(if ($python) { $python } else { 'not found' }))
+
 # Android SDK, for the mini APK used in the install row.
 $sdk = $env:ANDROID_HOME
 if (-not $sdk) {

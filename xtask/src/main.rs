@@ -184,9 +184,10 @@ fn run_vm_test() -> ExitCode {
 
 /// Build the portable Windows alpha zip under `dist/`.
 ///
-/// Needs the pinned `crosvm.exe` at `SERAPIS_CROSVM`. Ships the two Serapis binaries, crosvm, the
-/// sensors host script, the launcher and preflight, the licence files, a short README, and a
-/// `SHA256SUMS`.
+/// Needs the pinned `crosvm.exe` at `SERAPIS_CROSVM`. Ships the two Serapis binaries, crosvm and
+/// the two runtime DLLs it loads from its own directory, the sensors host script, the launcher and
+/// preflight, the licence files, a short README, and a `SHA256SUMS`. The packaged crosvm is
+/// started once (`version`) so a missing runtime library fails the package instead of the user.
 fn run_package() -> ExitCode {
     let root = root();
     let version = env!("CARGO_PKG_VERSION");
@@ -202,6 +203,12 @@ fn run_package() -> ExitCode {
         eprintln!("crosvm not found at {}", crosvm.display());
         return ExitCode::FAILURE;
     }
+    // crosvm loads its runtime libraries from its own directory; remember it before the path is
+    // moved into the copy list below.
+    let crosvm_dir = crosvm
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
 
     if run(
         "cargo",
@@ -252,6 +259,29 @@ fn run_package() -> ExitCode {
     }
     let _ = fs::copy(root.join("ATTRIBUTION.md"), stage.join("ATTRIBUTION.md"));
 
+    // crosvm loads these two libraries from its own directory; without them Windows fails it with
+    // STATUS_DLL_NOT_FOUND before it prints anything. Copy them, then prove the packaged crosvm
+    // starts, so a missing library cannot ship unnoticed.
+    for dll in ["libslirp-0.dll", "r8Brain.dll"] {
+        let source = crosvm_dir.join(dll);
+        if !source.is_file() {
+            eprintln!(
+                "crosvm runtime {dll} is missing next to {}",
+                crosvm_dir.display()
+            );
+            return ExitCode::FAILURE;
+        }
+        if let Err(error) = fs::copy(&source, stage.join(dll)) {
+            eprintln!("cannot copy {}: {error}", source.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    let packaged_crosvm = stage.join("crosvm.exe").display().to_string();
+    if run(&packaged_crosvm, &["version"]) != 0 {
+        eprintln!("the packaged crosvm does not start; check its runtime libraries");
+        return ExitCode::FAILURE;
+    }
+
     // Ship the alpha user docs beside the README.
     let docs_stage = stage.join("docs");
     let _ = fs::create_dir_all(&docs_stage);
@@ -272,6 +302,7 @@ fn run_package() -> ExitCode {
         "Serapis {version}-alpha (Windows x64, unsigned)\n\n\
 This is an early alpha. Run preflight-windows.ps1 first, then launcher.ps1.\n\
 The guest image is provided separately: `serapis init --channel <url>` (or --vendor <image-dir>).\n\
+Python 3 is required: the sensors responder is a Python script.\n\
 No Play Services, no ARM, no Widevine, no audio playback; see docs/limitations.md and docs/quickstart.md.\n"
     );
     if let Err(error) = fs::write(stage.join("README.txt"), readme) {

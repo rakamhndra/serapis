@@ -11,7 +11,8 @@ Run the preflight (it changes nothing):
 powershell -ExecutionPolicy Bypass -File preflight-windows.ps1
 ```
 
-The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, and a DirectX 11 GPU.
+The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, a DirectX 11 GPU, and Python 3 on `PATH`
+(the sensors responder that `session start` runs is a Python script).
 
 ## 2. Provide the guest image
 

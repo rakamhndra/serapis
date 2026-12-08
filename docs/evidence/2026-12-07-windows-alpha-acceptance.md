@@ -21,8 +21,8 @@ not write "pass" without evidence for that row.
 
 | # | Requirement | Result | Evidence |
 |---|---|---|---|
-| 1 | Prerequisites pass the preflight | | |
-| 2 | Install from the portable zip plus launcher | partial | [Track E](2026-12-08-track-e-packaging.md): the zip builds with checksums and docs; a clean-machine run is pending |
+| 1 | Prerequisites pass the preflight | pass | [Track E](2026-12-08-track-e-packaging.md): the packaged `preflight-windows.ps1` reports 13 `PASS` lines and `preflight OK` (OS, WHPX, CPU, disk, toolchain, Python 3, Android SDK) |
+| 2 | Install from the portable zip plus launcher | pass | [Track E](2026-12-08-track-e-packaging.md): a fresh extract (checksums verified), `init`, `launcher.ps1`, `status` = `ready`, `app list`/`app shot`, clean `stop`; the zip now ships crosvm's runtime DLLs |
 | 3 | `serapis init` downloads and verifies the image | pass | [Track B](2026-12-08-track-b-init.md): `init --channel` downloads, verifies the size and SHA-256, extracts, and is idempotent; a wrong hash exits 3 and leaves nothing |
 | 4 | `serapis session start` shows the home screen | pass | [Track A](2026-12-08-track-a-guest-agent.md): the session reaches `ready` and `app shot` captures the guest UI |
 | 5 | `serapis app install <apk>` | partial | [Track D](2026-12-08-track-d-app-surface.md): the pipeline works and returns a structured result; a user APK is still needed for a clean pass |
@@ -48,4 +48,4 @@ not write "pass" without evidence for that row.
 | Date | Change |
 |---|---|
 | 2026-12-07 | Created as the empty skeleton (Windows plan P0.7). |
-| 2026-12-08 | Row 3: `init --channel` downloads and verifies; row 8: audio recorded as an accepted limitation. |
+| 2026-12-08 | Rows 1 and 2: preflight passes and the portable zip installs and runs end to end; row 3: `init --channel` downloads and verifies; row 8: audio recorded as an accepted limitation. |

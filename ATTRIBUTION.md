@@ -46,5 +46,6 @@ Serapis logo must not be read as a sign that Serapis is an official Android prod
 ## Software components
 
 Third-party components the project will use are governed by their own licenses. The full list
-is in design document §9.1; in short: crosvm (BSD-3-Clause), gfxstream (Apache-2.0), AOSP (per
+is in design document §9.1; in short: crosvm (BSD-3-Clause) and the runtime libraries it loads,
+libslirp (BSD-3-Clause) and r8brain (MIT), gfxstream (Apache-2.0), AOSP (per
 file), Linux kernel (GPL-2.0-only).
