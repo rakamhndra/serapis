@@ -34,8 +34,9 @@ that produced them, not a comfortable summary.
 | `2026-12-05-m1-devbridge.md` | M1 | adb developer bridge state machine; the real `adb` session is deferred |
 | `2026-12-01-m1-acceptance.md` | M1 | the acceptance run: control plane proven, the shell, audio and latency rows not accepted |
 | `2026-12-05-m0-m1-review.md` | M0-M1 | OCR plus a manual re-check of the whole M0-M1 change set; the contract drift is corrected under ADR-0012 and the findings are fixed |
-| `2026-12-07-windows-alpha-acceptance.md` | v0.1.0-alpha | the Windows alpha acceptance run; empty skeleton until the alpha is built |
+| `2026-12-07-windows-alpha-acceptance.md` | v0.1.0-alpha | the Windows alpha acceptance run; all 13 rows closed |
 | `2026-12-07-windows-boot-spike.md` | v0.1.0-alpha | P0.5 boot spike: crosvm builds and runs, 2D window created; boot blocked on the GPT/composite disk |
+| `2026-12-09-alpha-rebuild.md` | v0.1.0-alpha | the shipped artifact rebuilt from the release commit and re-exercised end to end |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.

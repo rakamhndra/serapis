@@ -86,9 +86,11 @@ Design needed: no (the packaging plan is in the Windows plan section 10).
 
 Status (2026-12-08): `cargo xtask package` builds the portable zip (binaries, crosvm, sensors host,
 launcher, preflight, licence files, docs, `SHA256SUMS`); the user docs are in `docs/alpha/`. The
-one-hour stability run (row 11) passed ([evidence](../evidence/2026-12-08-stability-run.md)). The
-`v0.1.0-alpha` tag (row 13) is the remaining gate. See
-[the packaging evidence](../evidence/2026-12-08-track-e-packaging.md).
+one-hour stability run (row 11) passed ([evidence](../evidence/2026-12-08-stability-run.md)).
+Published on 2026-12-09: the artifact was rebuilt from the release commit, because the first zip
+predated the `session stop` fix, re-exercised end to end, and tagged. See
+[the packaging evidence](../evidence/2026-12-08-track-e-packaging.md) and
+[the rebuild evidence](../evidence/2026-12-09-alpha-rebuild.md).
 
 ## Recommended sequence
 
@@ -114,8 +116,9 @@ The immediate next action is a design pass on W3 (Track C): the window/frame/inp
   ([evidence](../evidence/2026-12-08-track-e-packaging.md)).
 
 The one-hour stability run (row 11) passes, the forced power-off recovers (row 10), and the
-session-stop race is fixed (row 9). Rows 1-12 of the acceptance table are done; the `v0.1.0-alpha`
-tag (row 13) is deliberately deferred, with the artifact and its checksums ready.
+session-stop race is fixed (row 9). All 13 rows are closed; `v0.1.0-alpha` was tagged and
+published on 2026-12-09 after a rebuild from the release commit
+([rebuild](../evidence/2026-12-09-alpha-rebuild.md)).
 A machine with none of the build toolchain is still untested for row 2.
 
 ## Revision history
@@ -124,3 +127,4 @@ A machine with none of the build toolchain is still untested for row 2.
 |---|---|
 | 2026-12-07 | Created after verifying W1 and W2 and the green CI. |
 | 2026-12-08 | Rows 1-12 completed; tag deferred by the maintainer. |
+| 2026-12-09 | Row 13 closed: artifact rebuilt, re-exercised, tagged `v0.1.0-alpha`, and released. |
