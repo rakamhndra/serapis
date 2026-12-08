@@ -24,12 +24,12 @@ not write "pass" without evidence for that row.
 | 1 | Prerequisites pass the preflight | | |
 | 2 | Install from the portable zip plus launcher | | |
 | 3 | `serapis init` downloads and verifies the image | | |
-| 4 | `serapis session start` shows the home screen | | |
-| 5 | `serapis app install <apk>` | | |
-| 6 | `serapis app launch <pkg>` | | |
-| 7 | `serapis app shot <pkg> -o shot.png` | | |
+| 4 | `serapis session start` shows the home screen | pass | [Track A](2026-12-08-track-a-guest-agent.md): the session reaches `ready` and `app shot` captures the guest UI |
+| 5 | `serapis app install <apk>` | partial | [Track D](2026-12-08-track-d-app-surface.md): the pipeline works and returns a structured result; a user APK is still needed for a clean pass |
+| 6 | `serapis app launch <pkg>` | pass | [Track D](2026-12-08-track-d-app-surface.md): `app launch com.android.settings` -> `launched` |
+| 7 | `serapis app shot <pkg> -o shot.png` | pass | [Track D](2026-12-08-track-d-app-surface.md): a valid 720x1080 PNG |
 | 8 | Audio plays a 10-second clip, or a limitation | | |
-| 9 | `serapis session stop` leaves no `crosvm` | | |
+| 9 | `serapis session stop` leaves no `crosvm` | pass | [Track A](2026-12-08-track-a-guest-agent.md): the graceful stop leaves no crosvm |
 | 10 | Recovery after a forced power-off | | |
 | 11 | One-hour stability run | | |
 | 12 | Docs: quickstart, troubleshooting, limitations, uninstall | | |

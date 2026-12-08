@@ -69,6 +69,10 @@ Track A.
 `launch_app`, `get_screenshot`). Depends on A (a real guest) and C (a window for `launch`/`shot`).
 Design needed: light (the methods and `cli.md` exist).
 
+Status (2026-12-08): `app list`, `launch` and `shot` pass live; `install` returns a structured
+failure for a persistent APK (a user APK is still needed). See
+[the evidence](../evidence/2026-12-08-track-d-app-surface.md).
+
 ## Track E: W5 release (rows 2, 11, 12, 13)
 
 Portable zip + launcher, quickstart/troubleshooting/limitations/uninstall docs, the one-hour
