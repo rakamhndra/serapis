@@ -86,8 +86,9 @@ Design needed: no (the packaging plan is in the Windows plan section 10).
 
 Status (2026-12-08): `cargo xtask package` builds the portable zip (binaries, crosvm, sensors host,
 launcher, preflight, licence files, docs, `SHA256SUMS`); the user docs are in `docs/alpha/`. The
-one-hour stability run (row 11) and the `v0.1.0-alpha` tag (row 13) are the remaining gates. See
-[the evidence](../evidence/2026-12-08-track-e-packaging.md).
+one-hour stability run (row 11) passed ([evidence](../evidence/2026-12-08-stability-run.md)). The
+`v0.1.0-alpha` tag (row 13) is the remaining gate. See
+[the packaging evidence](../evidence/2026-12-08-track-e-packaging.md).
 
 ## Recommended sequence
 

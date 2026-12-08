@@ -31,7 +31,7 @@ not write "pass" without evidence for that row.
 | 8 | Audio plays a 10-second clip, or a limitation | | |
 | 9 | `serapis session stop` leaves no `crosvm` | pass | [Track A](2026-12-08-track-a-guest-agent.md): the graceful stop leaves no crosvm |
 | 10 | Recovery after a forced power-off | | |
-| 11 | One-hour stability run | | |
+| 11 | One-hour stability run | pass | [stability run](2026-12-08-stability-run.md): `ready` for an hour with no restart (constant `updated_ms` and crosvm PIDs) |
 | 12 | Docs: quickstart, troubleshooting, limitations, uninstall | pass | [Track E](2026-12-08-track-e-packaging.md): `docs/alpha/` (quickstart, troubleshooting, limitations, uninstall), shipped in the zip |
 | 13 | Release `v0.1.0-alpha` with checksums | | |
 
