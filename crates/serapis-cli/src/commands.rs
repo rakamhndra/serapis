@@ -849,8 +849,9 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
 enum StopPlan {
     /// No session is recorded; the stop is a no-op.
     Nothing,
-    /// The guest is ready; ask the supervisor to stop over the control socket.
-    Graceful,
+    /// The guest is ready; ask the supervisor to stop over the control socket, then wait for it to
+    /// exit so its final state write cannot be read back after the record is cleared.
+    Graceful(u32),
     /// The guest is not ready; terminate the supervisor tree by pid.
     Terminate(u32),
 }
@@ -863,7 +864,7 @@ enum StopPlan {
 fn stop_plan(state_file: &Path) -> Result<StopPlan, Failure> {
     match SessionRecord::read(state_file) {
         Ok(record) => Ok(match record.state {
-            State::Ready => StopPlan::Graceful,
+            State::Ready => StopPlan::Graceful(record.pid),
             _ => StopPlan::Terminate(record.pid),
         }),
         Err(SessionFileError::Read { source, .. })
@@ -895,7 +896,7 @@ fn run_session_stop(cli: &Cli, control: &Path) -> Result<(), Failure> {
     let dir = data_dir(cli);
     match stop_plan(&state_path(&dir))? {
         StopPlan::Nothing => {}
-        StopPlan::Graceful => {
+        StopPlan::Graceful(pid) => {
             let response =
                 call_named(control, 1, "session.stop", "{}", 5_000).map_err(from_client)?;
             if !response.ok {
@@ -905,6 +906,10 @@ fn run_session_stop(cli: &Cli, control: &Path) -> Result<(), Failure> {
                         .unwrap_or_else(|| "the supervisor refused to stop".to_owned()),
                 ));
             }
+            // The supervisor writes `shutting_down` as it winds down, and that write can land
+            // after this call returns. Wait for it to exit before the record is cleared, so a
+            // later `status` cannot report a shutdown that already finished.
+            wait_for_exit(pid);
         }
         StopPlan::Terminate(pid) => terminate_tree(pid)?,
     }
@@ -955,6 +960,43 @@ fn terminate_tree(pid: u32) -> Result<(), Failure> {
         eprintln!("warning: kill reported failure for process group {pid}; it may already be gone");
     }
     Ok(())
+}
+
+/// Wait (bounded) for the supervisor to exit after a graceful stop, then make sure its tree is
+/// gone. Without the wait, the `shutting_down` write it makes as it exits can land after the stop
+/// returned and be read back as the current state.
+fn wait_for_exit(pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if !process_alive(pid) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let _ = terminate_tree(pid);
+}
+
+/// Whether the process with `pid` is still running.
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    match ProcessCommand::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output()
+    {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")),
+        // If the check cannot run, assume it is alive so the caller falls back to a termination.
+        Err(_) => true,
+    }
+}
+
+/// Whether the process group with id `pid` still has members.
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    ProcessCommand::new("kill")
+        .args(["-0", "--", &format!("-{pid}")])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(true)
 }
 
 /// The supervisor binary: `SERAPIS_SUPERVISOR`, else a sibling of this executable.
@@ -1054,6 +1096,11 @@ mod tests {
     }
 
     #[test]
+    fn process_alive_sees_this_process() {
+        assert!(process_alive(std::process::id()));
+    }
+
+    #[test]
     fn a_missing_state_file_plans_no_stop() {
         let dir = state_dir("missing");
         assert_eq!(stop_plan(&state_path(&dir)).unwrap(), StopPlan::Nothing);
@@ -1074,7 +1121,7 @@ mod tests {
         let dir = state_dir("ready");
         let path = state_path(&dir);
         SessionRecord::now(State::Ready, 4242).write(&path).unwrap();
-        assert_eq!(stop_plan(&path).unwrap(), StopPlan::Graceful);
+        assert_eq!(stop_plan(&path).unwrap(), StopPlan::Graceful(4242));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

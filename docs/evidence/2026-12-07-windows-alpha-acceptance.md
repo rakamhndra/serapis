@@ -25,11 +25,11 @@ not write "pass" without evidence for that row.
 | 2 | Install from the portable zip plus launcher | pass | [Track E](2026-12-08-track-e-packaging.md): a fresh extract (checksums verified), `init`, `launcher.ps1`, `status` = `ready`, `app list`/`app shot`, clean `stop`; the zip now ships crosvm's runtime DLLs |
 | 3 | `serapis init` downloads and verifies the image | pass | [Track B](2026-12-08-track-b-init.md): `init --channel` downloads, verifies the size and SHA-256, extracts, and is idempotent; a wrong hash exits 3 and leaves nothing |
 | 4 | `serapis session start` shows the home screen | pass | [Track A](2026-12-08-track-a-guest-agent.md): the session reaches `ready` and `app shot` captures the guest UI |
-| 5 | `serapis app install <apk>` | partial | [Track D](2026-12-08-track-d-app-surface.md): the pipeline works and returns a structured result; a user APK is still needed for a clean pass |
+| 5 | `serapis app install <apk>` | pass | [user APK](2026-12-08-row-5-user-apk.md): a no-dependency APK built on a Codespace installs (`{"success":true}`), lists, launches, and captures |
 | 6 | `serapis app launch <pkg>` | pass | [Track D](2026-12-08-track-d-app-surface.md): `app launch com.android.settings` -> `launched` |
 | 7 | `serapis app shot <pkg> -o shot.png` | pass | [Track D](2026-12-08-track-d-app-surface.md): a valid 720x1080 PNG |
 | 8 | Audio plays a 10-second clip, or a limitation | accepted limitation | [limitations](../alpha/limitations.md): the Windows alpha has no audio backend, so the guest runs without sound |
-| 9 | `serapis session stop` leaves no `crosvm` | pass | [Track A](2026-12-08-track-a-guest-agent.md): the graceful stop leaves no crosvm |
+| 9 | `serapis session stop` leaves no `crosvm` | pass | [Track A](2026-12-08-track-a-guest-agent.md): the graceful stop leaves no crosvm; [stop race fix](2026-12-08-session-stop-race.md): the record is now cleared only after the supervisor exits |
 | 10 | Recovery after a forced power-off | pass | [recovery run](2026-12-08-recovery-poweroff.md): after killing every crosvm process the supervisor restarted the guest and `status` returned to `ready` in ~23 s; `app shot` worked afterwards |
 | 11 | One-hour stability run | pass | [stability run](2026-12-08-stability-run.md): `ready` for an hour with no restart (constant `updated_ms` and crosvm PIDs) |
 | 12 | Docs: quickstart, troubleshooting, limitations, uninstall | pass | [Track E](2026-12-08-track-e-packaging.md): `docs/alpha/` (quickstart, troubleshooting, limitations, uninstall), shipped in the zip |
@@ -48,4 +48,4 @@ not write "pass" without evidence for that row.
 | Date | Change |
 |---|---|
 | 2026-12-07 | Created as the empty skeleton (Windows plan P0.7). |
-| 2026-12-08 | Rows 1 and 2: preflight passes and the portable zip installs and runs end to end; row 3: `init --channel` downloads and verifies; row 8: audio recorded as an accepted limitation; row 10: a forced power-off recovers to `ready`. |
+| 2026-12-08 | Rows 1 and 2: preflight passes and the portable zip installs and runs end to end; row 3: `init --channel` downloads and verifies; row 5: a user APK installs and runs; row 8: audio recorded as an accepted limitation; row 9: a stop state-write race fixed; row 10: a forced power-off recovers to `ready`. |

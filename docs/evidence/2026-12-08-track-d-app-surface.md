@@ -27,7 +27,7 @@ the intended shape and exercises the non-throwing `Shell.run` path
 | Item | Status |
 |---|---|
 | `app uninstall`, `app stop`, `app launch --wait-ready` | still unimplemented |
-| audio | not exercised |
+| audio | accepted limitation ([limitations](../alpha/limitations.md)); not exercised |
 
 ## History
 
