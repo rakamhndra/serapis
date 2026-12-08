@@ -60,7 +60,7 @@ valid 720x1080 PNG.
 | Item | Status |
 |---|---|
 | `serapis app list --json` | not implemented (`App { command: List }`) |
-| `serapis session stop` (graceful, state ready) | kills the supervisor and the main crosvm but leaves 3 crosvm multiprocess workers; a tree kill (`taskkill /T /F`) was still needed, so acceptance row 9 is not clean on the graceful path |
+| `serapis session stop` (graceful, state ready) | **fixed 2026-12-08**: the supervisor now `taskkill /T /F`s the crosvm process tree instead of `Child::kill`ing only the primary; re-tested live and no crosvm remains after a graceful stop (row 9) |
 | `androidboot.selinux=permissive` | required for the agent; the default bootconfig does not set it |
 
 ## History

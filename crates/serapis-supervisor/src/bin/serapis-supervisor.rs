@@ -368,14 +368,13 @@ async fn run_once(
         return Err(std::io::Error::other(format!("invalid launch spec: {violations:?}")).into());
     }
 
-    let mut child = process::command(&spec, &args.crosvm).spawn()?;
+    let child = process::command(&spec, &args.crosvm).spawn()?;
     println!("crosvm pid {}", child.id());
 
     let wired = match transport::connect(prepared).await {
         Ok(wired) => wired,
         Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_crosvm(child);
             transport::cleanup(&opts);
             return Err(Box::new(error));
         }
@@ -402,8 +401,7 @@ async fn run_once(
     .await;
 
     // The clean stop is the `session.stop` control method or the shell.
-    let _ = child.kill();
-    let _ = child.wait();
+    stop_crosvm(child);
     // `keepalive` kills the sensors process when it is dropped.
     drop(keepalive);
     transport::cleanup(&opts);
@@ -415,6 +413,28 @@ async fn run_once(
         }
         Err(error) => Err(Box::new(error)),
     }
+}
+
+/// Stop crosvm and everything it spawned.
+///
+/// On Windows `crosvm run-mp` is multiprocess: the primary process forks a broker and device
+/// workers, so `Child::kill` (TerminateProcess) leaves them running. `taskkill /T /F` kills the
+/// whole tree, which `session stop` (acceptance row 9) requires. The Unix single-process runner
+/// has no workers, so a plain kill is enough.
+fn stop_crosvm(mut child: std::process::Child) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
 }
 
 /// Writes the session state file on every transition, so a reader sees the lifecycle, including a
