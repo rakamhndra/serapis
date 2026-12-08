@@ -23,12 +23,12 @@ not write "pass" without evidence for that row.
 |---|---|---|---|
 | 1 | Prerequisites pass the preflight | | |
 | 2 | Install from the portable zip plus launcher | partial | [Track E](2026-12-08-track-e-packaging.md): the zip builds with checksums and docs; a clean-machine run is pending |
-| 3 | `serapis init` downloads and verifies the image | partial | [Track B](2026-12-08-track-b-init.md): `init --vendor` assembles from a local image and is idempotent; the remote download channel is not built |
+| 3 | `serapis init` downloads and verifies the image | pass | [Track B](2026-12-08-track-b-init.md): `init --channel` downloads, verifies the size and SHA-256, extracts, and is idempotent; a wrong hash exits 3 and leaves nothing |
 | 4 | `serapis session start` shows the home screen | pass | [Track A](2026-12-08-track-a-guest-agent.md): the session reaches `ready` and `app shot` captures the guest UI |
 | 5 | `serapis app install <apk>` | partial | [Track D](2026-12-08-track-d-app-surface.md): the pipeline works and returns a structured result; a user APK is still needed for a clean pass |
 | 6 | `serapis app launch <pkg>` | pass | [Track D](2026-12-08-track-d-app-surface.md): `app launch com.android.settings` -> `launched` |
 | 7 | `serapis app shot <pkg> -o shot.png` | pass | [Track D](2026-12-08-track-d-app-surface.md): a valid 720x1080 PNG |
-| 8 | Audio plays a 10-second clip, or a limitation | | |
+| 8 | Audio plays a 10-second clip, or a limitation | accepted limitation | [limitations](../alpha/limitations.md): the Windows alpha has no audio backend, so the guest runs without sound |
 | 9 | `serapis session stop` leaves no `crosvm` | pass | [Track A](2026-12-08-track-a-guest-agent.md): the graceful stop leaves no crosvm |
 | 10 | Recovery after a forced power-off | | |
 | 11 | One-hour stability run | pass | [stability run](2026-12-08-stability-run.md): `ready` for an hour with no restart (constant `updated_ms` and crosvm PIDs) |
@@ -48,3 +48,4 @@ not write "pass" without evidence for that row.
 | Date | Change |
 |---|---|
 | 2026-12-07 | Created as the empty skeleton (Windows plan P0.7). |
+| 2026-12-08 | Row 3: `init --channel` downloads and verifies; row 8: audio recorded as an accepted limitation. |

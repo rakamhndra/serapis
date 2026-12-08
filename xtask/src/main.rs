@@ -272,7 +272,7 @@ fn run_package() -> ExitCode {
         "Serapis {version}-alpha (Windows x64, unsigned)\n\n\
 This is an early alpha. Run preflight-windows.ps1 first, then launcher.ps1.\n\
 The guest image is provided separately: `serapis init --channel <url>` (or --vendor <image-dir>).\n\
-No Play Services, no ARM, no Widevine; see docs/limitations.md and docs/quickstart.md.\n"
+No Play Services, no ARM, no Widevine, no audio playback; see docs/limitations.md and docs/quickstart.md.\n"
     );
     if let Err(error) = fs::write(stage.join("README.txt"), readme) {
         eprintln!("cannot write README.txt: {error}");

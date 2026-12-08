@@ -12,6 +12,8 @@ These are accepted for the alpha and are stated in the UI rather than hidden.
 | Snapshots only with software graphics | crosvm does not support snapshots with accelerated graphics ([ADR-0005](../../docs/adr/0005-snapshot-as-separate-mode.md)) |
 | Windows guest network and `--shared-dir` | accepted for the Windows alpha ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md)) |
 | Unsigned binaries | the alpha is unsigned; verify against `SHA256SUMS` |
+| No audio playback | the Windows alpha has no audio backend; the guest runs without sound |
 | SELinux is permissive | the guest agent's `/dev/hvc3` access has no sepolicy rule yet |
 
-Not finished in this alpha: `app uninstall`, `app stop`, and `app launch --wait-ready`.
+Not finished in this alpha: `app uninstall`, `app stop`, `app launch --wait-ready`, and audio
+playback.
