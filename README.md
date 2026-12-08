@@ -16,12 +16,15 @@
 
 > [!IMPORTANT]
 > **Project stage: `v0.1.0-alpha`, Windows x64 only.** There is a working build on the
-> [releases page](https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0-alpha): a portable,
-> unsigned zip that boots a real AOSP guest under WHPX, installs an APK, launches it, and
-> screenshots it. It has **no audio**, no Play Services, no ARM, and it needs Python 3 on a
+> [v0.1.0-alpha release page](https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0-alpha):
+> a portable, unsigned zip that boots a real AOSP guest under WHPX, installs an APK, launches it,
+> and screenshots it. It has **no audio**, no Play Services, no ARM, and it needs Python 3 on a
 > WHPX-capable Windows 10 22H2+ or Windows 11 host. Start with the
 > [quickstart](docs/alpha/quickstart.md) and read the [limitations](docs/alpha/limitations.md)
 > first.
+>
+> On GitHub, `v0.1.0` still holds the "Latest release" slot while this build is marked
+> pre-release, so use the tag link above rather than the Latest link.
 >
 > Linux is still at M1 and paused until a non-nested KVM host with a GPU exists
 > ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)); the older `v0.1.0` release holds only the
