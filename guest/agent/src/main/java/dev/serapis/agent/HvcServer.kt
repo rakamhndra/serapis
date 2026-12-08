@@ -18,34 +18,60 @@ import org.json.JSONObject
 class HvcServer(private val device: File, private val commands: Commands) {
     fun run() {
         Log.i(TAG, "opening ${device.absolutePath}")
-        DataInputStream(device.inputStream().buffered()).use { input ->
-            DataOutputStream(device.outputStream().buffered()).use { output ->
-                while (true) {
-                    val length = try {
-                        Integer.reverseBytes(input.readInt())
-                    } catch (_: Exception) {
-                        Log.i(TAG, "channel closed")
-                        return
-                    }
-                    if (length !in 1..Frames.MAX_FRAME) {
-                        Log.e(TAG, "invalid frame length: $length")
-                        return
-                    }
-                    // Guard the whole frame, not just the length: an EOF after the length would
-                    // otherwise throw and kill the process (and the hvc4 writer with it).
-                    val kind: Int
-                    val payload: ByteArray
-                    try {
-                        kind = input.readUnsignedByte()
-                        payload = ByteArray(length - 1).also { input.readFully(it) }
-                    } catch (_: Exception) {
-                        Log.i(TAG, "channel closed mid-frame")
-                        return
-                    }
-                    handle(output, kind, payload)
-                }
+        val input = openFor("reading") { DataInputStream(device.inputStream().buffered()) } ?: return
+        input.use {
+            val output =
+                openFor("writing") { DataOutputStream(device.outputStream().buffered()) } ?: return
+            output.use { serve(it, input) }
+        }
+    }
+
+    private fun serve(output: DataOutputStream, input: DataInputStream) {
+        while (true) {
+            val length = try {
+                Integer.reverseBytes(input.readInt())
+            } catch (_: Exception) {
+                Log.i(TAG, "channel closed")
+                return
+            }
+            if (length !in 1..Frames.MAX_FRAME) {
+                Log.e(TAG, "invalid frame length: $length")
+                return
+            }
+            // Guard the whole frame, not just the length: an EOF after the length would
+            // otherwise throw and kill the process (and the hvc4 writer with it).
+            val kind: Int
+            val payload: ByteArray
+            try {
+                kind = input.readUnsignedByte()
+                payload = ByteArray(length - 1).also { input.readFully(it) }
+            } catch (_: Exception) {
+                Log.i(TAG, "channel closed mid-frame")
+                return
+            }
+            handle(output, kind, payload)
+        }
+    }
+
+    /**
+     * Open the console device, retrying a few times: it can be missing for a moment at boot. A
+     * final failure is logged, so this daemon thread does not die silently with no channel.
+     */
+    private fun <T> openFor(what: String, open: () -> T): T? {
+        repeat(OPEN_ATTEMPTS) { attempt ->
+            try {
+                return open()
+            } catch (error: Exception) {
+                Log.w(
+                    TAG,
+                    "cannot open ${device.absolutePath} for $what (attempt ${attempt + 1})",
+                    error,
+                )
+                Thread.sleep(OPEN_RETRY_MS)
             }
         }
+        Log.e(TAG, "giving up opening ${device.absolutePath} for $what")
+        return null
     }
 
     private fun handle(output: DataOutputStream, kind: Int, payload: ByteArray) {
@@ -73,5 +99,7 @@ class HvcServer(private val device: File, private val commands: Commands) {
 
     private companion object {
         const val TAG = "SerapisAgent"
+        const val OPEN_ATTEMPTS = 10
+        const val OPEN_RETRY_MS = 500L
     }
 }
