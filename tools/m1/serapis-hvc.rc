@@ -1,0 +1,15 @@
+# Give the Serapis agent access to the virtio-console channels.
+#
+# The agent is a platform-signed system app, but `/dev/hvc3` and `/dev/hvc4` are created by the
+# kernel with the default console mode, so the app cannot open them for read and write. The
+# evidence for this rule is docs/evidence/2026-12-08-track-a-guest-agent.md.
+#
+# Installed as /system/etc/init/serapis-hvc.rc by tools/m1/build-agent-image.sh.
+
+on boot
+    chmod 0666 /dev/hvc3
+    chmod 0666 /dev/hvc4
+
+on property:sys.boot_completed=1
+    chmod 0666 /dev/hvc3
+    chmod 0666 /dev/hvc4

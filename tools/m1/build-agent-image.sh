@@ -1,0 +1,384 @@
+#!/usr/bin/env bash
+# Build an agent-injected `system_a` image, plus a re-signed `vbmeta_system`, on a Linux host.
+#
+# This is the Linux half of the Track A procedure. It deliberately stops before the GPT disk:
+# that step needs no Linux tooling and is done on the Windows host by
+# `tools/m1/assemble_agent_disk.py`, which keeps a 12 GiB artifact off the Codespace.
+#
+# Requirements (root): `mkfs.erofs` (erofs-utils >= 1.7), `avbtool`, `python3`, loop mounts.
+# Nothing here downloads an image; point `--vendor` at an extracted AOSP image set.
+#
+# Usage:
+#   sudo tools/m1/build-agent-image.sh \
+#       --vendor /path/to/cf-img \
+#       --apk serapis-agent-platform.apk \
+#       --key external/avb/test/data/testkey_rsa4096.pem \
+#       --out /path/to/artifacts \
+#       --salt 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+#       --rollback 1780617600
+#
+# Optional:
+#   --work DIR          parent for the scratch tree (default $TMPDIR); needs several times the
+#                       size of super.img, so point it at the roomiest volume
+#   --keep-work         keep the scratch tree for inspection instead of deleting it
+#   --file-contexts F   SELinux plat_file_contexts; defaults to the one inside the extracted
+#                       system_a and is copied into --out so its hash stays verifiable
+#   --build-id ID       AOSP CI build id, recorded in artifacts.json
+#   --ci-branch NAME    source branch of the cf-img set, recorded in artifacts.json
+#   --kernel-version V  guest kernel banner, recorded in artifacts.json
+#
+# The provenance flags cannot be recovered from a local image set; the manifest writes null
+# instead of guessing.
+#
+# The script leaves `system_new.img`, `vbmeta_system.img` and `artifacts.json` in --out.
+# See tools/m1/README.md for the full procedure and the Windows checklist.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+LP_TOOL="$REPO_ROOT/tools/m1/lp_tool.py"
+
+VENDOR=""
+APK=""
+KEY=""
+OUT=""
+SALT=""
+SELINUX_CONTEXTS=""
+WORK=""
+KEEP_WORK=0
+# Provenance of the guest image set. Optional, because a local AOSP extract may not carry them;
+# the manifest writes null instead of guessing.
+BUILD_ID=""
+CI_BRANCH=""
+KERNEL_VERSION=""
+# Reproducible-build constants. The same values must appear in artifacts.json.
+FIXED_MTIME=0
+FIXED_UUID="00000000-0000-0000-0000-000000000000"
+# mkfs.erofs needs a label or the guest cannot find the partition by name.
+VOLUME_LABEL="system"
+BLOCK_SIZE=4096
+COMPRESSION="lz4hc,9"
+# Rollback index has no deterministic default; the caller must pass the value the stock
+# image already carries, obtained with `avbtool info_image`.
+ROLLBACK=""
+
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+info() { printf '%s\n' "$*"; }
+
+# Print only the comment header (lines starting with `#`, stopping at the first non-comment).
+usage() {
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
+    # `--help` is not an error; only the unknown-argument path exits non-zero.
+    exit 0
+}
+
+needs_value() {
+    # Called as `needs_value "$@"`, so $1 is the flag and $2 the value.
+    [ $# -ge 2 ] || die "$1 needs a value"
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --vendor) needs_value "$@"; VENDOR="$2"; shift 2 ;;
+        --apk) needs_value "$@"; APK="$2"; shift 2 ;;
+        --key) needs_value "$@"; KEY="$2"; shift 2 ;;
+        --out) needs_value "$@"; OUT="$2"; shift 2 ;;
+        --salt) needs_value "$@"; SALT="$2"; shift 2 ;;
+        --rollback) needs_value "$@"; ROLLBACK="$2"; shift 2 ;;
+        --file-contexts) needs_value "$@"; SELINUX_CONTEXTS="$2"; shift 2 ;;
+        --work) needs_value "$@"; WORK="$2"; shift 2 ;;
+        --build-id) needs_value "$@"; BUILD_ID="$2"; shift 2 ;;
+        --ci-branch) needs_value "$@"; CI_BRANCH="$2"; shift 2 ;;
+        --kernel-version) needs_value "$@"; KERNEL_VERSION="$2"; shift 2 ;;
+        --keep-work) KEEP_WORK=1; shift ;;
+        -h|--help) usage ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+
+# `--help` was already handled in the option loop, so reaching here means a real run.
+[ -n "$VENDOR" ] || die "--vendor is required"
+[ -n "$APK" ] || die "--apk is required (the platform-signed agent APK)"
+[ -n "$KEY" ] || die "--key is required (the AOSP test AVB key)"
+[ -n "$OUT" ] || die "--out is required"
+[ -n "$SALT" ] || die "--salt is required; a random salt makes the image non-reproducible"
+[ -n "$ROLLBACK" ] || die "--rollback is required (see 'avbtool info_image')"
+
+[ "$(id -u)" -eq 0 ] || die "run as root: mkfs.erofs keeps file owners only then"
+command -v mkfs.erofs >/dev/null || die "mkfs.erofs not found (install erofs-utils)"
+command -v avbtool >/dev/null || die "avbtool not found"
+command -v python3 >/dev/null || die "python3 not found"
+[ -f "$VENDOR/super.img" ] || die "no super.img in $VENDOR"
+[ -f "$APK" ] || die "no APK at $APK"
+[ -f "$KEY" ] || die "no AVB key at $KEY"
+
+# The script's own helpers: a partial checkout should fail here, not on an arbitrary later step.
+for helper in "$LP_TOOL" "$REPO_ROOT/tools/m1/expand_super.py" \
+              "$REPO_ROOT/tools/m1/write_manifest.py" "$REPO_ROOT/tools/m1/serapis-hvc.rc"; do
+    [ -f "$helper" ] || die "missing helper: $helper"
+done
+
+# `-T 0 --all-time -U clear` are the reproducibility contract; an older erofs-utils accepts the
+# command line but does not honour it, so probe the flags before the expensive extraction.
+MKFS_HELP="$(mkfs.erofs --help 2>&1 || true)"
+case "$MKFS_HELP" in
+    *--all-time*) : ;;
+    *) die "mkfs.erofs has no --all-time; erofs-utils >= 1.7 is required for a reproducible image" ;;
+esac
+case "$MKFS_HELP" in
+    *"-U"*) : ;;
+    *) die "mkfs.erofs has no -U; erofs-utils >= 1.7 is required for a reproducible image" ;;
+esac
+
+# salt is hex; avbtool rejects anything else, so fail here with a clear message.
+case "$SALT" in
+    *[!0-9a-fA-F]*) die "--salt must be hexadecimal" ;;
+esac
+[ $(( ${#SALT} % 2 )) -eq 0 ] || die "--salt must have an even number of hex digits"
+# With --hash_algorithm sha256 the descriptor carries 32 bytes of salt, which is the 64 hex
+# characters the stock image and this repository's instructions use. Catching a short value here
+# beats discovering it at step 6, after the extraction and the erofs build.
+[ "${#SALT}" -eq 64 ] ||
+    die "--salt must be 64 hex characters (32 bytes) for sha256; got ${#SALT}"
+
+# The rollback index is a plain integer in both avbtool calls; validating it here beats a
+# failure at the very last step of a multi-minute build.
+case "$ROLLBACK" in
+    ''|*[!0-9]*) die "--rollback must be a decimal integer (see 'avbtool info_image')" ;;
+esac
+
+# The AVB key size picks the algorithm, so a 2048-bit key must not wait until the last step.
+# `openssl` is a probe only: an environment without it is a warning, not a blocked build.
+if command -v openssl >/dev/null; then
+    # A private PEM prints `Private-Key: (4096 bit, 2 primes)`, not `Public-Key:`, so the pattern
+    # must accept both spellings. `</dev/null` stops a passphrase-protected key from prompting on
+    # the terminal and hanging the build, and `|| true` keeps a failed pipeline from aborting
+    # under `set -e`; the empty result is then "unknown, carry on".
+    KEY_BITS="$(openssl rsa -in "$KEY" -noout -text </dev/null 2>/dev/null |
+        sed -n 's/.*-Key: (\([0-9]*\) bit.*/\1/p' | head -n 1 || true)"
+    case "$KEY_BITS" in
+        4096) : ;;
+        2048) die "$KEY is a 2048-bit key; this script signs with SHA256_RSA4096 (use an rsa4096 key)" ;;
+        "") : ;;
+        *) die "$KEY is $KEY_BITS bits; this script only supports 4096-bit AVB keys" ;;
+    esac
+else
+    printf 'warning: openssl not found; cannot check that %s is a 4096-bit key\n' "$KEY" >&2
+fi
+
+[ -f "$VENDOR/vbmeta_system.img" ] ||
+    die "no vbmeta_system.img in $VENDOR; it is needed to read the stock descriptors"
+
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+# Never clean up a directory the caller owns: every run gets its own child directory, so a
+# mistyped `--work` cannot take unrelated files with it.
+WORK_ROOT="${WORK:-${TMPDIR:-/tmp}}"
+mkdir -p "$WORK_ROOT"
+WORK_ROOT="$(cd "$WORK_ROOT" && pwd)"
+
+# The vendor image set cannot be regenerated, so writing the outputs into it would destroy the
+# only copy (and the later rollback probe would then read the freshly signed image). The Windows
+# half refuses the same thing with `refuse_in_place`.
+VENDOR_ABS="$(cd "$VENDOR" && pwd)"
+for label in "$OUT" "$WORK_ROOT"; do
+    case "$label/" in
+        "$VENDOR_ABS"/*)
+            die "refusing to write inside the vendor image set ($VENDOR_ABS); pick another path" ;;
+    esac
+done
+
+# Size each volume for what it actually has to hold. `super.img` is sparse (1.8 GiB in the pinned
+# set) but `expand_super.py` writes the raw image (~4.8x that), and the scratch volume also holds
+# system_a/ext/product_a plus the cp -a tree. Reading the declared raw size from the sparse header
+# is exact; falling back to a multiplier keeps a non-sparse input working.
+# `tr` flattens the newlines `od` inserts every 16 bytes, so `read -a` sees all 28 numbers.
+SPARSE_HEADER="$(od -An -tu1 -N28 "$VENDOR/super.img" 2>/dev/null | tr -s ' \n' ' ')"
+RAW_BYTES=0
+if [ -n "$SPARSE_HEADER" ]; then
+    read -r -a HDR <<<"$SPARSE_HEADER"
+    # Only trust the header when it is actually sparse. `expand_super.py` accepts a raw image by
+    # copying it, so a raw `super.img` would otherwise have its LP geometry parsed as blk_sz and
+    # total_blks, and the free-space check would fail with an astronomical bogus number.
+    # 0xED26FF3A little-endian is bytes 58 255 38 237.
+    if [ "${#HDR[@]}" -eq 28 ] &&
+       [ "${HDR[0]}" -eq 58 ] && [ "${HDR[1]}" -eq 255 ] &&
+       [ "${HDR[2]}" -eq 38 ] && [ "${HDR[3]}" -eq 237 ]; then
+        # blk_sz is the u32 at offset 12, total_blks the u32 at offset 16 (little endian).
+        RAW_BYTES=$(( (HDR[12] | HDR[13] << 8 | HDR[14] << 16 | HDR[15] << 24) *
+                      (HDR[16] | HDR[17] << 8 | HDR[18] << 16 | HDR[19] << 24) ))
+    fi
+fi
+[ "${RAW_BYTES:-0}" -gt 0 ] || RAW_BYTES=$(( $(stat -c %s "$VENDOR/super.img") * 5 ))
+# Scratch: the raw image, the extracted partitions, and the copied tree, plus headroom.
+SCRATCH_KB=$(( RAW_BYTES * 3 / 2 / 1024 ))
+# Output: the new system image plus the 64 KiB vbmeta slot, with headroom.
+OUTPUT_KB=$(( RAW_BYTES / 1024 + 65536 ))
+for pair in "scratch:$WORK_ROOT:$SCRATCH_KB" "output:$OUT:$OUTPUT_KB"; do
+    IFS=: read -r kind volume need <<<"$pair"
+    AVAIL_KB="$(df -Pk "$volume" | awk 'NR == 2 {print $4}')"
+    [ "${AVAIL_KB:-0}" -ge "$need" ] ||
+        die "$volume ($kind) has ${AVAIL_KB:-0} KiB free; this run needs about $need KiB"
+done
+WORK="$(mktemp -d "$WORK_ROOT/serapis-agent.XXXXXX")"
+cleanup() {
+    if mountpoint -q "$WORK/orig" 2>/dev/null; then
+        # Deleting a tree under a live loop mount walks the mounted filesystem and leaves the
+        # loop device attached, so an unmount failure stops the removal instead.
+        if ! umount "$WORK/orig"; then
+            printf 'warning: could not unmount %s; keeping the work dir\n' "$WORK/orig" >&2
+            printf '         resolve it, then remove %s by hand\n' "$WORK" >&2
+            return
+        fi
+    fi
+    if [ "$KEEP_WORK" -eq 1 ]; then
+        info "work dir kept: $WORK"
+    else
+        rm -rf "$WORK"
+    fi
+}
+trap cleanup EXIT
+mkdir -p "$WORK/orig"
+
+info "== 1/6 expand super.img to raw"
+python3 "$REPO_ROOT/tools/m1/expand_super.py" "$VENDOR/super.img" "$WORK/super.raw"
+
+info "== 2/6 locate the partitions the build needs"
+python3 "$LP_TOOL" "$WORK/super.raw" --list > "$WORK/lp-list.txt"
+SYSTEM_LINE="$(grep -E '^system_a[[:space:]]' "$WORK/lp-list.txt" || true)"
+[ -n "$SYSTEM_LINE" ] || die "system_a not found in the LP metadata"
+info "   $SYSTEM_LINE"
+PARTITION_SIZE="$(awk '{print $2}' <<<"$SYSTEM_LINE")"
+SECTOR="$(sed -n 's/.*first=(type=[0-9]*, sector=\([0-9]*\).*/\1/p' <<<"$SYSTEM_LINE")"
+[ -n "$PARTITION_SIZE" ] && [ -n "$SECTOR" ] || die "cannot parse system_a geometry"
+# The erofs image replaces the whole partition, so it must be one linear extent. Reject anything
+# else here, in seconds, instead of after a multi-GiB build that the Windows half cannot assemble.
+case "$SYSTEM_LINE" in
+    *"extents=1 "*"type=0,"*) : ;;
+    *) die "system_a is not a single linear extent: $SYSTEM_LINE" ;;
+esac
+
+# `system_ext_a` and `product_a` are only read in step 6 for their AVB descriptors. Checking the
+# list here turns a missing partition into a seconds-long failure instead of a wasted build.
+for part in system_ext_a product_a; do
+    grep -Eq "^${part}[[:space:]]" "$WORK/lp-list.txt" ||
+        die "$part not found in the LP metadata; this image set cannot be used"
+done
+
+info "== 3/6 extract system_a and copy the tree"
+python3 "$LP_TOOL" "$WORK/super.raw" --extract system_a --out "$WORK/system_a.img"
+mkdir -p "$WORK/orig" "$WORK/system_root"
+mount -o loop,ro "$WORK/system_a.img" "$WORK/orig"
+cp -a "$WORK/orig/." "$WORK/system_root/"
+umount "$WORK/orig"
+
+info "== 4/6 inject the agent and its device rule"
+install -D -m 0644 "$APK" "$WORK/system_root/system/priv-app/SerapisAgent/serapis-agent.apk"
+install -D -m 0644 "$REPO_ROOT/tools/m1/serapis-hvc.rc" \
+    "$WORK/system_root/system/etc/init/serapis-hvc.rc"
+
+if [ -z "$SELINUX_CONTEXTS" ]; then
+    # The extracted copy lives in the scratch tree, which is deleted at exit. Copy it into --out
+    # so the hash recorded in artifacts.json can still be checked by an auditor later.
+    DERIVED_CONTEXTS="$WORK/system_root/system/etc/selinux/plat_file_contexts"
+    [ -f "$DERIVED_CONTEXTS" ] ||
+        die "no plat_file_contexts inside the extracted system_a; pass --file-contexts"
+    SELINUX_CONTEXTS="$OUT/plat_file_contexts"
+    cp "$DERIVED_CONTEXTS" "$SELINUX_CONTEXTS"
+fi
+[ -f "$SELINUX_CONTEXTS" ] || die "no SELinux file contexts at $SELINUX_CONTEXTS"
+
+info "== 5/6 build a deterministic erofs image"
+# Reproducible flags, from erofs-utils `mkfs.erofs.1`:
+#   -T 0          a fixed UNIX timestamp instead of each source file's mtime
+#   --all-time    apply it to every file (the documented default with -T, stated explicitly)
+#   -U clear      zero the filesystem UUID instead of a random one
+#   -L system     keep the label: the guest looks the partition up by name
+mkfs.erofs -b "$BLOCK_SIZE" -z "$COMPRESSION" \
+    -T "$FIXED_MTIME" --all-time -U clear -L "$VOLUME_LABEL" \
+    --file-contexts="$SELINUX_CONTEXTS" \
+    "$OUT/system_new.img" "$WORK/system_root"
+
+CUR_SIZE="$(stat -c %s "$OUT/system_new.img")"
+info "   system_new.img is $CUR_SIZE bytes, partition holds $PARTITION_SIZE"
+# The hashtree footer and the Windows exact-fit check would both reject an oversized image, but
+# only after the AVB step and the hand-off; fail here, in seconds, with the number that matters.
+[ "$CUR_SIZE" -le "$PARTITION_SIZE" ] ||
+    die "system_new.img is $CUR_SIZE bytes and does not fit the $PARTITION_SIZE-byte partition"
+
+info "== 6/6 add the AVB hashtree and re-sign vbmeta_system"
+# --salt is mandatory here: avbtool's default is /dev/urandom (see `--salt` help and the
+# `add_hashtree_footer` branch in avbtool.py), which would change the image every run.
+avbtool add_hashtree_footer \
+    --image "$OUT/system_new.img" \
+    --partition_name system \
+    --partition_size "$PARTITION_SIZE" \
+    --hash_algorithm sha256 \
+    --salt "$SALT" \
+    --block_size "$BLOCK_SIZE" \
+    --rollback_index "$ROLLBACK" \
+    --do_not_generate_fec
+
+for f in system_ext_a product_a; do
+    python3 "$LP_TOOL" "$WORK/super.raw" --extract "$f" --out "$WORK/$f.img" >/dev/null
+done
+
+avbtool make_vbmeta_image \
+    --output "$OUT/vbmeta_system.img" \
+    --algorithm SHA256_RSA4096 \
+    --key "$KEY" \
+    --rollback_index "$ROLLBACK" \
+    --flags 0 \
+    --include_descriptors_from_image "$WORK/system_ext_a.img" \
+    --include_descriptors_from_image "$OUT/system_new.img" \
+    --include_descriptors_from_image "$WORK/product_a.img"
+
+# The GPT partition maps the whole 64 KiB slot; a short file makes reads fail. `truncate` would
+# also silently cut a longer file, dropping descriptors or the signature, so refuse that first.
+VBMETA_SIZE="$(stat -c %s "$OUT/vbmeta_system.img")"
+[ "$VBMETA_SIZE" -le 65536 ] ||
+    die "vbmeta_system.img is $VBMETA_SIZE bytes; the GPT slot holds 65536"
+truncate -s 65536 "$OUT/vbmeta_system.img"
+
+# Verify before hand-off: the Codespace is deleted by the README checklist, so a wrong key or a
+# rollback index that disagrees with the stock image would only surface as a guest that will not
+# boot, with nothing left to debug. Both checks are cheap.
+avbtool verify_image --image "$OUT/vbmeta_system.img" >/dev/null ||
+    die "avbtool verify_image rejected the new vbmeta_system.img"
+STOCK_ROLLBACK="$(avbtool info_image --image "$VENDOR/vbmeta_system.img" 2>/dev/null |
+    sed -n 's/^ *Rollback Index: *\([0-9]*\).*/\1/p' | head -n 1)"
+# A higher rollback index is legitimate (it only forbids older images), so a mismatch is a
+# warning, not a failure; a typo is what this surfaces.
+if [ -n "$STOCK_ROLLBACK" ] && [ "$ROLLBACK" -lt "$STOCK_ROLLBACK" ]; then
+    printf 'warning: --rollback %s is below the stock image rollback index %s\n' \
+        "$ROLLBACK" "$STOCK_ROLLBACK" >&2
+fi
+info "   vbmeta_system.img verifies (rollback $ROLLBACK)"
+
+info "== manifest"
+# The optional provenance values can contain spaces (the kernel banner always does), so collect
+# them in an array instead of `${VAR:+--flag "$VAR"}`, whose inner quotes are removed by the
+# expansion and then word-split again.
+PROVENANCE=()
+[ -n "$BUILD_ID" ] && PROVENANCE+=(--build-id "$BUILD_ID")
+[ -n "$CI_BRANCH" ] && PROVENANCE+=(--ci-branch "$CI_BRANCH")
+[ -n "$KERNEL_VERSION" ] && PROVENANCE+=(--kernel-version "$KERNEL_VERSION")
+
+python3 "$REPO_ROOT/tools/m1/write_manifest.py" \
+    --out "$OUT/artifacts.json" \
+    --vendor "$VENDOR" \
+    --out-dir "$OUT" \
+    --salt "$SALT" \
+    --rollback "$ROLLBACK" \
+    --partition-size "$PARTITION_SIZE" \
+    --partition-offset "$SECTOR" \
+    --label "$VOLUME_LABEL" \
+    --block-size "$BLOCK_SIZE" \
+    --compression "$COMPRESSION" \
+    --apk "$APK" \
+    --file-contexts "$SELINUX_CONTEXTS" \
+    --mtime "$FIXED_MTIME" \
+    --uuid "$FIXED_UUID" \
+    "${PROVENANCE[@]}"
+
+info "done: $OUT"
+ls -l "$OUT"
