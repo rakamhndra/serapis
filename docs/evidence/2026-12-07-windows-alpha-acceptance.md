@@ -31,7 +31,7 @@ not write "pass" without evidence for that row.
 | 5 | `serapis app install <apk>` | pass | [user APK](2026-12-08-row-5-user-apk.md): a no-dependency APK built on a Codespace installs (`{"success":true}`), lists, launches, and captures |
 | 6 | `serapis app launch <pkg>` | pass | [Track D](2026-12-08-track-d-app-surface.md): `app launch com.android.settings` -> `launched` |
 | 7 | `serapis app shot <pkg> -o shot.png` | pass | [Track D](2026-12-08-track-d-app-surface.md): a valid 720x1080 PNG |
-| 8 | Audio plays a 10-second clip, or a limitation | accepted limitation | [limitations](../alpha/limitations.md): the Windows alpha has no audio backend, so the guest runs without sound |
+| 8 | Audio plays a 10-second clip, or a limitation | accepted limitation | [audio evidence](2026-12-09-windows-audio.md): G4 fails, the guest registers no sound card (`No soundcards found`), so nothing reaches the host; G5 is not run ([ADR-0015](../adr/0015-windows-audio.md)) |
 | 9 | `serapis session stop` leaves no `crosvm` | pass | [Track A](2026-12-08-track-a-guest-agent.md): the graceful stop leaves no crosvm; [stop race fix](2026-12-08-session-stop-race.md): the record is now cleared only after the supervisor exits |
 | 10 | Recovery after a forced power-off | pass | [recovery run](2026-12-08-recovery-poweroff.md): after killing every crosvm process the supervisor restarted the guest and `status` returned to `ready` in ~23 s; `app shot` worked afterwards |
 | 11 | One-hour stability run | pass | [stability run](2026-12-08-stability-run.md): `ready` for an hour with no restart (constant `updated_ms` and crosvm PIDs) |

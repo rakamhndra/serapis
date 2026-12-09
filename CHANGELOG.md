@@ -68,6 +68,11 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Added
 
+- [ADR-0015](docs/adr/0015-windows-audio.md) and the audio gate evidence: `--virtio-snd` is
+  refused on Windows (`snd device not supported on Windows`), and the guest exposes no sound card
+  (`No soundcards found`) despite the PCI device being present. Audio stays unsupported; the
+  options and their costs are recorded without a selection
+  ([evidence](docs/evidence/2026-12-09-windows-audio.md)).
 - Execution plans in `docs/plans/`: an index, milestone closing rules, and the M0 gate written
   before measurement. M0 and M1 are complete down to the command level; M2-M5 are outlined with
   gates.
@@ -112,8 +117,10 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Changed
 
-- Windows audio is verified available inside crosvm (`win_audio`, Windows Core Audio, including
-  capture), so no audio backend needs writing and audio can enter M1 on both OSes.
+- Windows audio is **unsupported**: crosvm creates a virtio-snd PCI device, but the guest image
+  binds no driver for it (`No soundcards found`), so nothing reaches the host speakers
+  ([ADR-0015](docs/adr/0015-windows-audio.md), [evidence](docs/evidence/2026-12-09-windows-audio.md)).
+  The earlier claim that `win_audio` made audio available was wrong.
 - The basis for banning redistribution of AOSP CI artifacts is restated as a GPL kernel
   obligation, not an unproven terms-of-service provision.
 - r8brain (the audio resampler DLL) enters the §9.1 license matrix for audit before M5.

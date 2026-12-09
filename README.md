@@ -18,8 +18,9 @@
 > **Project stage: `v0.1.0-alpha`, Windows x64 only.** There is a working build on the
 > [v0.1.0-alpha release page](https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0-alpha):
 > a portable, unsigned zip that boots a real AOSP guest under WHPX, installs an APK, launches it,
-> and screenshots it. It has **no audio**, no Play Services, no ARM, and it needs Python 3 on a
-> WHPX-capable Windows 10 22H2+ or Windows 11 host. Start with the
+> and screenshots it. It has **no audio**: the guest exposes no sound card, so nothing reaches the
+> the host speakers ([ADR-0015](docs/adr/0015-windows-audio.md)). It also has no Play Services, no ARM,
+> and it needs Python 3 on a WHPX-capable Windows 10 22H2+ or Windows 11 host. Start with the
 > [quickstart](docs/alpha/quickstart.md) and read the [limitations](docs/alpha/limitations.md)
 > first.
 >
@@ -99,7 +100,7 @@ is the integration layer: windows, input, audio, files, network, and lifecycle m
 | **VM Supervisor** | wraps crosvm; the hypervisor backend is swappable (KVM / WHPX / QEMU) |
 | **Guest Agent** | a system app inside AOSP; launch, resize, clipboard, intents |
 | **gfxstream** | renders the guest straight to the host GPU, with no video encode |
-| **virtio-fs / snd / input / NAT** | files (`virtio-fs`, Linux only on the pinned crosvm), audio (`--virtio-snd`), input, network (decided in M0) |
+| **virtio-fs / snd / input / NAT** | files (`virtio-fs`, Linux only on the pinned crosvm), audio (`--virtio-snd` on Linux; unsupported on Windows, where the guest binds no sound card driver, [ADR-0015](docs/adr/0015-windows-audio.md)), input, network (decided in M0) |
 | **hvc0-hvc4** | virtio-console channels: kernel log, logcat, RPC, events (twenty ports in total, [ADR-0010](docs/adr/0010-console-port-layout.md)) |
 
 The control channel uses a multiplexed virtio-console rather than vsock. vsock in crosvm
