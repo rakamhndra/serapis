@@ -217,7 +217,13 @@ pub enum Violation {
     VsockOnMandatoryPath,
     /// `--shared-dir` is not in `crosvm run --help` on Windows (cfg android/linux).
     SharedDirNeedsUnix,
-    /// `--virtio-snd backend=file` is a Linux backend; Windows audio is v1.5.
+    /// Run this spec somewhere that can represent the requested audio: the pinned crosvm refuses
+    /// `--virtio-snd` on Windows, and on the guest image tested the guest has no sound card
+    /// ([ADR-0015](../../../docs/adr/0015-windows-audio.md)).
+    ///
+    /// Known gap, kept as-is because this change is documentation only: the check below fires for
+    /// `AudioMode::Default` only. `Null` reaches the same refusal (measured with `backend=null`),
+    /// so `validate()` does not catch it and crosvm aborts before the kernel loads.
     AudioNeedsUnix,
     /// `--x-display` is Linux-only (`crosvm-flags.md` section 6).
     XDisplayNeedsUnix,
@@ -373,7 +379,9 @@ impl LaunchSpec {
             out.push(Violation::SharedDirNeedsUnix);
         }
 
-        // Windows audio is `backend=winaudio` and arrives in v1.5 (ADR-0011).
+        // The pinned crosvm refuses `--virtio-snd` on Windows, so audio cannot be launched there
+        // (ADR-0015). This gate covers `Default` only; `Null` is not caught and fails later in
+        // crosvm. Widening it is a behaviour change and is not part of this documentation commit.
         if self.backend == Backend::Whpx && self.audio == Some(AudioMode::Default) {
             out.push(Violation::AudioNeedsUnix);
         }
