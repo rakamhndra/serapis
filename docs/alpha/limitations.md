@@ -14,6 +14,7 @@ These are accepted for the alpha and are stated in the UI rather than hidden.
 | Unsigned binaries | the alpha is unsigned; verify against `SHA256SUMS` |
 | No audio playback | the guest image ships no sound card: crosvm creates a virtio-snd PCI device, but the guest kernel binds no driver for it (`No soundcards found`), so nothing reaches the host speakers ([ADR-0015](../adr/0015-windows-audio.md)) |
 | SELinux is permissive | the guest agent's `/dev/hvc3` access has no sepolicy rule yet |
+| A stock AOSP image never reaches `ready` | `boot_completed` is written by the guest agent, which the stock image does not contain; a session needs an agent-injected disk |
 
 Not finished in this alpha: `app uninstall`, `app stop`, `app launch --wait-ready`, and audio
 playback.
