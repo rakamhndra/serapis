@@ -37,6 +37,7 @@ that produced them, not a comfortable summary.
 | `2026-12-07-windows-alpha-acceptance.md` | v0.1.0-alpha | the Windows alpha acceptance run; all 13 rows closed |
 | `2026-12-07-windows-boot-spike.md` | v0.1.0-alpha | P0.5 boot spike: crosvm builds and runs, 2D window created; boot blocked on the GPT/composite disk |
 | `2026-12-09-alpha-rebuild.md` | v0.1.0-alpha | the shipped artifact rebuilt from the release commit and re-exercised end to end |
+| `2026-12-10-agent-image-build.md` | M1 | the two-half agent build run for real: a `0754` injected directory stopped the agent, the artifact was repaired and reaches `ready` |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.

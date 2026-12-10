@@ -34,6 +34,11 @@
 # See tools/m1/README.md for the full procedure and the Windows checklist.
 set -euo pipefail
 
+# Every mode in the copied tree is part of the artifact, so the host umask must not decide it.
+# A build host whose umask cleared the "other" bits produced a 0754 directory here, and
+# system_server (uid 1000) could not traverse it to install the agent APK.
+umask 022
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LP_TOOL="$REPO_ROOT/tools/m1/lp_tool.py"
 
@@ -272,6 +277,16 @@ cp -a "$WORK/orig/." "$WORK/system_root/"
 umount "$WORK/orig"
 
 info "== 4/6 inject the agent and its device rule"
+# Create the target directories explicitly. `install -D` derives a new directory's mode from the
+# ambient umask, so relying on it lets the build host decide whether the guest can traverse the
+# directory; a host umask that cleared the "other" bits produced 0754 and system_server could not
+# read the APK, which silently stopped the agent from ever starting. See
+# docs/evidence/2026-12-10-agent-image-build.md.
+install -d -m 0755 "$WORK/system_root/system/priv-app/SerapisAgent"
+install -d -m 0755 "$WORK/system_root/system/etc/init"
+# `install -d` only applies the mode to a directory it creates; an existing one keeps whatever it
+# already had. Pin both modes so a preseeded or reused tree cannot reintroduce the 0754.
+chmod 0755 "$WORK/system_root/system/priv-app/SerapisAgent" "$WORK/system_root/system/etc/init"
 install -D -m 0644 "$APK" "$WORK/system_root/system/priv-app/SerapisAgent/serapis-agent.apk"
 install -D -m 0644 "$REPO_ROOT/tools/m1/serapis-hvc.rc" \
     "$WORK/system_root/system/etc/init/serapis-hvc.rc"
