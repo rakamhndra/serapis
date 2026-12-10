@@ -6,6 +6,130 @@ in-guest install. They were written and used on 2026-12-04/05; the evidence is
 [the control plane](../../docs/evidence/2026-12-04-m1-control-plane.md). For the remaining M1
 work, see [the handoff](../../docs/plans/2026-12-05-m1-handoff.md).
 
+## Reproducible agent image: two halves
+
+The procedure is split because the 12 GiB disk is assembled on Windows and the Linux helper does
+not need to move it:
+
+```
+Linux / Codespace                                  Windows
+tools/m1/build-agent-image.sh                      python tools/m1/assemble_agent_disk.py
+  expand super.img                                   verify artifacts.json
+  extract system_a, inject the agent                 expand cf-img/super.img -> super.raw
+  mkfs.erofs (deterministic)                         find system_a in the LP metadata
+  avbtool --salt (deterministic)                     write system_new.img at that offset
+  -> system_new.img                                  swap vbmeta_system.img
+  -> vbmeta_system.img                               run build_gpt_disk.py
+  -> artifacts.json                                  -> gpt-agent.raw
+```
+
+`tools/m1/build-agent-image.sh` stops at the artifacts. That keeps a Codespace inside its 32 GiB
+disk: the Linux side needs about 14 GiB (`super.raw` 8 GiB, extracted tree and new image ~2 GiB,
+toolchain ~4 GiB), while the 12 GiB disk is built where it already has room.
+
+### Linux half
+
+```bash
+sudo tools/m1/build-agent-image.sh \
+    --vendor /path/to/cf-img \
+    --apk serapis-agent-platform.apk \
+    --key external/avb/test/data/testkey_rsa4096.pem \
+    --salt 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+    --rollback 1780617600 \
+    --out /path/to/artifacts \
+    --work /path/to/work            # optional; defaults to a temp dir and is deleted
+```
+
+`--salt` and `--rollback` are required. `avbtool` defaults the salt to `/dev/urandom`, so without
+it every run produces a different image; the rollback index has no discoverable default and must
+match the stock image. Read both from the image set:
+
+```bash
+avbtool info_image --image cf-img/vbmeta_system.img
+```
+
+The output names the algorithm, the salt and the rollback index of every descriptor; copy the
+`Salt` value into `--salt` and the `Rollback Index` into `--rollback`.
+
+The script checks its inputs before doing any work: it needs erofs-utils >= 1.7 (probed through
+`mkfs.erofs --help`), a 4096-bit AVB key, a 64-hex-character `--salt`, a decimal `--rollback`,
+`system_ext_a` and `product_a` in the LP metadata, and `vbmeta_system.img` in the vendor set for
+the stock descriptors. It also refuses an `--out` or `--work` that resolves inside `--vendor`, so
+the image set cannot be overwritten.
+
+Free space is sized from the raw size declared in the sparse header (about 4.8 times the sparse
+file for the pinned set), not from the sparse file itself: the scratch volume also holds the
+extracted partitions and the `cp -a` tree. The signed `vbmeta_system.img` is verified with
+`avbtool verify_image` before hand-off, and an image that outgrew its partition is refused.
+
+`--file-contexts` is optional: when omitted, the contexts file inside the extracted `system_a` is
+copied into `--out` as `plat_file_contexts`, so the hash recorded in the manifest still matches a
+file that survives the run.
+
+Three optional flags record where the image set came from, because a local extract does not
+carry that information: `--build-id`, `--ci-branch`, and `--kernel-version`. When they are absent
+the manifest writes `null`, and the kernel banner is still read from `cf-img` when the file
+`kernel_version.txt` exists.
+
+Determinism comes from documented flags:
+
+| Tool | Flag | Where it comes from |
+|---|---|---|
+| `mkfs.erofs` | `-T 0` | "a UNIX timestamp for image creation time for reproducible builds" (`mkfs.erofs.1`) |
+| `mkfs.erofs` | `--all-time` | "set all files to the fixed timestamp", the documented default with `-T`, stated explicitly |
+| `mkfs.erofs` | `-U clear` | "clear the file system UUID" (`mkfs.erofs.1`) |
+| `mkfs.erofs` | `-L system` | kept on purpose: the guest looks the partition up by label |
+| `avbtool` | `--salt <hex>` | the `add_hashtree_footer` path reads `/dev/urandom` when `--salt` is absent (`avbtool.py`) |
+
+**One known non-determinism:** `vbmeta_system.img` is signed, and the RSA padding is randomised,
+so the file hash can differ between runs with identical inputs. Audit a rebuild with
+`avbtool info_image` (descriptors, salt, rollback index), not by comparing the file hash. The
+manifest records this under `caveats`.
+
+`artifacts.json` records the input `super.img` hash, the SHA-256 of both outputs, the tool
+versions, the deterministic parameters, and the guest provenance: build id, AOSP branch, kernel
+banner, and the parsed `android-info.txt`. Pass `--build-id`, `--ci-branch` and `--kernel-version`
+if you have them; otherwise they are written as `null` rather than guessed.
+
+### Windows half
+
+```powershell
+python tools\m1\assemble_agent_disk.py `
+    --artifacts D:\images\agent-artifacts `
+    --vendor    D:\images\cf-img `
+    --work      D:\images\agent-build `
+    --out       D:\images\agent-build\gpt-agent.raw
+```
+
+The script refuses to run when `--work` or `--out` is inside the repository or inside the vendor
+image set, and refuses an `--out` that resolves to its own scratch `super.raw`, to anything in
+`--artifacts`, or to anything in the work overlay: the GPT builder truncates `--out` before it
+reads those files, so each of those choices would destroy an input. It requires both
+`system_new.img` and `vbmeta_system.img` in the manifest rather than trusting whatever keys are
+present, verifies each artifact against `artifacts.json`, reads the `system_a` offset from the LP
+metadata (it is never hard-coded), and fails if the offset disagrees with the manifest.
+
+`super.img` is preferred over a `super.raw` in `--vendor`, because `artifacts.json` only records a
+hash for the sparse file; a leftover `super.raw` from an earlier extraction therefore cannot
+silently shadow the verified input.
+
+### Required checklist
+
+1. `gh codespace cp -e 'remote:.../artifacts/*' -r local-artifacts/`
+2. Run the Windows half; it verifies SHA-256 against `artifacts.json` before writing anything.
+3. Store `gpt-agent.raw` in a personal location **outside** the repository.
+4. Only then delete the Codespace.
+
+Deleting first has cost the project once already: the only Track A image was built in a Codespace
+that was deleted afterwards, so the image had to be rebuilt from scratch to test audio.
+
+## Tests
+
+`tools/m1` has standard-library tests for the sparse expansion, the manifest, the artifact and
+offset checks, and the vbmeta slot. Run them from the repository root:
+
+    python -m unittest discover -s tools/m1 -t . -p "test_*.py"
+
 ## `lp_tool.py`
 
 Reads the Android super (LP) metadata and extracts a logical partition. `lpunpack` is not
@@ -14,6 +138,14 @@ two geometry copies before the metadata, so the metadata base is `0x3000`.
 
     python3 tools/m1/lp_tool.py super.raw --list
     python3 tools/m1/lp_tool.py super.raw --extract system_a --out system_a.img
+
+## `expand_super.py`
+
+Expands an Android sparse image to raw using only the standard library, so the Linux half does
+not need `simg2img`. It mirrors `serapis_hypervisor::image::expand_sparse`, which the same
+conversion goes through on the Windows side.
+
+    python3 tools/m1/expand_super.py super.img super.raw
 
 ## `inject_initrd.py`
 
@@ -46,26 +178,6 @@ also declares `android:sharedUserId="android.uid.system"`).
 
 The pipeline below expects that signed file.
 
-## The system image pipeline
-
-Run as root on the Linux host. Allow several GiB for the extracted tree.
-
-| Step | Command |
-|---|---|
-| Extract the partition | `python3 tools/m1/lp_tool.py super.raw --extract system_a --out system_a.img` |
-| Copy the tree with labels | `mount -o loop,ro system_a.img /mnt/orig` then `cp -a /mnt/orig/. system_root/` |
-| Add the agent | `cp <signed.apk> system_root/system/priv-app/SerapisAgent/serapis-agent.apk` |
-| Add the device rule | `system_root/system/etc/init/serapis-hvc.rc` chmods `/dev/hvc3` and `/dev/hvc4` to 0666 |
-| Rebuild with labels | `mkfs.erofs -b 4096 -zlz4hc,9 --file-contexts=system_root/system/etc/selinux/plat_file_contexts system_new.img system_root` |
-| Recompute verity | `avbtool add_hashtree_footer --image system_verity.img --partition_name system --partition_size 955084800 --hash_algorithm sha256 --salt <salt> --block_size 4096 --do_not_generate_fec` |
-| Re-sign `vbmeta_system` | `avbtool make_vbmeta_image --output vbmeta_system.img --algorithm SHA256_RSA4096 --key testkey_rsa4096.pem --rollback_index <n> --flags 0 --include_descriptors_from_image system_ext_a.img --include_descriptors_from_image system_verity.img --include_descriptors_from_image product_a.img` |
-| Pad the vbmeta | `truncate -s 65536 vbmeta_system.img` (the composite maps the whole file, so a short file makes reads fail) |
-| Write the super | `dd if=system_verity.img of=super.raw bs=4096 seek=71680 conv=notrunc` |
-
-Get `<salt>`, `<n>` (the rollback index) and the partition sizes from the original
-`vbmeta_system.img` with `avbtool info_image`. The AVB key is the AOSP test key
-(`external/avb/test/data/testkey_rsa4096.pem`), the same key `framework-res.apk` uses.
-
 ## Notes that cost time
 
 | Finding | Rule |
@@ -76,3 +188,5 @@ Get `<salt>`, `<n>` (the rollback index) and the partition sizes from the origin
 | `make_vbmeta_image` writes a short file | pad it to 65536 bytes before the composite |
 | the transfer console port is not a free port | the guest reserves `hvc16`; the agent uses `hvc3`/`hvc4` |
 | a virtio-console port is a tty | the agent holds its fds open in raw mode (`stty raw`) |
+| `avbtool` salts with `/dev/urandom` | always pass `--salt <hex>` for a reproducible image |
+| the LP metadata offset changes with the image set | read it, never hard-code it |
