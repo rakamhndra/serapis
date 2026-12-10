@@ -31,6 +31,10 @@ $env:SERAPIS_CROSVM = ".\crosvm.exe"
 assembles `kernel.bin`, `initramfs.img`, `super.raw`, and a 12 GiB `gpt.raw`. It is safe to run
 again: a correct install reports `already-initialized`, and a verified download is not repeated.
 
+A stock AOSP image boots Android but the session never reaches `ready`: the guest agent that
+signals boot completion is not in it, so use an agent-injected image (see
+[limitations](limitations.md)).
+
 ## 3. Start a session
 
 ```powershell
