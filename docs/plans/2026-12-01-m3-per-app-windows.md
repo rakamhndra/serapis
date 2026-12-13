@@ -15,10 +15,16 @@ separately, instead of one window holding all of Android.
 
 | Requirement | Reason |
 |---|---|
-| M1 closed with acceptance evidence | M3 stacks bugs across two layers if M1 is not stable |
-| ADR-0007 is Accepted | it determines how surfaces are attached |
+| M1 closed with acceptance evidence | M3 stacks bugs across two layers if M1 is not stable. On Windows, the `v0.1.0-alpha` acceptance closes the M1 feature set ([alpha acceptance](../evidence/2026-12-07-windows-alpha-acceptance.md)); the Linux M1 table stays open until a non-nested KVM host exists |
+| A Windows spike resolves [ADR-0007](../adr/0007-window-ownership.md) (still Proposed) | it determines how task surfaces reach host windows; path A (reparent crosvm's window) and path C (texture into `egui`) were left open for M3 by [W3](2026-12-07-windows-w3-session-window.md) |
 | The supervisor runs for 2 hours without a forced restart | M3 adds another lifecycle layer |
 | The Guest Agent has `launchApp` and `stopApp` | M3 extends them instead of starting from zero |
+
+The ADR-0007 spike is a hard gate, not a parallel track. The alpha deliberately lets crosvm own the
+guest window and the shell does not receive guest pixels ([W3](2026-12-07-windows-w3-session-window.md)),
+so no host multi-window code may start until the spike picks and records the surface path with the
+criteria in §5. The M1 Task 10 spike and its measurements were scoped to the Linux/KVM host and do
+not transfer to the Windows 2D backend; a Windows spike is required.
 
 ## 2. What gets built
 
@@ -42,7 +48,7 @@ use XWayland-style redirection.
 | 2 | `TaskRegistry` plus dynamic window creation in `eframe` | 1 wk | three apps, three windows |
 | 3 | Focus sync ↔ `onResume` | 1 wk | the focused app receives input |
 | 4 | Resize and per-window DPI | 1 wk | window snapping does not break the app layout |
-| 5 | Closing a window calls `stopApp`, not a process `kill` | 3 days | the task disappears from `app list --json` |
+| 5 | Closing a window calls `stopApp`, not a process `kill` | 3 days | the task leaves `dumpsys activity activities` (and the future `window list`), and its surface is gone from `dumpsys SurfaceFlinger`; the package stays installed in `app list --json` |
 | 6 | Notifications: one app, one taskbar icon | 1 wk | each app has a different taskbar icon |
 | 7 | Stress test: 8 windows, 30 minutes | 1 wk | no surface leak in `dumpsys SurfaceFlinger` |
 | 8 | M3 acceptance | 3 days | evidence file |
@@ -81,3 +87,4 @@ Answers go in the prototype evidence file before task 2 starts.
 | Date | Change | Reason |
 |---|---|---|
 | 2026-12-01 | Initial outline | marks the dependency on ADR-0007 |
+| 2026-12-10 | Recorded that the Windows alpha closes the M1 feature set, made the Windows ADR-0007 spike a hard gate, and corrected Task 5's evidence to a task/surface check instead of `app list` | `app list` returns installed packages, which `stopApp` does not remove; the alpha leaves window ownership to M3 |
