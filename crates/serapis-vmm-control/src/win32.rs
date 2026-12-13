@@ -24,6 +24,8 @@ const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
 
 /// `HANDLE_FLAG_INHERIT` from `handleapi.h`.
 const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+/// `INVALID_HANDLE_VALUE`, which `GetStdHandle` returns when the call fails.
+const INVALID_HANDLE_VALUE: usize = usize::MAX;
 
 // `BOOL` is bound as `i32` so an unexpected bit pattern can never be read as a Rust `bool`.
 #[link(name = "kernel32")]
@@ -62,7 +64,7 @@ pub fn clear_std_handle_inheritance() -> io::Result<()> {
 
 /// Clears the flag on one standard handle, skipping the handles that have nothing to clear.
 fn clear_if_present(handle: Handle) -> io::Result<()> {
-    if handle.is_null() || handle as usize == usize::MAX {
+    if handle.is_null() || handle as usize == INVALID_HANDLE_VALUE {
         return Ok(());
     }
     clear_inherit(handle)
