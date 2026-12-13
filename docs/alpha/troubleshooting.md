@@ -11,5 +11,6 @@
 | `session stop` leaves a `crosvm` | an older build killed only the primary process | use this build; stop kills the whole tree |
 | `app shot` returns "too large for one frame" | the PNG exceeds the 1 MiB frame budget | capture a smaller surface, or wait for chunked screenshots |
 | `session start` says the sensors script is missing | `sensors_host_win.py` is not next to `serapis.exe` | set `SERAPIS_SENSORS_HOST` to the script |
+| `session start` hangs when a script captures its output | an older build let the detached supervisor inherit the caller's pipe, so the script kept waiting for EOF | use this build; the supervisor no longer inherits the CLI's standard handles ([evidence](../evidence/2026-12-13-windows-session-start-inheritance.md)) |
 
 The serial log is at `<data-dir>\serial.log`; the session state is at `<data-dir>\state.json`.

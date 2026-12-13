@@ -136,6 +136,11 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Fixed
 
+- `session start` no longer keeps a caller's redirected stdout or stderr open after the CLI
+  exits. The detached supervisor inherited every inheritable handle from the CLI, so a harness
+  that read the output to EOF waited for the whole session
+  ([issue #10](https://github.com/rakamhndra/serapis/issues/10),
+  [evidence](docs/evidence/2026-12-13-windows-session-start-inheritance.md)).
 - The WHPX boot reaches `sys.boot_completed=1`. The blocker was a missing `frp` partition, which
   `PersistentDataBlockService` opens at boot; its absence timed the service out, `system_server`
   was killed, and `zygote` appeared to crash-loop
