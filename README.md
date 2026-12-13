@@ -20,9 +20,9 @@
 > a portable, unsigned zip that boots a real AOSP guest under WHPX, installs an APK, launches it,
 > and screenshots it. It has **no audio**: the guest exposes no sound card, so nothing reaches the
 > the host speakers ([ADR-0015](docs/adr/0015-windows-audio.md)). It also has no Play Services, no ARM,
-> and it needs Python 3 on a WHPX-capable Windows 10 22H2+ or Windows 11 host. Start with the
-> [quickstart](docs/alpha/quickstart.md) and read the [limitations](docs/alpha/limitations.md)
-> first.
+> and it needs a WHPX-capable Windows 10 22H2+ or Windows 11 host (with no Python runtime
+> requirement). Start with the [quickstart](docs/alpha/quickstart.md) and read the
+> [limitations](docs/alpha/limitations.md) first.
 >
 > On GitHub, `v0.1.0` still holds the "Latest release" slot while this build is marked
 > pre-release, so use the tag link above rather than the Latest link.

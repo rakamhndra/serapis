@@ -13,7 +13,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $PSScriptRoot 'serapis.exe'
 $env:SERAPIS_CROSVM = Join-Path $PSScriptRoot 'crosvm.exe'
-$env:SERAPIS_SENSORS_HOST = Join-Path $PSScriptRoot 'sensors_host_win.py'
 $env:SERAPIS_SUPERVISOR = Join-Path $PSScriptRoot 'serapis-supervisor.exe'
 
 Write-Host "Serapis alpha - data dir $DataDir"

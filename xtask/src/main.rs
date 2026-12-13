@@ -185,9 +185,9 @@ fn run_vm_test() -> ExitCode {
 /// Build the portable Windows alpha zip under `dist/`.
 ///
 /// Needs the pinned `crosvm.exe` at `SERAPIS_CROSVM`. Ships the two Serapis binaries, crosvm and
-/// the two runtime DLLs it loads from its own directory, the sensors host script, the launcher and
-/// preflight, the licence files, a short README, and a `SHA256SUMS`. The packaged crosvm is
-/// started once (`version`) so a missing runtime library fails the package instead of the user.
+/// the two runtime DLLs it loads from its own directory, the launcher and preflight, the licence
+/// files, a short README, and a `SHA256SUMS`. The packaged crosvm is started once (`version`) so a
+/// missing runtime library fails the package instead of the user.
 fn run_package() -> ExitCode {
     let root = root();
     let version = env!("CARGO_PKG_VERSION");
@@ -232,17 +232,13 @@ fn run_package() -> ExitCode {
     }
 
     let release = root.join("target").join("release");
-    let entries: [(PathBuf, &str); 8] = [
+    let entries: [(PathBuf, &str); 7] = [
         (release.join("serapis.exe"), "serapis.exe"),
         (
             release.join("serapis-supervisor.exe"),
             "serapis-supervisor.exe",
         ),
         (crosvm, "crosvm.exe"),
-        (
-            root.join("tools/m0/sensors_host_win.py"),
-            "sensors_host_win.py",
-        ),
         (root.join("tools/windows/launcher.ps1"), "launcher.ps1"),
         (
             root.join("tools/windows/preflight-windows.ps1"),
@@ -302,7 +298,6 @@ fn run_package() -> ExitCode {
         "Serapis {version} (Windows x64, unsigned)\n\n\
 This is an early alpha. Run preflight-windows.ps1 first, then launcher.ps1.\n\
 The guest image is provided separately: `serapis init --channel <url>` (or --vendor <image-dir>).\n\
-Python 3 is required: the sensors responder is a Python script.\n\
 No Play Services, no ARM, no Widevine, no audio playback; see docs/limitations.md and docs/quickstart.md.\n"
     );
     if let Err(error) = fs::write(stage.join("README.txt"), readme) {
