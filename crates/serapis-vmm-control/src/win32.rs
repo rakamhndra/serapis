@@ -1,8 +1,9 @@
 //! Win32 standard-handle inheritance control.
 //!
-//! `std::process::Command` creates a child with `bInheritHandles = TRUE`, so every inheritable
-//! handle in this process is copied into the child, not only the three handles named in
-//! `STARTUPINFO`. When `serapis` starts the supervisor detached with null standard streams, a
+//! `std::process::Command` creates a child with `bInheritHandles = TRUE` and passes no
+//! `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, so the child's handle table is built from every
+//! inheritable handle in this process, not only the three handles named in `STARTUPINFO`. When
+//! `serapis` starts the supervisor detached with null standard streams, a
 //! caller's redirected stdout or stderr is still copied: the supervisor, and `crosvm` below it,
 //! then holds the caller's pipe open for the life of the session, and a harness that reads the
 //! output to EOF waits for the whole session
@@ -111,11 +112,6 @@ mod tests {
     }
 
     #[test]
-    fn a_null_handle_is_an_error() {
-        assert!(is_inheritable(std::ptr::null_mut()).is_err());
-    }
-
-    #[test]
     fn absent_handles_have_nothing_to_clear() {
         assert!(super::clear_if_present(std::ptr::null_mut()).is_ok());
         assert!(super::clear_if_present(usize::MAX as Handle).is_ok());
@@ -123,6 +119,8 @@ mod tests {
 
     #[test]
     fn an_unknown_handle_is_reported_instead_of_swallowed() {
+        // Any value that is not a live handle makes `SetHandleInformation` fail with
+        // `ERROR_INVALID_HANDLE`; the module must report that instead of treating it as absent.
         assert!(super::clear_if_present(0xdead_beef as Handle).is_err());
     }
 

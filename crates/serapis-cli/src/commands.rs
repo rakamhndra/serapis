@@ -729,9 +729,12 @@ fn run_status(cli: &Cli) -> Result<(), Failure> {
 /// redirects. A harness that reads the CLI's output to EOF would then wait for the whole session
 /// ([issue #10](https://github.com/rakamhndra/serapis/issues/10)).
 ///
-/// On Windows the standard handles stay non-inheritable for the rest of this process, so no child
-/// spawned afterwards may rely on inherited standard streams. `session start` spawns nothing else
-/// after the supervisor.
+/// # Windows side effect
+///
+/// After this call the standard handles stay non-inheritable for the rest of this process, so a
+/// caller must not rely on a later child inheriting them. `session start` spawns nothing after the
+/// supervisor, and no other code path calls this helper. The function stays public because the
+/// regression test drives it directly rather than reimplementing the detach policy.
 pub fn spawn_detached(command: &mut ProcessCommand) -> std::io::Result<std::process::Child> {
     command
         .stdin(Stdio::null())
@@ -739,8 +742,7 @@ pub fn spawn_detached(command: &mut ProcessCommand) -> std::io::Result<std::proc
         .stderr(Stdio::null());
 
     // A console Ctrl+C or closing the terminal delivers CTRL_C_EVENT/CTRL_CLOSE_EVENT to every
-    // process attached to the console, which would tear down the VM just started. A new process
-    // group on Unix lets `session stop` signal the supervisor and crosvm together.
+    // process attached to the console, which would tear down the VM just started.
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -752,13 +754,15 @@ pub fn spawn_detached(command: &mut ProcessCommand) -> std::io::Result<std::proc
             // visible: without the clear, a caller that captures the output can wait for EOF
             // until the session stops.
             eprintln!(
-                "serapis: cannot clear the standard-handle inheritance for the supervisor: {error}"
+                "warning: cannot clear the standard-handle inheritance for the supervisor: {error}"
             );
         }
     }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        // Its own process group lets `session stop` signal the supervisor and crosvm together
+        // without the terminal's Ctrl+C reaching them.
         command.process_group(0);
     }
 
