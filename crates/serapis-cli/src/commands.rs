@@ -785,11 +785,21 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
 
     let supervisor = supervisor_binary()?;
     let crosvm = resolve_binary("SERAPIS_CROSVM", "crosvm.exe", "crosvm")?;
-    let sensors_host = resolve_sensors_host()?;
-    // Sensors are required for `boot_completed` (M0 evidence), so a missing responder script must
-    // fail here with a clear prerequisite error rather than let the supervisor spawn `python` on a
-    // path that does not exist and leave the session waiting to a timeout.
-    require_file(&sensors_host, "the sensors host script")?;
+    #[cfg(windows)]
+    if std::env::var_os("SERAPIS_SENSORS_HOST").is_some() {
+        eprintln!(
+            "warning: SERAPIS_SENSORS_HOST is ignored on Windows; the supervisor uses the built-in sensors responder"
+        );
+    }
+    #[cfg(unix)]
+    let sensors_host = {
+        let path = resolve_sensors_host()?;
+        // Sensors are required for `boot_completed` (M0 evidence), so a missing responder script
+        // must fail here with a clear prerequisite error rather than let the supervisor spawn
+        // `python3` on a path that does not exist and leave the session waiting to a timeout.
+        require_file(&path, "the sensors host script")?;
+        path
+    };
     // The supervisor's `--root` is the data dir, so its `control.json` sits where the CLI looks
     // for it (`control_path`) and its `state.json` matches `state_path`.
     let root = dir.clone();
@@ -818,9 +828,9 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
         .arg(&config.session)
         .arg("--profile")
         .arg(&config.profile)
-        .arg("--sensors")
-        .arg("--sensors-host")
-        .arg(&sensors_host);
+        .arg("--sensors");
+    #[cfg(unix)]
+    command.arg("--sensors-host").arg(&sensors_host);
 
     if let Some(gpu) = gpu_argument(config.gpu_mode) {
         command.arg("--gpu-argument").arg(gpu);
@@ -1052,16 +1062,17 @@ fn resolve_binary(env: &str, windows_name: &str, unix_name: &str) -> Result<Path
     })
 }
 
-/// The sensors host script: `SERAPIS_SENSORS_HOST`, else a sibling of this executable.
+/// The Unix sensors host script: `SERAPIS_SENSORS_HOST`, else a sibling of this executable.
+#[cfg(unix)]
 fn resolve_sensors_host() -> Result<PathBuf, Failure> {
-    resolve_binary(
-        "SERAPIS_SENSORS_HOST",
-        "sensors_host_win.py",
-        "sensors_host.py",
-    )
+    if let Some(path) = std::env::var_os("SERAPIS_SENSORS_HOST") {
+        return Ok(PathBuf::from(path));
+    }
+    sibling_binary("sensors_host.py")
 }
 
 /// Fail with a prerequisite error when a file the run needs is not there.
+#[cfg(any(unix, test))]
 fn require_file(path: &Path, what: &str) -> Result<(), Failure> {
     if path.is_file() {
         Ok(())
@@ -1190,7 +1201,7 @@ mod tests {
     #[test]
     fn a_missing_required_file_is_a_prerequisite_error() {
         let dir = state_dir("require");
-        let script = dir.join("sensors_host_win.py");
+        let script = dir.join("sensors_host.py");
         assert!(require_file(&script, "the sensors host script").is_err());
 
         std::fs::write(&script, b"#!/usr/bin/env python\n").unwrap();

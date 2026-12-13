@@ -7,6 +7,8 @@ pub mod handshake;
 pub mod link;
 pub mod process;
 pub mod run;
+#[cfg(windows)]
+pub mod sensors;
 pub mod session;
 pub mod token;
 pub mod transport;
