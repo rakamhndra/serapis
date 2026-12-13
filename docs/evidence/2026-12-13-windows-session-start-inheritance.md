@@ -11,17 +11,18 @@
 | guest disk | `gpt-agent.raw`, 12,884,901,888 B, SHA-256 `c6ca22f616944c8be1c78942f7c7cb86e28c512b3f404437e740ca7cd6e7f31e` |
 | before `serapis.exe` | SHA-256 `d714ccc1ff1a99b6fb4b460d6d83d7d5dab11f13948630a68ae835b8fceec65e` (build of `2a1b12d`) |
 | before `serapis-supervisor.exe` | SHA-256 `0b9ff60e6b902d956acd59ae637d29ea41061f6ec90605be423367f8c7912158` |
-| after `serapis.exe` | SHA-256 `a53e93cfb8c98bd56587d3c69f4d05c29cebc899da581a76b1664cbecb0d6194` |
-| after `serapis-supervisor.exe` | SHA-256 `550afb79bfb58ffd2c0f77d124695c33dd5bee71dda65b65996897e21b903e49` |
+| after `serapis.exe` | SHA-256 `46ca013dc79f318dd1910553b2dfa16d28b1e297fd6b49fb47844df9ff679faa` (build of `9affe19`) |
+| after `serapis-supervisor.exe` | SHA-256 `e3da6ab6aa143b2f321c5fb0f4be78930569d5564c6523ba9c89e24f21b58357` |
 
 ## Why this run exists
 
 The alpha evidence recorded a harness failure: `session start` with its output redirected to a
 file never returned, even though the supervisor and `crosvm` stayed alive and the state stayed
 `ready` ([two-hour stability](2026-12-10-windows-2h-stability.md), "A harness failure on the first
-attempt"). The cause is that `CreateProcessW` runs with `bInheritHandles = TRUE`; the detached
-supervisor inherited the caller's pipe, and a caller that reads the output to EOF waited for the
-whole session ([issue #10](https://github.com/rakamhndra/serapis/issues/10)).
+attempt"). The cause is that `CreateProcessW` runs with `bInheritHandles = TRUE` and no
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`; the detached supervisor inherited the caller's pipe, and a
+caller that reads the output to EOF waited for the whole session
+([issue #10](https://github.com/rakamhndra/serapis/issues/10)).
 
 This file records the before/after runs of the caller-side symptom, and one console-attached run
 to show the normal path still works.
@@ -54,7 +55,7 @@ python <build-dir>\session-start-evidence\harness.py `
     <before-or-after>\serapis.exe <data-dir> 20 <wait-ready>
 ```
 
-`<wait-ready>` is `1` only for the third after-run; it polls `status --json` until `ready` (up to
+`<wait-ready>` is `1` only for the fourth after-run; it polls `status --json` until `ready` (up to
 120 s) before `session stop`.
 
 ## Result: before the fix (commit `2a1b12d`)
@@ -74,11 +75,12 @@ waited for the whole session, exactly as the 2026-12-10 run did.
 | Run | Outcome | Wall time | CLI exited | State at return | `session stop` | CLI exit code |
 |---|---|---|---|---|---|---|
 | 1 | returned | 0.8 s | yes | `booting` | 0 | 0 |
-| 2 | returned | 1.0 s | yes | `booting` | 0 | 0 |
+| 2 | returned | 0.8 s | yes | `booting` | 0 | 0 |
 | 3 | returned | 0.8 s | yes | `booting` | 0 | 0 |
+| 4 (waits for `ready`) | returned | 0.8 s | yes | `booting` | 0 | 0 |
 
-Run 3 continued after the caller returned: `status --json` reported `ready` with
-`agent_version 0.1.0` and `boot_state ready` at 23.0 s, then `session stop` returned 0. The
+Run 4 continued after the caller returned: `status --json` reported `ready` with
+`agent_version 0.1.0` and `boot_state ready` at 25.1 s, then `session stop` returned 0. The
 caller no longer controls the session lifetime, and the session still reaches the same state as
 the stability runs.
 
@@ -109,4 +111,4 @@ standard handles only; a future inheritable handle opened by the CLI is out of s
 
 | Date | Change |
 |---|---|
-| 2026-12-13 | Created: three before runs time out at 20 s with the CLI already exited; three after runs return in 0.8-1.0 s, one of them reaches `ready` at 23.0 s; the console run reaches `ready`. The first harness attempt hung in `Popen.communicate` teardown and is recorded above. |
+| 2026-12-13 | Created: three before runs time out at 20 s with the CLI already exited; after the fix three runs return in 0.8 s and a fourth returns in 0.8 s and then reaches `ready` at 25.1 s; the console run reaches `ready`. The first harness attempt hung in `Popen.communicate` teardown and is recorded above. |
