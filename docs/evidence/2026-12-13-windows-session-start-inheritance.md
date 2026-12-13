@@ -87,7 +87,7 @@ the stability runs.
 The after build was started from a console, not through the captured pipe:
 
 ```powershell
-cmd /c start "" /wait <build-dir>\after\serapis.exe --data-dir <data-dir> session start
+cmd /c start "" /wait <repo>\target\release\serapis.exe --data-dir <data-dir> session start
 ```
 
 `session start` returned 0; `status --json` moved from `booting` to `ready` (the agent reported
