@@ -1,5 +1,8 @@
 //! The only place `unsafe` is allowed (M1 dependency policy §2).
 //!
+//! The crate holds two narrow FFI surfaces: the crosvm control ABI and the Win32 standard-handle
+//! primitive the CLI uses to keep a detached child from inheriting a caller's redirected output.
+//!
 //! The C-ABI symbols are the ones recorded in `docs/reference/control-api.md`, read from the
 //! crosvm source at commit `80376d9`. They need `libcrosvm_control`, which is built from that
 //! source on the Linux host, so the binding lives behind the `crosvm-control` feature. Without
@@ -8,6 +11,9 @@
 #![allow(unsafe_code)]
 
 use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+pub mod win32;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ControlError {

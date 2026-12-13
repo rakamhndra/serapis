@@ -1,6 +1,6 @@
 [package]
 name = "serapis-vmm-control"
-description = "The crosvm control ABI, the only place unsafe is allowed"
+description = "The crosvm control ABI and Win32 handle primitives, the only place unsafe is allowed"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

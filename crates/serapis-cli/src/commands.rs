@@ -720,6 +720,51 @@ fn run_status(cli: &Cli) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Start a process that outlives this CLI, with the whole detach policy in one place.
+///
+/// The child gets null standard streams and its own console-less process group, so a Ctrl+C or a
+/// closed terminal does not tear down the session. On Windows it also must not inherit the
+/// caller's redirected stdout or stderr: `std::process` creates the child with
+/// `bInheritHandles = TRUE`, so every inheritable handle is copied, not only the three the caller
+/// redirects. A harness that reads the CLI's output to EOF would then wait for the whole session
+/// ([issue #10](https://github.com/rakamhndra/serapis/issues/10)).
+///
+/// On Windows the standard handles stay non-inheritable for the rest of this process, so no child
+/// spawned afterwards may rely on inherited standard streams. `session start` spawns nothing else
+/// after the supervisor.
+pub fn spawn_detached(command: &mut ProcessCommand) -> std::io::Result<std::process::Child> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    // A console Ctrl+C or closing the terminal delivers CTRL_C_EVENT/CTRL_CLOSE_EVENT to every
+    // process attached to the console, which would tear down the VM just started. A new process
+    // group on Unix lets `session stop` signal the supervisor and crosvm together.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+        if let Err(error) = serapis_vmm_control::win32::clear_std_handle_inheritance() {
+            // A hygiene step must not stop a session that would otherwise work. Keep the failure
+            // visible: without the clear, a caller that captures the output can wait for EOF
+            // until the session stops.
+            eprintln!(
+                "serapis: cannot clear the standard-handle inheritance for the supervisor: {error}"
+            );
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+
+    command.spawn()
+}
+
 /// `session start`: read the config, spawn the supervisor detached, and wait for the VM to be up.
 fn run_session_start(cli: &Cli) -> Result<(), Failure> {
     let dir = data_dir(cli);
@@ -771,32 +816,12 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
         .arg(&config.profile)
         .arg("--sensors")
         .arg("--sensors-host")
-        .arg(&sensors_host)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    // Detach the supervisor so it outlives this CLI. On Windows a console Ctrl+C or closing the
-    // terminal delivers CTRL_C_EVENT/CTRL_CLOSE_EVENT to every process attached to the console,
-    // which would tear down the VM just started; on Unix a new process group lets `session stop`
-    // signal the supervisor and crosvm together.
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+        .arg(&sensors_host);
 
     if let Some(gpu) = gpu_argument(config.gpu_mode) {
         command.arg("--gpu-argument").arg(gpu);
     }
-    let child = command.spawn().map_err(|error| {
+    let child = spawn_detached(&mut command).map_err(|error| {
         Failure::general(format!("cannot start {}: {error}", supervisor.display()))
     })?;
 
