@@ -130,3 +130,4 @@ selection.
 | Date | Change |
 |---|---|
 | 2026-12-09 | G1, G2 pass; G4 fails; G5-G7 not run. `--virtio-snd` measured to fail on Windows; the guest registers no sound card. |
+| 2026-12-14 | G4's basis is corrected: the `No soundcards found` line is the ALSA late-init snapshot, taken before `vendor_dlkm` loads. A boot with the ratelimit lifted shows `virtio_snd.ko` loading successfully and `dlkm_loader` exiting 0 ([diagnosis](2026-12-14-windows-audio-diagnosis.md)). The 2026-12-09 numbers stay as recorded; whether a card registers after the load is not established. |

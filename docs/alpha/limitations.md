@@ -12,7 +12,7 @@ These are accepted for the alpha and are stated in the UI rather than hidden.
 | Snapshots only with software graphics | crosvm does not support snapshots with accelerated graphics ([ADR-0005](../../docs/adr/0005-snapshot-as-separate-mode.md)) |
 | Windows guest network and `--shared-dir` | accepted for the Windows alpha ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md)) |
 | Unsigned binaries | the alpha is unsigned; verify against `SHA256SUMS` |
-| No audio playback | the guest image ships no sound card: crosvm creates a virtio-snd PCI device, but the guest kernel binds no driver for it (`No soundcards found`), so nothing reaches the host speakers ([ADR-0015](../adr/0015-windows-audio.md)) |
+| No audio playback | crosvm creates virtio-snd PCI devices, and the guest kernel loads `virtio_snd.ko`, but the Windows crosvm refuses the `--virtio-snd` flag, so no host audio device is created and nothing reaches the host speakers ([ADR-0015](../adr/0015-windows-audio.md)) |
 | SELinux is permissive | the guest agent's `/dev/hvc3` access has no sepolicy rule yet |
 | A stock AOSP image never reaches `ready` | `boot_completed` is written by the guest agent, which the stock image does not contain; a session needs an agent-injected disk |
 
