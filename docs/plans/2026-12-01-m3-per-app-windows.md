@@ -21,11 +21,12 @@ separately, instead of one window holding all of Android.
 | The supervisor runs for 2 hours without a forced restart | M3 adds another lifecycle layer |
 | The Guest Agent has `launchApp` and `stopApp` | M3 extends them instead of starting from zero |
 
-The ADR-0007 spike is a hard gate, not a parallel track. The alpha deliberately lets crosvm own the
-guest window and the shell does not receive guest pixels ([W3](2026-12-07-windows-w3-session-window.md)),
-so no host multi-window code may start until the spike picks and records the surface path with the
-criteria in §5. The M1 Task 10 spike and its measurements were scoped to the Linux/KVM host and do
-not transfer to the Windows 2D backend; a Windows spike is required.
+The ADR-0007 spike is a hard gate, not a parallel track. The alpha shell does not receive guest
+pixels ([W3](2026-12-07-windows-w3-session-window.md)); on the pinned build crosvm creates a
+hidden display-window pool but has no presenter, so no visible guest window exists
+([spike evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)). No host multi-window code may
+start until the spike can select and record a usable surface path with the criteria in §5. The M1
+Task 10 spike and its measurements were scoped to Linux/KVM and do not transfer to Windows.
 
 The Windows spike ran on 2026-12-14 and returned **blocked**, not a verdict: the pinned Windows
 crosvm creates its display window pool but never shows a window, so path A had only a hidden 1x1

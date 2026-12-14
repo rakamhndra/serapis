@@ -53,10 +53,10 @@ C ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)).
    do.
 3. **Path A's Win32 half works.** Finding the HWND by process id, changing the style (with the frame
    recalculated through `SetWindowPos(SWP_FRAMECHANGED)`), `SetParent` into a host window, resizing
-   with the host, taking the foreground, and detaching all succeeded in 0-21 ms per step, and the
-   guest window survived the round trip. However, the window attached was the hidden 1x1 pool
-   window, its pixels stayed black under `PrintWindow`, and so the visible-attach, keyboard and
-   latency criteria were not exercised.
+   with the host, taking the foreground, and detaching all succeeded in 0-10 ms per operation, and the
+   guest window survived the round trip. A Windows `Win+Left` test snapped the host to the left half
+    and the guest child followed. The attached HWND was the hidden 1x1 pool window. Its pixels stayed
+    black under `PrintWindow`, so guest display and keyboard/IME criteria were not exercised.
 
 Therefore the selection rule cannot be applied yet: A does not demonstrably keep keyboard events,
 and C has no source to render. This ADR stays **Proposed**. Its criteria stay as written, and the
