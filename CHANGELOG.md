@@ -122,11 +122,19 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 - The session lifecycle and shell run on Windows (W3): `serapis session start/stop` and
   `serapis status` drive a `state.json` lifecycle file; the supervisor restarts crosvm on a link
   death or a watchdog restart; `serapis-hypervisor` emits crosvm's window and input-capture flags;
-  and `serapis-shell` is a Material You status and controls window. Rows 4, 9 and 10 of the alpha
-  acceptance pass live ([W3 evidence](docs/evidence/2026-12-07-windows-w3-session-window.md)).
+  and `serapis-shell` is a Material You status and controls window. Rows 9 and 10 of the alpha
+  acceptance pass live; row 4 (a visible guest window) is **not established**
+  ([W3 evidence](docs/evidence/2026-12-07-windows-w3-session-window.md),
+  [spike](docs/evidence/2026-12-14-windows-adr-0007-spike.md)).
 
 ### Changed
 
+- Windows host graphics is unavailable on the pinned crosvm: `--gpu` parses `2d`, `3d`, and
+  `gfxstream`, but only `2d` initializes; `3d` and `gfxstream` exit with
+  `invalid rutabaga build parameters`, and the binary imports no gfxstream/Vulkan/D3D/DXGI runtime.
+  `GpuMode::Host` therefore cannot run on Windows until crosvm is rebuilt with a presenter
+  ([evidence](docs/evidence/2026-12-14-windows-crosvm-presenter.md),
+  [ADR-0007](docs/adr/0007-window-ownership.md)).
 - The guest audio diagnosis settles Issue #5's open question: with the printk ratelimit off,
   `dlkm_loader` loads `virtio_snd.ko` at 6.26-6.82 s and exits 0, so the earlier silence was a
   suppressed success, not a failed load. `No soundcards found` is an ALSA late-init snapshot from
