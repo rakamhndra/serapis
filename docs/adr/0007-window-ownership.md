@@ -93,6 +93,8 @@ a re-pinned crosvm with `gfxstream_display` (A) or `vulkan_display` (B), or a ca
   attach or sample, and M3 multi-window work stays blocked.
 - **Do not offer `GpuMode::Host` on Windows with the current pin.** The only backend that initializes
   there is `2d`, and it has no presenter; `gfxstream`/`3d` fail at rutabaga init
-  ([evidence](../evidence/2026-12-14-windows-crosvm-presenter.md)).
+  ([evidence](../evidence/2026-12-14-windows-crosvm-presenter.md)). The hypervisor enforces this: a
+  Windows/WHPX launch spec with `GpuMode::Host` fails validation with `GpuHostNeedsPresenter`
+  before crosvm starts.
 - The spike's Win32 helpers live in `serapis-vmm-control` (`win32_window`) behind a harness
   example, not in the shell; they are a measurement tool until this ADR is Accepted.

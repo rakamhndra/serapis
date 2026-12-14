@@ -135,6 +135,8 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
   `GpuMode::Host` therefore cannot run on Windows until crosvm is rebuilt with a presenter
   ([evidence](docs/evidence/2026-12-14-windows-crosvm-presenter.md),
   [ADR-0007](docs/adr/0007-window-ownership.md)).
+- A Windows/WHPX launch spec that selects host GPU mode is rejected before crosvm starts with a
+  message that points to ADR-0007, instead of failing later at rutabaga init.
 - The guest audio diagnosis settles Issue #5's open question: with the printk ratelimit off,
   `dlkm_loader` loads `virtio_snd.ko` at 6.26-6.82 s and exits 0, so the earlier silence was a
   suppressed success, not a failed load. `No soundcards found` is an ALSA late-init snapshot from

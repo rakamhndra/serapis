@@ -50,6 +50,9 @@ not be asked to parse text meant for humans.
 | `--gpu <mode>` | `host` | `host`, `guest`, `none` |
 | `--control <path>` | `<data-dir>/control.sock` (Unix) or `<data-dir>/control.json` (Windows, [ADR-0014](../adr/0014-windows-transport.md)) | supervisor control endpoint, for scripts that start the supervisor themselves |
 
+On Windows/WHPX, `host` is refused before launch because the pinned crosvm has no display
+presenter ([ADR-0007](../adr/0007-window-ownership.md)); `guest` and `none` remain valid.
+
 The default data location follows each OS convention, not a single hidden folder at the
 project root:
 
