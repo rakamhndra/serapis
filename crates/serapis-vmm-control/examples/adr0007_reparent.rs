@@ -344,32 +344,31 @@ mod spike {
         ]
     }
 
-    fn all_windows(pids: &[u32]) -> Vec<WindowInfo> {
+    fn all_windows(pids: &[u32]) -> Result<Vec<WindowInfo>, String> {
         let mut windows = Vec::new();
         for pid in pids {
-            match win32_window::windows_for_process(*pid) {
-                Ok(mut found) => windows.append(&mut found),
-                Err(error) => eprintln!("warning: cannot enumerate windows of pid {pid}: {error}"),
-            }
+            let mut found = win32_window::windows_for_process(*pid)
+                .map_err(|error| format!("cannot enumerate the windows of pid {pid}: {error}"))?;
+            windows.append(&mut found);
         }
-        windows
+        Ok(windows)
     }
 
     /// The windows that can plausibly hold the guest surface: every enumerated window except the
     /// console windows crosvm's device processes own.
-    fn guest_windows(pids: &[u32]) -> Vec<WindowInfo> {
-        all_windows(pids)
+    fn guest_windows(pids: &[u32]) -> Result<Vec<WindowInfo>, String> {
+        Ok(all_windows(pids)?
             .into_iter()
             .filter(|window| {
                 window.class_name != "ConsoleWindowClass"
                     && window.class_name != "PseudoConsoleWindow"
             })
-            .collect()
+            .collect())
     }
 
-    fn main_window(pids: &[u32]) -> Option<WindowInfo> {
-        let windows = guest_windows(pids);
-        pick_main_window(&windows).cloned()
+    fn main_window(pids: &[u32]) -> Result<Option<WindowInfo>, String> {
+        let windows = guest_windows(pids)?;
+        Ok(pick_main_window(&windows).cloned())
     }
 
     struct Args {
@@ -471,15 +470,23 @@ mod spike {
                 }
             }
         }
+        if parsed.width <= 0 || parsed.height <= 0 {
+            return Err("--width and --height must be positive".to_owned());
+        }
+        // `wait_until` adds the timeout to `Instant`; an unbounded value panics on overflow.
+        const MAX_WAIT_MS: u64 = 3_600_000;
+        if parsed.hold_ms > MAX_WAIT_MS || parsed.timeout_ms > MAX_WAIT_MS {
+            return Err("--hold-ms and --timeout-ms must be at most 3600000".to_owned());
+        }
         Ok(parsed)
     }
 
     fn run_probe(args: &Args) -> Result<(), String> {
-        let windows = all_windows(&args.pids);
+        let windows = all_windows(&args.pids)?;
         for window in &windows {
             record("window", &window_fields(window));
         }
-        match pick_main_window(&guest_windows(&args.pids)) {
+        match pick_main_window(&guest_windows(&args.pids)?) {
             Some(window) => record("main", &window_fields(window)),
             None => record("main", &[("found", "false".to_owned())]),
         }
@@ -489,7 +496,10 @@ mod spike {
     fn run_watch(args: &Args) -> Result<(), String> {
         let started = Instant::now();
         let timeout = Duration::from_millis(args.timeout_ms);
-        let found = wait_until(timeout, || main_window(&args.pids));
+        // Fail fast on an enumeration error; the waiting closure treats a transient error as
+        // "not visible yet" so a pid that disappears mid-watch does not abort the whole run.
+        let _ = main_window(&args.pids)?;
+        let found = wait_until(timeout, || main_window(&args.pids).ok().flatten());
         match found {
             Some(window) => {
                 // Re-enumerate for the full record: the probe above only returned the chosen window.
@@ -512,7 +522,7 @@ mod spike {
     }
 
     fn run_baseline(args: &Args) -> Result<(), String> {
-        let window = main_window(&args.pids).ok_or("no visible window to measure")?;
+        let window = main_window(&args.pids)?.ok_or("no visible window to measure")?;
         record("baseline_window", &window_fields(&window));
         let (style, ex_style) = win32_window::style_bits(window.handle)
             .map_err(|error| format!("style bits: {error}"))?;
@@ -613,14 +623,14 @@ mod spike {
     /// The window `attach` should use: the visible main window if there is one, otherwise the
     /// largest window with area. The pinned crosvm never shows its display window, so a
     /// visible-only rule would make the seam unreachable without a handle.
-    fn attach_target(pids: &[u32]) -> Option<WindowInfo> {
-        let windows = guest_windows(pids);
-        pick_main_window(&windows).cloned().or_else(|| {
+    fn attach_target(pids: &[u32]) -> Result<Option<WindowInfo>, String> {
+        let windows = guest_windows(pids)?;
+        Ok(pick_main_window(&windows).cloned().or_else(|| {
             windows
                 .into_iter()
                 .filter(|window| window.rect.area() > 0)
                 .max_by_key(|window| window.rect.area())
-        })
+        }))
     }
 
     /// Owns the host window for a whole attach run, so an early `?` cannot leave it behind.
@@ -763,9 +773,18 @@ mod spike {
         let window = match args.handle {
             Some(handle) => win32_window::window_info(handle)
                 .map_err(|error| format!("cannot read window {handle}: {error}"))?,
-            None => attach_target(&args.pids)
+            None => attach_target(&args.pids)?
                 .ok_or("no guest window to attach: none of the given pids owns a window")?,
         };
+        // This process is about to restyle and reparent a foreign window. When the caller supplied
+        // the expected owners, refuse a handle that does not belong to one of them, so a typo or a
+        // recycled HWND cannot corrupt an unrelated application's window.
+        if !args.pids.is_empty() && !args.pids.contains(&window.process_id) {
+            return Err(format!(
+                "refusing to attach window {}: it belongs to pid {}, not to any --pid",
+                window.handle, window.process_id
+            ));
+        }
         record("guest_before", &window_fields(&window));
         let (guest_style, guest_ex_style) = win32_window::style_bits(window.handle)
             .map_err(|error| format!("guest style: {error}"))?;
@@ -903,6 +922,7 @@ mod spike {
             ],
         );
 
+        let mut snap_error: Option<String> = None;
         if args.snap_test {
             let host_is_foreground = win32_window::foreground_window() == Some(host.handle);
             let (status, host_changed, guest_follows, host_rect, parent_is_host) =
@@ -993,7 +1013,12 @@ mod spike {
                 ],
             );
             if status == "skipped" {
-                return Err("snap probe requested but host did not become foreground".to_owned());
+                // Keep the record stream complete: the detach still happens below, and the error is
+                // returned after the guest has been restored.
+                snap_error = Some(
+                    "snap probe requested but the host did not become foreground; guest was restored"
+                        .to_owned(),
+                );
             }
         }
 
@@ -1023,21 +1048,34 @@ mod spike {
         }
 
         if args.input_test {
-            let client = host_client_rect(host.handle)?;
-            let center_x = client.left.saturating_add(client.width() / 2);
-            let center_y = client.top.saturating_add(client.height() / 2);
-            // SAFETY: the calls only move the cursor and synthesize an input event; no memory is
-            // passed across the boundary.
-            unsafe {
-                SetCursorPos(center_x, center_y);
-                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+            // Synthesized input goes to whatever holds the foreground, not to `host.handle`. Re-check
+            // it right before injecting, or the click and DPAD presses would land in another window
+            // while the records still claim the guest received them.
+            if win32_window::foreground_window() != Some(host.handle) {
+                record(
+                    "input",
+                    &[
+                        ("status", "skipped".to_owned()),
+                        ("reason", "host is not the foreground window".to_owned()),
+                    ],
+                );
+            } else {
+                let client = host_client_rect(host.handle)?;
+                let center_x = client.left.saturating_add(client.width() / 2);
+                let center_y = client.top.saturating_add(client.height() / 2);
+                // SAFETY: the calls only move the cursor and synthesize an input event; no memory is
+                // passed across the boundary.
+                unsafe {
+                    SetCursorPos(center_x, center_y);
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                }
+                record(
+                    "input_click",
+                    &[("x", center_x.to_string()), ("y", center_y.to_string())],
+                );
+                std::thread::sleep(Duration::from_millis(300));
             }
-            record(
-                "input_click",
-                &[("x", center_x.to_string()), ("y", center_y.to_string())],
-            );
-            std::thread::sleep(Duration::from_millis(300));
         }
 
         record("hold_begin", &[("ms", args.hold_ms.to_string())]);
@@ -1056,16 +1094,26 @@ mod spike {
         }
 
         if args.input_test {
-            // Two DPAD_down presses; the caller compares guest screenshots before and after.
-            // SAFETY: the calls only synthesize key events for the current input desktop.
-            unsafe {
-                keybd_event(VK_DOWN, 0, 0, 0);
-                keybd_event(VK_DOWN, 0, KEYEVENTF_KEYUP, 0);
-                keybd_event(VK_DOWN, 0, 0, 0);
-                keybd_event(VK_DOWN, 0, KEYEVENTF_KEYUP, 0);
+            if win32_window::foreground_window() != Some(host.handle) {
+                record(
+                    "input_keys",
+                    &[
+                        ("status", "skipped".to_owned()),
+                        ("reason", "host is not the foreground window".to_owned()),
+                    ],
+                );
+            } else {
+                // Two DPAD_down presses; the caller compares guest screenshots before and after.
+                // SAFETY: the calls only synthesize key events for the current input desktop.
+                unsafe {
+                    keybd_event(VK_DOWN, 0, 0, 0);
+                    keybd_event(VK_DOWN, 0, KEYEVENTF_KEYUP, 0);
+                    keybd_event(VK_DOWN, 0, 0, 0);
+                    keybd_event(VK_DOWN, 0, KEYEVENTF_KEYUP, 0);
+                }
+                record("input_keys", &[("vk_down", "2".to_owned())]);
+                std::thread::sleep(Duration::from_millis(800));
             }
-            record("input_keys", &[("vk_down", "2".to_owned())]);
-            std::thread::sleep(Duration::from_millis(800));
         }
 
         let detach_started = Instant::now();
@@ -1098,6 +1146,9 @@ mod spike {
 
         host.destroy();
         record("host_destroyed", &[("handle", host.handle.to_string())]);
+        if let Some(error) = snap_error {
+            return Err(error);
+        }
         Ok(())
     }
 

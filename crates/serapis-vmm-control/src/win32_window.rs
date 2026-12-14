@@ -249,11 +249,10 @@ pub fn windows_for_process(process_id: u32) -> io::Result<Vec<WindowInfo>> {
     }
 
     let mut collected: Vec<WindowInfo> = Vec::new();
-    let context = CollectionContext {
+    let mut context = CollectionContext {
         process_id,
         windows: &mut collected,
     };
-    let mut context = context;
     let context_ptr: *mut CollectionContext<'_> = &mut context;
     // SAFETY: the callback receives this pointer as its `lParam` and only pushes into the vector
     // for the duration of the `EnumWindows` call; the pointer outlives the call and is never
@@ -261,8 +260,15 @@ pub fn windows_for_process(process_id: u32) -> io::Result<Vec<WindowInfo>> {
     let enumerated = unsafe { EnumWindows(collect_window, context_ptr as Lparam) };
     if enumerated == 0 {
         let error = io::Error::last_os_error();
-        // `EnumWindows` returns zero both on failure and when the callback stopped early. This
-        // callback never stops early, so a zero result is a real failure.
+        // `EnumWindows` returns zero both on failure and when the callback stops early, and it does
+        // not guarantee a latched error in either case. The callback only stops early on a null
+        // context, which is a programming error, so a zero with no error is reported as its own
+        // failure instead of "The operation completed successfully".
+        if error.raw_os_error() == Some(0) {
+            return Err(io::Error::other(
+                "EnumWindows stopped before enumerating every window",
+            ));
+        }
         return Err(error);
     }
     Ok(collected)
@@ -323,6 +329,11 @@ fn describe_window(window: Handle, process_id: u32) -> Option<WindowInfo> {
 
     // SAFETY: the handle was live when `GetWindowRect` succeeded; the DPI call only reads it.
     let dpi = unsafe { GetDpiForWindow(window) };
+    if dpi == 0 {
+        // The window went invalid between the rectangle read and this call; skipping it is the
+        // same contract `dpi_for_window` enforces instead of handing out a zero scale.
+        return None;
+    }
     // SAFETY: as above; the call only reads visibility.
     let visible = unsafe { IsWindowVisible(window) } != 0;
 
@@ -358,6 +369,14 @@ pub fn window_info(handle: isize) -> io::Result<WindowInfo> {
             "the window disappeared while it was being read",
         )
     })
+}
+
+/// A Win32 call that failed without documenting `SetLastError`, so the raw code is only detail.
+fn win32_failure(operation: &str) -> io::Error {
+    io::Error::other(format!(
+        "{operation} failed (last error: {})",
+        io::Error::last_os_error()
+    ))
 }
 
 /// Picks the window that most plausibly holds the guest surface: visible, with the largest area.
@@ -464,7 +483,7 @@ pub fn refresh_frame(handle: isize) -> io::Result<()> {
     let refreshed =
         unsafe { SetWindowPos(handle as Handle, std::ptr::null_mut(), 0, 0, 0, 0, flags) };
     if refreshed == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(win32_failure("SetWindowPos(SWP_FRAMECHANGED)"));
     }
     Ok(())
 }
@@ -517,7 +536,7 @@ pub fn move_window(handle: isize, x: i32, y: i32, width: i32, height: i32) -> io
     // window to redraw itself.
     let moved = unsafe { MoveWindow(handle as Handle, x, y, width, height, 1) };
     if moved == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(win32_failure("MoveWindow"));
     }
     Ok(())
 }
@@ -529,7 +548,7 @@ pub fn window_rect(handle: isize) -> io::Result<Rect> {
     // SAFETY: `handle` names a live window and `rect` is a valid out parameter.
     let ok = unsafe { GetWindowRect(handle as Handle, &mut rect) };
     if ok == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(win32_failure("GetWindowRect"));
     }
     Ok(Rect {
         left: rect.left,
@@ -546,7 +565,7 @@ pub fn client_rect(handle: isize) -> io::Result<Rect> {
     // SAFETY: `handle` names a live window and `rect` is a valid out parameter.
     let ok = unsafe { GetClientRect(handle as Handle, &mut rect) };
     if ok == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(win32_failure("GetClientRect"));
     }
     Ok(Rect {
         left: rect.left,
@@ -576,7 +595,7 @@ pub fn client_to_screen(handle: isize, x: i32, y: i32) -> io::Result<Point> {
     // SAFETY: `handle` names a live window and `point` is a valid in/out parameter.
     let ok = unsafe { ClientToScreen(handle as Handle, &mut point) };
     if ok == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(win32_failure("ClientToScreen"));
     }
     Ok(point)
 }
