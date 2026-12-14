@@ -42,6 +42,7 @@ that produced them, not a comfortable summary.
 | `2026-12-13-windows-session-start-inheritance.md` | v0.1.0-alpha | the detached supervisor no longer keeps a caller's redirected stdout/stderr open; before/after runs and a console run |
 | `2026-12-14-windows-rust-sensors.md` | v0.1.0-alpha | the sensors responder is built into `serapis-supervisor.exe`; the package drops Python 3 and three runs boot, screenshot and stop without it |
 | `2026-12-14-windows-audio-diagnosis.md` | v0.1.0-alpha | one boot with the printk ratelimit lifted: `dlkm_loader` loads `virtio_snd.ko` successfully; the guest's card state after the load is not established |
+| `2026-12-14-windows-adr-0007-spike.md` | M3 | the Windows window-ownership spike: path C has no frame source; path A's Win32 mechanics work, but the pinned build presents no guest window, so ADR-0007 stays Proposed |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.

@@ -29,7 +29,7 @@ not write "pass" without evidence for that row.
 | 1 | Prerequisites pass the preflight | pass | [Track E](2026-12-08-track-e-packaging.md): the packaged `preflight-windows.ps1` reports 13 `PASS` lines and `preflight OK` (OS, WHPX, CPU, disk, toolchain, Python 3, Android SDK) |
 | 2 | Install from the portable zip plus launcher | pass on the development host; clean-machine test not run | [Track E](2026-12-08-track-e-packaging.md): a fresh extract (checksums verified), `init`, `launcher.ps1`, `status` = `ready`, `app list`/`app shot`, clean `stop`; the zip now ships crosvm's runtime DLLs. This does **not** prove "one zip, no manual steps" on a clean Windows host: a machine with none of the build toolchain, and without Python 3, has not been tested ([Track E "Not yet run"](2026-12-08-track-e-packaging.md), [CHANGELOG known issues](../../CHANGELOG.md)) |
 | 3 | `serapis init` downloads and verifies the image | pass | [Track B](2026-12-08-track-b-init.md): `init --channel` downloads, verifies the size and SHA-256, extracts, and is idempotent; a wrong hash exits 3 and leaves nothing |
-| 4 | `serapis session start` shows the home screen | pass | [Track A](2026-12-08-track-a-guest-agent.md): the session reaches `ready` and `app shot` captures the guest UI |
+| 4 | `serapis session start` shows the home screen | **not established** | Track A reaches `ready` and `app shot` captures guest pixels, but that is not evidence of a visible host window. The 2026-12-14 Windows ADR-0007 spike enumerated the HWNDs and captured the desktop: the pinned crosvm creates a 1x1 hidden window pool and never presents the guest ([spike](2026-12-14-windows-adr-0007-spike.md)) |
 | 5 | `serapis app install <apk>` | pass | [user APK](2026-12-08-row-5-user-apk.md): a no-dependency APK built on a Codespace installs (`{"success":true}`), lists, launches, and captures |
 | 6 | `serapis app launch <pkg>` | pass | [Track D](2026-12-08-track-d-app-surface.md): `app launch com.android.settings` -> `launched` |
 | 7 | `serapis app shot <pkg> -o shot.png` | pass | [Track D](2026-12-08-track-d-app-surface.md): a valid 720x1080 PNG |
@@ -44,7 +44,7 @@ not write "pass" without evidence for that row.
 
 | Metric | Value |
 |---|---|
-| time until the window opens | 1.6 s from `session start` to the first `crosvm` process (the window is created with the process); `ready` followed at 46.4 s ([2-hour stability](2026-12-10-windows-2h-stability.md)) |
+| time until a visible guest window opens | not established: the earlier 1.6 s is `session start` to the first `crosvm` process, not a window; the 2026-12-14 spike found no visible guest HWND ([spike](2026-12-14-windows-adr-0007-spike.md)) |
 | fps during `launchApp` | not measured: the 2D software backend exposes no frame counter |
 | p95 input to frame latency | not measured: the alpha has no host input path; crosvm's window captures the keyboard and mouse directly |
 | `app launch` CLI latency | p50 416.4 ms, p95 842.6 ms, max 842.6 ms (`n=3`; the first sample includes the cold launch) |
@@ -58,3 +58,4 @@ not write "pass" without evidence for that row.
 | 2026-12-08 | Rows 1 and 2: preflight passes and the portable zip installs and runs end to end; row 3: `init --channel` downloads and verifies; row 5: a user APK installs and runs; row 8: audio recorded as an accepted limitation; row 9: a stop state-write race fixed; row 10: a forced power-off recovers to `ready`. |
 | 2026-12-09 | Row 13: the artifact was rebuilt from the release commit (the first zip predated the stop fix), re-exercised end to end, and published as `v0.1.0-alpha`. |
 | 2026-12-10 | Row 2 now says the clean-machine test was not run; row 11 links a two-hour run; the Measurements table is filled from that run. |
+| 2026-12-14 | Row 4 changed from pass to not established, and the window timing was corrected: the prior 1.6 s measured process creation, not a visible guest window ([ADR-0007 spike](2026-12-14-windows-adr-0007-spike.md)). |

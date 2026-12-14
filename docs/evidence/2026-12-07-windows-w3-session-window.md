@@ -44,6 +44,13 @@ crosvm count after stop: 0
 The guest window is crosvm's 2D window; the guest reaches the framework as in
 [M0](2026-12-07-windows-boot-spike.md).
 
+> **Correction (2026-12-14).** "The guest window" here means the window object crosvm creates, not
+> a visible window. The Windows ADR-0007 spike found that the pinned build creates a pool of 16
+> `CROSVM_1` windows at 1x1 and never shows one (`NoopWindowManager`, no `GuiWindow::show()` caller),
+> and that a full-screen capture at `ready` shows no guest surface. The guest renders guest-side, as
+> `app shot` proves. The visible-window claims in this file and in acceptance row 4 are corrected by
+> [the spike evidence](2026-12-14-windows-adr-0007-spike.md).
+
 ## Bug found live
 
 The CLI's `control_path` is `<data-dir>/control.json`, but `session start` launched the
@@ -73,3 +80,4 @@ the agent answers.
 | Date | Change |
 |---|---|
 | 2026-12-07 | W3 implemented: the session lifecycle (start, stop, restart), the state file, and the Material You shell. Rows 4, 9 and 10 pass live; READY waits on the agent. |
+| 2026-12-14 | Correction: "the guest window" was the created HWND, not a visible window; the pinned build never shows it ([spike](2026-12-14-windows-adr-0007-spike.md)). |

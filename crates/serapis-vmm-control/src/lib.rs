@@ -1,7 +1,10 @@
 //! The only place `unsafe` is allowed (M1 dependency policy §2).
 //!
-//! The crate holds two narrow FFI surfaces: the crosvm control ABI and the Win32 standard-handle
-//! primitive the CLI uses to keep a detached child from inheriting a caller's redirected output.
+//! The crate holds three narrow FFI surfaces: the crosvm control ABI, the Win32 standard-handle
+//! primitive the CLI uses to keep a detached child from inheriting a caller's redirected output,
+//! and the Win32 window queries the ADR-0007 ownership spike drives. The window module exists so
+//! the spike needs no `unsafe` and no platform window API inside `serapis-shell` while ADR-0007 is
+//! still Proposed.
 //!
 //! The C-ABI symbols are the ones recorded in `docs/reference/control-api.md`, read from the
 //! crosvm source at commit `80376d9`. They need `libcrosvm_control`, which is built from that
@@ -14,6 +17,14 @@ use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 pub mod win32;
+
+/// Win32 window discovery and reparenting for the ADR-0007 spike.
+///
+/// This is **not** stable API. It exists only while the ADR is Proposed and is removed or replaced
+/// when the decision is made, so product code must not depend on it.
+#[cfg(windows)]
+#[doc(hidden)]
+pub mod win32_window;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ControlError {
