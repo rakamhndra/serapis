@@ -89,6 +89,10 @@ impl fmt::Display for Backend {
     }
 }
 
+/// Raw `--gpu` backends that the pinned Windows binary cannot initialize. Keep this next to
+/// [`GpuMode`] so the validation gate and the mode mapping cannot drift apart silently.
+const WINDOWS_UNINITIALIZABLE_BACKENDS: [&str; 3] = ["gfxstream", "3d", "virglrenderer"];
+
 /// Graphics mode. The mapping to crosvm flags follows Cuttlefish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpuMode {
@@ -449,9 +453,9 @@ impl LaunchSpec {
         let host_gpu = match &self.gpu_argument {
             Some(argument) => {
                 let argument = argument.to_ascii_lowercase();
-                ["backend=gfxstream", "backend=3d", "backend=virglrenderer"]
+                WINDOWS_UNINITIALIZABLE_BACKENDS
                     .iter()
-                    .any(|backend| argument.contains(backend))
+                    .any(|backend| argument.contains(&format!("backend={backend}")))
             }
             None => self.gpu == GpuMode::Host,
         };
