@@ -443,9 +443,14 @@ impl LaunchSpec {
             out.push(Violation::SharedDirNeedsUnix);
         }
 
-        // Host mode maps to `backend=gfxstream`, which the pinned Windows binary cannot
-        // initialize; it also has no presenter (ADR-0007). Refuse it before crosvm starts.
-        if self.backend == Backend::Whpx && self.gpu == GpuMode::Host {
+        // `gpu_argument` wins over `gpu` in `argv()`, so validate the value that is actually sent.
+        // Host mode maps to `backend=gfxstream`, which the pinned Windows binary cannot initialize;
+        // it also has no presenter (ADR-0007). Refuse it before crosvm starts.
+        let host_gpu = match &self.gpu_argument {
+            Some(argument) => argument.to_ascii_lowercase().contains("backend=gfxstream"),
+            None => self.gpu == GpuMode::Host,
+        };
+        if self.backend == Backend::Whpx && host_gpu {
             out.push(Violation::GpuHostNeedsPresenter);
         }
 

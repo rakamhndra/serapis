@@ -317,6 +317,27 @@ fn host_gpu_is_refused_on_whpx_and_allowed_on_kvm() {
 }
 
 #[test]
+fn the_gpu_argument_wins_over_the_mode_in_validation() {
+    let mut whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
+    whpx.gpu = GpuMode::None;
+    whpx.gpu_argument = Some("displays=[[mode=windowed[720,1280]]],backend=gfxstream".to_owned());
+    assert!(
+        whpx.validate().contains(&Violation::GpuHostNeedsPresenter),
+        "the raw argument is what crosvm receives: {:?}",
+        whpx.validate()
+    );
+
+    let mut whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
+    whpx.gpu = GpuMode::Host;
+    whpx.gpu_argument = Some("displays=[[mode=windowed[720,1280]]],backend=2d".to_owned());
+    assert!(
+        !whpx.validate().contains(&Violation::GpuHostNeedsPresenter),
+        "the raw argument overrides the mode: {:?}",
+        whpx.validate()
+    );
+}
+
+#[test]
 fn the_host_gpu_violation_explains_the_windows_limit() {
     let message = Violation::GpuHostNeedsPresenter.to_string();
     for needle in ["Windows", "WHPX", "backend=2d", "presenter", "ADR-0007"] {
