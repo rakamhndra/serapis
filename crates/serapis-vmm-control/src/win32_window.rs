@@ -1,0 +1,658 @@
+//! Win32 window discovery and reparenting, for the ADR-0007 spike only.
+//!
+//! This module exists so that the window-ownership spike can find a process's window, reparent it
+//! into a host window, and query its geometry without putting any `unsafe` or platform-specific
+//! call into `serapis-shell`. ADR-0007 is still Proposed; its "Consequences" section forbids
+//! platform-specific window APIs in the shell until the decision is Accepted, so the FFI lives
+//! here and the experiment is driven by `examples/adr0007_reparent.rs`.
+//!
+//! Every handle this module hands out is an opaque `isize` token. It is never dereferenced as a
+//! pointer by Rust; the only owner of the window is the process that created it.
+//!
+//! The Win32 contract assumed here, from the Microsoft documentation:
+//!
+//! - `EnumWindows` enumerates top-level windows only, so a child window is reached through its
+//!   top-level ancestor. A reparented window keeps its handle but stops being top-level, which is
+//!   why the harness re-queries through `GetParent` after attaching.
+//! - `GetWindowThreadProcessId` returns the thread id and writes the process id; the process id is
+//!   only valid when the window still exists, so callers re-check `IsWindow`.
+//! - `SetParent` returns the previous parent, or `NULL` when there was none or the call failed;
+//!   the two cases are told apart with `SetLastError(0)` before the call plus `GetLastError`.
+//! - `SetParent` does **not** add `WS_CHILD` or clear `WS_POPUP`; a reparented window that keeps a
+//!   top-level style may not be composed into the new parent, so the harness sets the style bits
+//!   itself and restores them when it detaches.
+//! - `GetDpiForWindow` returns 0 for an invalid window. The harness runs per-monitor-v2 DPI aware,
+//!   so the coordinates it passes to `MoveWindow` are physical pixels.
+
+use std::ffi::c_void;
+use std::io;
+
+/// A Win32 `HWND`. Opaque: this module never dereferences it.
+pub type Handle = *mut c_void;
+
+type Bool = i32;
+type Dword = u32;
+type Long = i32;
+type Lparam = isize;
+type Uint = u32;
+
+/// `GWL_STYLE` from `winuser.h`.
+pub const GWL_STYLE: i32 = -16;
+/// `GWL_EXSTYLE` from `winuser.h`.
+pub const GWL_EXSTYLE: i32 = -20;
+
+/// `WS_CHILD`: the window is a child of another window.
+pub const WS_CHILD: u32 = 0x4000_0000;
+/// `WS_POPUP`: the window is a pop-up; mutually exclusive with `WS_CHILD` in practice.
+pub const WS_POPUP: u32 = 0x8000_0000;
+/// `WS_CLIPCHILDREN`: the parent leaves the area of child windows unpainted.
+pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+/// `WS_CAPTION`: the window has a title bar and border.
+pub const WS_CAPTION: u32 = 0x00C0_0000;
+/// `WS_THICKFRAME`: the window has a sizing border.
+pub const WS_THICKFRAME: u32 = 0x0004_0000;
+/// `WS_SYSMENU`: the window has a system menu.
+pub const WS_SYSMENU: u32 = 0x0008_0000;
+/// `WS_MINIMIZEBOX`: the window has a minimize button.
+pub const WS_MINIMIZEBOX: u32 = 0x0002_0000;
+/// `WS_MAXIMIZEBOX`: the window has a maximize button.
+pub const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+
+/// `SWP_NOSIZE`: keep the current size.
+const SWP_NOSIZE: u32 = 0x0001;
+/// `SWP_NOMOVE`: keep the current position.
+const SWP_NOMOVE: u32 = 0x0002;
+/// `SWP_NOZORDER`: keep the current z-order.
+const SWP_NOZORDER: u32 = 0x0004;
+/// `SWP_NOACTIVATE`: do not activate the window.
+const SWP_NOACTIVATE: u32 = 0x0010;
+/// `SWP_FRAMECHANGED`: recalculate the non-client area after a style change.
+const SWP_FRAMECHANGED: u32 = 0x0020;
+
+/// A point in physical pixels.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// `ERROR_SUCCESS`: the sentinel `GetLastError` returns when nothing went wrong.
+const ERROR_SUCCESS: Dword = 0;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct NativeRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn EnumWindows(callback: extern "system" fn(Handle, Lparam) -> Bool, lparam: Lparam) -> Bool;
+    fn GetWindowThreadProcessId(window: Handle, process_id: *mut Dword) -> Dword;
+    fn IsWindow(window: Handle) -> Bool;
+    fn IsWindowVisible(window: Handle) -> Bool;
+    fn GetWindowTextW(window: Handle, text: *mut u16, max_count: i32) -> i32;
+    fn GetClassNameW(window: Handle, class_name: *mut u16, max_count: i32) -> i32;
+    fn GetWindowRect(window: Handle, rect: *mut NativeRect) -> Bool;
+    fn GetClientRect(window: Handle, rect: *mut NativeRect) -> Bool;
+    fn GetParent(window: Handle) -> Handle;
+    fn SetParent(child: Handle, new_parent: Handle) -> Handle;
+    fn MoveWindow(window: Handle, x: i32, y: i32, width: i32, height: i32, repaint: Bool) -> Bool;
+    fn SetForegroundWindow(window: Handle) -> Bool;
+    fn GetForegroundWindow() -> Handle;
+    fn GetWindowLongW(window: Handle, index: i32) -> Long;
+    fn SetWindowLongW(window: Handle, index: i32, value: Long) -> Long;
+    fn SetWindowPos(
+        window: Handle,
+        insert_after: Handle,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        flags: Uint,
+    ) -> Bool;
+    fn GetDpiForWindow(window: Handle) -> Uint;
+    fn ClientToScreen(window: Handle, point: *mut Point) -> Bool;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetLastError() -> Dword;
+    fn SetLastError(error: Dword);
+}
+
+/// A window rectangle in physical pixels.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Rect {
+    /// The width, clamping a malformed rectangle to zero instead of overflowing.
+    pub fn width(self) -> i32 {
+        self.right.saturating_sub(self.left).max(0)
+    }
+
+    /// The height, clamping a malformed rectangle to zero instead of overflowing.
+    pub fn height(self) -> i32 {
+        self.bottom.saturating_sub(self.top).max(0)
+    }
+
+    /// The area in pixels, saturating at `i64::MAX`.
+    pub fn area(self) -> i64 {
+        i64::from(self.width()).saturating_mul(i64::from(self.height()))
+    }
+}
+
+/// One enumerated top-level window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowInfo {
+    /// The opaque `HWND` token.
+    pub handle: isize,
+    pub process_id: u32,
+    pub title: String,
+    pub class_name: String,
+    pub rect: Rect,
+    pub dpi: u32,
+    pub visible: bool,
+}
+
+impl WindowInfo {
+    /// The window's size in physical pixels.
+    pub fn size(&self) -> (i32, i32) {
+        (self.rect.width(), self.rect.height())
+    }
+}
+
+/// Reads a UTF-16 window property with a bounded buffer.
+///
+/// The buffer is fixed so a hostile or broken window procedure cannot make this allocate without
+/// bound. The returned length is clamped to the buffer, so the slice is always in range.
+fn read_wide_string(read: impl FnOnce(*mut u16, i32) -> i32) -> String {
+    const CAPACITY: usize = 256;
+    let mut buffer = [0u16; CAPACITY];
+    let capacity = i32::try_from(CAPACITY).unwrap_or(i32::MAX);
+    let written = read(buffer.as_mut_ptr(), capacity);
+    let written = usize::try_from(written).unwrap_or(0).min(CAPACITY);
+    match buffer.get(..written) {
+        Some(text) => String::from_utf16_lossy(text),
+        None => String::new(),
+    }
+}
+
+/// Whether `handle` still names a window this process can query.
+pub fn is_window(handle: isize) -> bool {
+    // SAFETY: `handle` is an opaque token produced by `EnumWindows` or by the harness; the call
+    // only tests whether the window exists and does not dereference the token in Rust.
+    unsafe { IsWindow(handle as Handle) != 0 }
+}
+
+/// Rejects a handle that already names no window.
+///
+/// This is a best-effort pre-check, not an atomicity guarantee: the window's owner can destroy it
+/// between this check and the real call, and Windows can then recycle the handle onto another
+/// window. Callers treat a failure as "the window is gone", not as "the next call is safe".
+fn require_window(handle: isize) -> io::Result<()> {
+    if is_window(handle) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the window is gone",
+        ))
+    }
+}
+
+/// The current parent of `handle`, or `None` when it sits on the desktop.
+pub fn parent_of(handle: isize) -> Option<isize> {
+    // SAFETY: as `is_window`; `GetParent` only reads the window's parent link.
+    let parent = unsafe { GetParent(handle as Handle) };
+    if parent.is_null() {
+        None
+    } else {
+        Some(parent as isize)
+    }
+}
+
+/// Enumerates the top-level windows that belong to `process_id`.
+///
+/// Child windows are not enumerated: after a reparent they are reachable through their parent, so
+/// a caller that wants "the guest window" keeps the handle it already had.
+pub fn windows_for_process(process_id: u32) -> io::Result<Vec<WindowInfo>> {
+    if process_id == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "process id 0 cannot own a window",
+        ));
+    }
+
+    let mut collected: Vec<WindowInfo> = Vec::new();
+    let context = CollectionContext {
+        process_id,
+        windows: &mut collected,
+    };
+    let mut context = context;
+    let context_ptr: *mut CollectionContext<'_> = &mut context;
+    // SAFETY: the callback receives this pointer as its `lParam` and only pushes into the vector
+    // for the duration of the `EnumWindows` call; the pointer outlives the call and is never
+    // retained by the API.
+    let enumerated = unsafe { EnumWindows(collect_window, context_ptr as Lparam) };
+    if enumerated == 0 {
+        let error = io::Error::last_os_error();
+        // `EnumWindows` returns zero both on failure and when the callback stopped early. This
+        // callback never stops early, so a zero result is a real failure.
+        return Err(error);
+    }
+    Ok(collected)
+}
+
+struct CollectionContext<'a> {
+    process_id: u32,
+    windows: &'a mut Vec<WindowInfo>,
+}
+
+/// The `EnumWindows` callback. A failure inside it is recorded by leaving the window out; the
+/// outer call still reports a real enumeration failure.
+extern "system" fn collect_window(window: Handle, lparam: Lparam) -> Bool {
+    if lparam == 0 {
+        // A null context can only come from a programming error; stop enumerating rather than
+        // dereference it.
+        return 0;
+    }
+    // SAFETY: `lparam` is the `&mut CollectionContext` that `windows_for_process` passed, and the
+    // API guarantees the callback only runs during that call.
+    let context = unsafe { &mut *(lparam as *mut CollectionContext<'_>) };
+
+    let mut process_id: Dword = 0;
+    // SAFETY: `window` is a live handle supplied by the API, and `process_id` is a valid out
+    // parameter. The call does not retain either.
+    unsafe { GetWindowThreadProcessId(window, &mut process_id) };
+    if process_id != context.process_id {
+        return 1;
+    }
+
+    // SAFETY: `window` is a live handle supplied by the API.
+    let info = describe_window(window, process_id);
+    if let Some(info) = info {
+        context.windows.push(info);
+    }
+    1
+}
+
+/// Reads one window's properties. Returns `None` when the window disappears mid-read, which is a
+/// normal race during enumeration and not an error for the caller.
+fn describe_window(window: Handle, process_id: u32) -> Option<WindowInfo> {
+    let title = read_wide_string(|text, capacity| {
+        // SAFETY: `text` points at a `[u16; 256]` owned by `read_wide_string`; `capacity` is that
+        // buffer's length, so the API cannot write past it.
+        unsafe { GetWindowTextW(window, text, capacity) }
+    });
+    let class_name = read_wide_string(|class_name, capacity| {
+        // SAFETY: as above, with the class-name buffer.
+        unsafe { GetClassNameW(window, class_name, capacity) }
+    });
+
+    let mut rect = NativeRect::default();
+    // SAFETY: `rect` is a live, correctly sized out parameter.
+    let rect_ok = unsafe { GetWindowRect(window, &mut rect) };
+    if rect_ok == 0 {
+        return None;
+    }
+
+    // SAFETY: the handle was live when `GetWindowRect` succeeded; the DPI call only reads it.
+    let dpi = unsafe { GetDpiForWindow(window) };
+    // SAFETY: as above; the call only reads visibility.
+    let visible = unsafe { IsWindowVisible(window) } != 0;
+
+    Some(WindowInfo {
+        handle: window as isize,
+        process_id,
+        title,
+        class_name,
+        rect: Rect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        },
+        dpi,
+        visible,
+    })
+}
+
+/// Describes one window by handle, without enumerating its process.
+///
+/// This is how the harness resolves a handle the caller already has, so `--handle` does not need
+/// the process ids of the window's owner.
+pub fn window_info(handle: isize) -> io::Result<WindowInfo> {
+    require_window(handle)?;
+    let mut process_id: Dword = 0;
+    // SAFETY: `handle` names a live window and `process_id` is a valid out parameter.
+    unsafe { GetWindowThreadProcessId(handle as Handle, &mut process_id) };
+    // SAFETY: the handle was live above; the helper only reads window properties.
+    describe_window(handle as Handle, process_id).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "the window disappeared while it was being read",
+        )
+    })
+}
+
+/// Picks the window that most plausibly holds the guest surface: visible, with the largest area.
+///
+/// The choice is deliberately mechanical and testable. crosvm's message-only and helper windows
+/// are not visible and have a zero area, so a visible window with a positive area wins.
+pub fn pick_main_window(windows: &[WindowInfo]) -> Option<&WindowInfo> {
+    windows
+        .iter()
+        .filter(|window| window.visible && window.rect.area() > 0)
+        .max_by_key(|window| window.rect.area())
+}
+
+/// The window's style and extended style bits.
+pub fn style_bits(handle: isize) -> io::Result<(u32, u32)> {
+    require_window(handle)?;
+    // `GetWindowLongW` returns zero both for a legitimate zero value and for a failure, so the
+    // error is cleared first and read back to tell the two apart. A failure must not be reported
+    // as a zero style: the harness derives its embedded style from this value and would then
+    // "restore" the wrong bits.
+    // SAFETY: `handle` names a live window; the call only reads a style word. Resetting the last
+    // error first is the documented way to distinguish failure from a zero value.
+    let style = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        GetWindowLongW(handle as Handle, GWL_STYLE)
+    };
+    // SAFETY: reads the thread-local error set by the call above.
+    if style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: as above, for the extended style word.
+    let ex_style = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        GetWindowLongW(handle as Handle, GWL_EXSTYLE)
+    };
+    // SAFETY: reads the thread-local error set by the call above.
+    if ex_style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((style as u32, ex_style as u32))
+}
+
+/// Replaces the style and extended style bits of a live window.
+///
+/// The two writes are not atomic. If the extended-style write fails, the base style that was just
+/// replaced is put back before the error is returned, so a failure cannot leave a half-styled
+/// window behind.
+pub fn set_style_bits(handle: isize, style: u32, ex_style: u32) -> io::Result<()> {
+    require_window(handle)?;
+    // `SetWindowLongW` returns the previous value, which can legitimately be zero, so success is
+    // decided through `SetLastError(0)` plus `GetLastError` as the documentation requires.
+    // SAFETY: `handle` names a live window; the call only writes style words. Setting the last
+    // error first is the documented way to tell a real failure from a zero previous value.
+    let previous_style = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        SetWindowLongW(handle as Handle, GWL_STYLE, style as Long)
+    };
+    // SAFETY: reads the thread-local error set by the call above.
+    if previous_style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: as above, for the extended style word.
+    let previous_ex_style = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        SetWindowLongW(handle as Handle, GWL_EXSTYLE, ex_style as Long)
+    };
+    // SAFETY: reads the thread-local error set by the call above.
+    if previous_ex_style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+        let error = io::Error::last_os_error();
+        // SAFETY: `handle` is still a live window; writing back the value just read is the
+        // documented rollback for the base style, so a failed call does not leave it changed.
+        unsafe {
+            SetLastError(ERROR_SUCCESS);
+            SetWindowLongW(handle as Handle, GWL_STYLE, previous_style);
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Asks Windows to recalculate the frame after a style change.
+///
+/// `SetWindowLongW` only writes the cached window data; the Microsoft documentation states that a
+/// `WS_CHILD`/`WS_POPUP` change does not take effect until `SetWindowPos` is called with
+/// `SWP_FRAMECHANGED`. Without this, a spike could attribute "not composed into the parent" to
+/// `SetParent` when the style never took effect.
+pub fn refresh_frame(handle: isize) -> io::Result<()> {
+    require_window(handle)?;
+    let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: `handle` names a live window; a null `insert_after` with `SWP_NOZORDER` is the
+    // documented form for "do not change z-order", and the size/position are ignored.
+    let refreshed =
+        unsafe { SetWindowPos(handle as Handle, std::ptr::null_mut(), 0, 0, 0, 0, flags) };
+    if refreshed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Reparents `child` into `parent`, or back to the desktop when `parent` is `None`.
+///
+/// `SetParent` returns the previous parent, which is `NULL` both when there was none and when the
+/// call failed. `SetLastError(0)` before the call tells the two apart.
+pub fn reparent(child: isize, parent: Option<isize>) -> io::Result<Option<isize>> {
+    if !is_window(child) {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "the child is gone"));
+    }
+    if let Some(parent) = parent {
+        if !is_window(parent) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the parent is gone",
+            ));
+        }
+    }
+    let parent_handle = parent.map_or(std::ptr::null_mut(), |handle| handle as Handle);
+    // SAFETY: both handles name live windows (checked above); the call only changes the parent
+    // link. The last-error reset is the documented way to distinguish "no previous parent" from
+    // "the call failed".
+    let previous = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        SetParent(child as Handle, parent_handle)
+    };
+    // SAFETY: reads the thread-local error set by the call above.
+    if previous.is_null() && unsafe { GetLastError() } != ERROR_SUCCESS {
+        return Err(io::Error::last_os_error());
+    }
+    if previous.is_null() {
+        Ok(None)
+    } else {
+        Ok(Some(previous as isize))
+    }
+}
+
+/// Moves and resizes a window, in physical pixels, without waiting for the window to react.
+pub fn move_window(handle: isize, x: i32, y: i32, width: i32, height: i32) -> io::Result<()> {
+    require_window(handle)?;
+    if width <= 0 || height <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the requested size must be positive",
+        ));
+    }
+    // SAFETY: `handle` names a live window, the size is validated, and `repaint = 1` asks the
+    // window to redraw itself.
+    let moved = unsafe { MoveWindow(handle as Handle, x, y, width, height, 1) };
+    if moved == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The window's screen rectangle (the frame, including any non-client area).
+pub fn window_rect(handle: isize) -> io::Result<Rect> {
+    require_window(handle)?;
+    let mut rect = NativeRect::default();
+    // SAFETY: `handle` names a live window and `rect` is a valid out parameter.
+    let ok = unsafe { GetWindowRect(handle as Handle, &mut rect) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Rect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    })
+}
+
+/// The window's client rectangle, in client coordinates.
+pub fn client_rect(handle: isize) -> io::Result<Rect> {
+    require_window(handle)?;
+    let mut rect = NativeRect::default();
+    // SAFETY: `handle` names a live window and `rect` is a valid out parameter.
+    let ok = unsafe { GetClientRect(handle as Handle, &mut rect) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Rect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    })
+}
+
+/// The effective DPI of a window. `96` is 100% scaling.
+pub fn dpi_for_window(handle: isize) -> io::Result<u32> {
+    require_window(handle)?;
+    // SAFETY: `handle` names a live window; the call only reads its DPI.
+    let dpi = unsafe { GetDpiForWindow(handle as Handle) };
+    if dpi == 0 {
+        return Err(io::Error::other(
+            "GetDpiForWindow returned 0 for a live window",
+        ));
+    }
+    Ok(dpi)
+}
+
+/// Converts a client-area point of `handle` into screen pixels.
+pub fn client_to_screen(handle: isize, x: i32, y: i32) -> io::Result<Point> {
+    require_window(handle)?;
+    let mut point = Point { x, y };
+    // SAFETY: `handle` names a live window and `point` is a valid in/out parameter.
+    let ok = unsafe { ClientToScreen(handle as Handle, &mut point) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(point)
+}
+
+/// Makes `handle` the foreground window.
+///
+/// Windows may refuse the request when the calling process does not own the foreground window;
+/// the boolean is the API's answer, not a promise, so the harness also compares
+/// [`foreground_window`] afterwards.
+pub fn set_foreground(handle: isize) -> io::Result<bool> {
+    require_window(handle)?;
+    // SAFETY: `handle` names a live window; the call only requests a foreground change.
+    let raised = unsafe { SetForegroundWindow(handle as Handle) };
+    Ok(raised != 0)
+}
+
+/// The current foreground window, if any.
+pub fn foreground_window() -> Option<isize> {
+    // SAFETY: the call only reads the thread's foreground window.
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_null() {
+        None
+    } else {
+        Some(window as isize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(handle: isize, visible: bool, width: i32, height: i32) -> WindowInfo {
+        WindowInfo {
+            handle,
+            process_id: 42,
+            title: String::from("test"),
+            class_name: String::from("TestClass"),
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            },
+            dpi: 96,
+            visible,
+        }
+    }
+
+    #[test]
+    fn the_largest_visible_window_wins() {
+        let windows = vec![
+            window(1, true, 100, 100),
+            window(2, true, 800, 600),
+            window(3, false, 4000, 4000),
+        ];
+        assert_eq!(pick_main_window(&windows).map(|w| w.handle), Some(2));
+    }
+
+    #[test]
+    fn a_process_without_a_visible_window_has_no_main_window() {
+        let windows = vec![window(1, false, 800, 600), window(2, true, 0, 0)];
+        assert!(pick_main_window(&windows).is_none());
+        assert!(pick_main_window(&[]).is_none());
+    }
+
+    #[test]
+    fn a_malformed_rectangle_saturates_instead_of_overflowing() {
+        let rect = Rect {
+            left: i32::MAX,
+            top: i32::MAX,
+            right: i32::MIN,
+            bottom: i32::MIN,
+        };
+        assert_eq!(rect.width(), 0);
+        assert_eq!(rect.height(), 0);
+    }
+
+    #[test]
+    fn process_zero_is_rejected_before_enumeration() {
+        assert!(windows_for_process(0).is_err());
+    }
+
+    #[test]
+    fn a_dead_handle_is_rejected_instead_of_used() {
+        assert!(style_bits(0).is_err());
+        assert!(reparent(0, None).is_err());
+        assert!(move_window(0, 0, 0, 10, 10).is_err());
+    }
+
+    #[test]
+    fn the_current_process_can_be_enumerated() {
+        // The test runner usually owns no visible window, but the call itself must succeed: this
+        // proves the enumeration path and the callback's out-parameter handling on a live process.
+        let windows = windows_for_process(std::process::id())
+            .expect("enumerating this process's windows must succeed");
+        for window in windows {
+            assert_eq!(window.process_id, std::process::id());
+        }
+    }
+
+    #[test]
+    fn a_dead_handle_has_no_info_and_cannot_refresh() {
+        assert!(window_info(0).is_err());
+        assert!(refresh_frame(0).is_err());
+    }
+}
