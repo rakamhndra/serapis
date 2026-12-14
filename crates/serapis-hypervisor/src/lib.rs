@@ -35,6 +35,9 @@ pub const REQUIRED_CHANNELS: [u8; 5] =
 /// The minimum guest RAM that can still run Android 15 with a UI.
 pub const MIN_MEMORY_MB: u32 = 1024;
 
+/// The highest vCPU count the alpha accepts.
+pub const MAX_VCPUS: u8 = 32;
+
 /// The hard upper limit the supervisor accepts for guest memory.
 pub const MEMORY_MAX_MB: u32 = 8192;
 
@@ -218,19 +221,71 @@ pub enum Violation {
     /// `--shared-dir` is not in `crosvm run --help` on Windows (cfg android/linux).
     SharedDirNeedsUnix,
     /// Run this spec somewhere that can represent the requested audio: the pinned crosvm refuses
-    /// `--virtio-snd` on Windows, and on the guest image tested the guest has no sound card
-    /// ([ADR-0015](../../../docs/adr/0015-windows-audio.md)).
+    /// `--virtio-snd` on Windows, and the guest's card state after `virtio_snd.ko` loads is not
+    /// established ([ADR-0015](../../../docs/adr/0015-windows-audio.md)).
     ///
-    /// Known gap, kept as-is because this change is documentation only: the check below fires for
-    /// `AudioMode::Default` only. `Null` reaches the same refusal (measured with `backend=null`),
-    /// so `validate()` does not catch it and crosvm aborts before the kernel loads.
+    /// Known gap: the check below fires for `AudioMode::Default` only. `Null` reaches the same
+    /// refusal (measured with `backend=null`), so `validate()` does not catch it and crosvm aborts
+    /// before the kernel loads. Widening it is a behaviour change left for a separate decision.
     AudioNeedsUnix,
     /// `--x-display` is Linux-only (`crosvm-flags.md` section 6).
     XDisplayNeedsUnix,
     /// `--disable-sandbox` is Linux-only (`crosvm-flags.md` section 6).
     SandboxNeedsUnix,
-    /// The path is used inside a comma-separated `key=value` list.
+    /// The path cannot be embedded in a comma-separated `key=value` list, either because it is
+    /// not valid UTF-8 or because it contains a comma.
     PathNotEncodable,
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Violation::DuplicateChannel(hvc) => {
+                write!(f, "console channel hvc{hvc} is declared more than once")
+            }
+            Violation::MissingChannel(hvc) => {
+                write!(f, "required console channel hvc{hvc} is missing")
+            }
+            Violation::UnknownChannel(hvc) => write!(
+                f,
+                "console channel hvc{hvc} is outside the supported range hvc0-hvc{MAX_CONSOLE_PORT}"
+            ),
+            Violation::MemoryTooLow(memory) => write!(
+                f,
+                "guest memory {memory} MB is below the {MIN_MEMORY_MB} MB minimum"
+            ),
+            Violation::MemoryAboveBudget(memory) => write!(
+                f,
+                "guest memory {memory} MB is above the {MEMORY_MAX_MB} MB budget"
+            ),
+            Violation::NoCpu => f.write_str("the guest needs at least one vCPU"),
+            Violation::TooManyCpus(vcpus) => write!(
+                f,
+                "the guest asks for {vcpus} vCPUs; at most {MAX_VCPUS} are supported"
+            ),
+            Violation::VsockOnMandatoryPath => f.write_str(
+                "vsock does not belong on the mandatory boot path; use the hvc channels",
+            ),
+            Violation::SharedDirNeedsUnix => f.write_str(
+                "--shared-dir exists only in Linux/Android crosvm builds; run this spec on a Unix host",
+            ),
+            Violation::AudioNeedsUnix => f.write_str(
+                "audio cannot start on Windows/WHPX: the pinned crosvm refuses --virtio-snd there, \
+                 and Windows audio is unsupported in this alpha (ADR-0015)",
+            ),
+            Violation::XDisplayNeedsUnix => f.write_str(
+                "--x-display exists only in Linux/Android crosvm builds; run this spec on a Unix host",
+            ),
+            Violation::SandboxNeedsUnix => f.write_str(
+                "--disable-sandbox exists only in Linux/Android crosvm builds; run this spec on a \
+                 Unix host",
+            ),
+            Violation::PathNotEncodable => f.write_str(
+                "a path is not valid UTF-8 or contains a comma, so it cannot be placed in crosvm's \
+                 comma-separated key=value lists",
+            ),
+        }
+    }
 }
 
 /// The description of one VM launch. The values do not depend on the OS, except for the paths.
@@ -364,7 +419,7 @@ impl LaunchSpec {
         if self.vcpus == 0 {
             out.push(Violation::NoCpu);
         }
-        if self.vcpus > 32 {
+        if self.vcpus > MAX_VCPUS {
             out.push(Violation::TooManyCpus(self.vcpus));
         }
         // vsock is not part of the mandatory path; its appearance here means someone
@@ -573,7 +628,8 @@ fn console_serial(port: &ConsolePort) -> String {
     value
 }
 
-/// `key=value` is comma-separated, so a comma inside a path breaks the list.
+/// `key=value` is comma-separated, so a comma inside a path breaks the list; a path that is not
+/// valid UTF-8 cannot be written into the argv at all.
 fn embeddable(path: &Path) -> bool {
     path.to_str().is_some_and(|text| !text.contains(','))
 }

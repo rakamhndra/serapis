@@ -69,10 +69,11 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 ### Added
 
 - [ADR-0015](docs/adr/0015-windows-audio.md) and the audio gate evidence: `--virtio-snd` is
-  refused on Windows (`snd device not supported on Windows`), and the guest exposes no sound card
-  (`No soundcards found`) despite the PCI device being present. Audio stays unsupported; the
-  options and their costs are recorded without a selection
-  ([evidence](docs/evidence/2026-12-09-windows-audio.md)).
+  refused on Windows (`snd device not supported on Windows`), so no host audio device is created.
+  The guest's card state is not established: the `No soundcards found` line predates
+  `vendor_dlkm`, where `virtio_snd.ko` loads. Audio stays unsupported; the options and their costs
+  are recorded without a selection ([evidence](docs/evidence/2026-12-09-windows-audio.md),
+  [diagnosis](docs/evidence/2026-12-14-windows-audio-diagnosis.md)).
 - Execution plans in `docs/plans/`: an index, milestone closing rules, and the M0 gate written
   before measurement. M0 and M1 are complete down to the command level; M2-M5 are outlined with
   gates.
@@ -117,14 +118,22 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Changed
 
+- The guest audio diagnosis settles Issue #5's open question: with the printk ratelimit off,
+  `dlkm_loader` loads `virtio_snd.ko` at 6.26-6.82 s and exits 0, so the earlier silence was a
+  suppressed success, not a failed load. `No soundcards found` is an ALSA late-init snapshot from
+  before `vendor_dlkm` loads, so the guest's final card state is not established
+  ([evidence](docs/evidence/2026-12-14-windows-audio-diagnosis.md),
+  [ADR-0015](docs/adr/0015-windows-audio.md)).
 - The Windows sensors responder is part of `serapis-supervisor.exe` and no longer a Python 3
   script: `sensors_host_win.py` is gone, the portable zip does not ship it, and the preflight
   drops its Python check ([evidence](docs/evidence/2026-12-14-windows-rust-sensors.md)). The Unix
   FIFO responder is unchanged.
-- Windows audio is **unsupported**: crosvm creates a virtio-snd PCI device, but the guest image
-  binds no driver for it (`No soundcards found`), so nothing reaches the host speakers
-  ([ADR-0015](docs/adr/0015-windows-audio.md), [evidence](docs/evidence/2026-12-09-windows-audio.md)).
-  The earlier claim that `win_audio` made audio available was wrong.
+- Windows audio is **unsupported**: crosvm creates virtio-snd PCI devices and the guest kernel
+  loads `virtio_snd.ko`, but the pinned crosvm refuses `--virtio-snd`, so no host audio device is
+  created and nothing reaches the host speakers
+  ([ADR-0015](docs/adr/0015-windows-audio.md), [evidence](docs/evidence/2026-12-09-windows-audio.md),
+  [diagnosis](docs/evidence/2026-12-14-windows-audio-diagnosis.md)). The earlier claim that
+  `win_audio` made audio available was wrong.
 - The basis for banning redistribution of AOSP CI artifacts is restated as a GPL kernel
   obligation, not an unproven terms-of-service provision.
 - r8brain (the audio resampler DLL) enters the §9.1 license matrix for audit before M5.
@@ -140,6 +149,9 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Fixed
 
+- A rejected launch now names the problem instead of a Rust enum: `Violation` implements
+  `Display`, so `--audio default` on Windows reports the `--virtio-snd` refusal and ADR-0015
+  rather than `invalid launch spec: [AudioNeedsUnix]`.
 - `session start` no longer keeps a caller's redirected stdout or stderr open after the CLI
   exits. The detached supervisor inherited every inheritable handle from the CLI, so a harness
   that read the output to EOF waited for the whole session

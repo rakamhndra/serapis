@@ -365,7 +365,12 @@ async fn run_once(
     let violations = spec.validate();
     if !violations.is_empty() {
         transport::cleanup(&opts);
-        return Err(std::io::Error::other(format!("invalid launch spec: {violations:?}")).into());
+        let reasons = violations
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(std::io::Error::other(format!("invalid launch spec: {reasons}")).into());
     }
 
     let child = process::command(&spec, &args.crosvm).spawn()?;
