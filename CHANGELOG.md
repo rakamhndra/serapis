@@ -74,6 +74,12 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
   `vendor_dlkm`, where `virtio_snd.ko` loads. Audio stays unsupported; the options and their costs
   are recorded without a selection ([evidence](docs/evidence/2026-12-09-windows-audio.md),
   [diagnosis](docs/evidence/2026-12-14-windows-audio-diagnosis.md)).
+- The Windows ADR-0007 spike and its harness: path C fast-failed because crosvm exports no
+  surface, path A's Win32 mechanics were measured through
+  `crates/serapis-vmm-control/src/win32_window.rs` and
+  `crates/serapis-vmm-control/examples/adr0007_reparent.rs`, and ADR-0007 stays Proposed because
+  the pinned build presents no guest window
+  ([evidence](docs/evidence/2026-12-14-windows-adr-0007-spike.md)).
 - Execution plans in `docs/plans/`: an index, milestone closing rules, and the M0 gate written
   before measurement. M0 and M1 are complete down to the command level; M2-M5 are outlined with
   gates.
