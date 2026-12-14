@@ -1,8 +1,9 @@
 # M3 plan: per-app windows
 
-> **Status: outline plus one mandatory prototype.** The technical content of M3 depends on
-> the M1 result, in particular the ADR-0007 decision (window ownership). The numbers here
-> are not verified.
+> **Status: outline plus one mandatory prototype, and the prototype is blocked.** The Windows
+> ADR-0007 spike ran on 2026-12-14 and could not decide the path: the pinned Windows crosvm presents
+> no guest window at all ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)). The
+> technical content of M3 also depends on the M1 result. The numbers here are not verified.
 
 **Goal:** three apps run as three native windows that can be snapped, minimised, and closed
 separately, instead of one window holding all of Android.
@@ -16,7 +17,7 @@ separately, instead of one window holding all of Android.
 | Requirement | Reason |
 |---|---|
 | M1 closed with acceptance evidence | M3 stacks bugs across two layers if M1 is not stable. On Windows, the `v0.1.0-alpha` acceptance closes the M1 feature set ([alpha acceptance](../evidence/2026-12-07-windows-alpha-acceptance.md)); the Linux M1 table stays open until a non-nested KVM host exists |
-| A Windows spike resolves [ADR-0007](../adr/0007-window-ownership.md) (still Proposed) | it determines how task surfaces reach host windows; path A (reparent crosvm's window) and path C (texture into `egui`) were left open for M3 by [W3](2026-12-07-windows-w3-session-window.md) |
+| A Windows spike resolves [ADR-0007](../adr/0007-window-ownership.md) (still Proposed) | it determines how task surfaces reach host windows; path A (reparent crosvm's window) and path C (texture into `egui`) were left open for M3 by [W3](2026-12-07-windows-w3-session-window.md). **Run 2026-12-14: not resolved.** Path C has no frame source; path A's Win32 mechanics work, but the pinned build never shows a guest window, so there is nothing to attach or sample ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)) |
 | The supervisor runs for 2 hours without a forced restart | M3 adds another lifecycle layer |
 | The Guest Agent has `launchApp` and `stopApp` | M3 extends them instead of starting from zero |
 
@@ -25,6 +26,13 @@ guest window and the shell does not receive guest pixels ([W3](2026-12-07-window
 so no host multi-window code may start until the spike picks and records the surface path with the
 criteria in §5. The M1 Task 10 spike and its measurements were scoped to the Linux/KVM host and do
 not transfer to the Windows 2D backend; a Windows spike is required.
+
+The Windows spike ran on 2026-12-14 and returned **blocked**, not a verdict: the pinned Windows
+crosvm creates its display window pool but never shows a window, so path A had only a hidden 1x1
+window to attach to and path C had no frame source ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)).
+The gate therefore stays closed. The prerequisite for re-running it is a crosvm Windows build that
+presents the guest surface (`gfxstream_display` or `vulkan_display`), or a written decision to accept
+a capture-based host surface; until one exists, tasks 1-8 cannot start.
 
 ## 2. What gets built
 
@@ -88,3 +96,4 @@ Answers go in the prototype evidence file before task 2 starts.
 |---|---|---|
 | 2026-12-01 | Initial outline | marks the dependency on ADR-0007 |
 | 2026-12-10 | Recorded that the Windows alpha closes the M1 feature set, made the Windows ADR-0007 spike a hard gate, and corrected Task 5's evidence to a task/surface check instead of `app list` | `app list` returns installed packages, which `stopApp` does not remove; the alpha leaves window ownership to M3 |
+| 2026-12-14 | Ran the Windows ADR-0007 spike: path C fast-failed at the surface-export gate, path A's Win32 mechanics were measured, and the pinned crosvm presented no window, so the gate stays blocked | the spike returned blocked rather than a path choice ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)) |
