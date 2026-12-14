@@ -42,6 +42,8 @@ that produced them, not a comfortable summary.
 | `2026-12-13-windows-session-start-inheritance.md` | v0.1.0-alpha | the detached supervisor no longer keeps a caller's redirected stdout/stderr open; before/after runs and a console run |
 | `2026-12-14-windows-rust-sensors.md` | v0.1.0-alpha | the sensors responder is built into `serapis-supervisor.exe`; the package drops Python 3 and three runs boot, screenshot and stop without it |
 | `2026-12-14-windows-audio-diagnosis.md` | v0.1.0-alpha | one boot with the printk ratelimit lifted: `dlkm_loader` loads `virtio_snd.ko` successfully; the guest's card state after the load is not established |
+| `2026-12-14-windows-audio-card.md` | v0.1.0-alpha | after the module load the Android HAL loads and opens speaker/telephony outputs; a direct `/proc/asound/cards` read is not available on this image, so the kernel card state stays not established |
+| `2026-12-14-windows-input-storm.md` | v0.1.0-alpha | three controlled runs show the `virtio-input` pipe-error storm is independent of GPU and display flags; the pin creates nonblocking input pipes and treats the no-data read as a fatal error |
 | `2026-12-14-windows-adr-0007-spike.md` | M3 | the Windows window-ownership spike: path C has no frame source; path A's Win32 mechanics work, but the pinned build presents no guest window, so ADR-0007 stays Proposed |
 | `2026-12-14-windows-crosvm-presenter.md` | M3 | the pinned Windows crosvm compiles only the 2D path: `3d`/`gfxstream` fail at rutabaga init and the PE has no Vulkan/D3D/DXGI/gfxstream-backend import, so no presenter exists |
 

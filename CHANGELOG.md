@@ -142,7 +142,10 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
   suppressed success, not a failed load. `No soundcards found` is an ALSA late-init snapshot from
   before `vendor_dlkm` loads, so the guest's final card state is not established
   ([evidence](docs/evidence/2026-12-14-windows-audio-diagnosis.md),
-  [ADR-0015](docs/adr/0015-windows-audio.md)).
+  [ADR-0015](docs/adr/0015-windows-audio.md)). A follow-up boot shows the guest AIDL audio HAL
+  loading the primary interface and opening speaker/telephony outputs, but `/proc/asound/cards` is
+  not available on Windows, so the kernel card state stays not established
+  ([evidence](docs/evidence/2026-12-14-windows-audio-card.md)).
 - The Windows sensors responder is part of `serapis-supervisor.exe` and no longer a Python 3
   script: `sensors_host_win.py` is gone, the portable zip does not ship it, and the preflight
   drops its Python check ([evidence](docs/evidence/2026-12-14-windows-rust-sensors.md)). The Unix
