@@ -293,6 +293,38 @@ fn gpu_host_asks_for_gfxstream_and_none_asks_for_nothing() {
 }
 
 #[test]
+fn host_gpu_is_refused_on_whpx_and_allowed_on_kvm() {
+    let mut kvm = spec();
+    kvm.gpu = GpuMode::Host;
+    assert!(kvm.validate().is_empty(), "{:?}", kvm.validate());
+
+    let mut whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
+    whpx.gpu = GpuMode::Host;
+    assert!(
+        whpx.validate().contains(&Violation::GpuHostNeedsPresenter),
+        "{:?}",
+        whpx.validate()
+    );
+
+    for mode in [GpuMode::Guest, GpuMode::None] {
+        let mut whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
+        whpx.gpu = mode;
+        assert!(
+            !whpx.validate().contains(&Violation::GpuHostNeedsPresenter),
+            "{mode:?} must keep working on WHPX"
+        );
+    }
+}
+
+#[test]
+fn the_host_gpu_violation_explains_the_windows_limit() {
+    let message = Violation::GpuHostNeedsPresenter.to_string();
+    for needle in ["Windows", "WHPX", "backend=2d", "presenter", "ADR-0007"] {
+        assert!(message.contains(needle), "{message}");
+    }
+}
+
+#[test]
 fn a_2d_gpu_argument_emits_the_display_flags() {
     let mut spec = spec();
     spec.gpu_argument = Some("displays=[[mode=windowed[720,1280]]],backend=2d".to_owned());
@@ -565,6 +597,7 @@ fn every_violation_renders_a_user_message() {
         Violation::TooManyCpus(64),
         Violation::VsockOnMandatoryPath,
         Violation::SharedDirNeedsUnix,
+        Violation::GpuHostNeedsPresenter,
         Violation::AudioNeedsUnix,
         Violation::XDisplayNeedsUnix,
         Violation::SandboxNeedsUnix,

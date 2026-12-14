@@ -220,6 +220,10 @@ pub enum Violation {
     VsockOnMandatoryPath,
     /// `--shared-dir` is not in `crosvm run --help` on Windows (cfg android/linux).
     SharedDirNeedsUnix,
+    /// `GpuMode::Host` asks for `backend=gfxstream`; the pinned Windows binary fails at rutabaga
+    /// init and has no display presenter
+    /// ([ADR-0007](../../../docs/adr/0007-window-ownership.md)).
+    GpuHostNeedsPresenter,
     /// Run this spec somewhere that can represent the requested audio: the pinned crosvm refuses
     /// `--virtio-snd` on Windows, and the guest's card state after `virtio_snd.ko` loads is not
     /// established ([ADR-0015](../../../docs/adr/0015-windows-audio.md)).
@@ -268,6 +272,11 @@ impl fmt::Display for Violation {
             ),
             Violation::SharedDirNeedsUnix => f.write_str(
                 "--shared-dir exists only in Linux/Android crosvm builds; run this spec on a Unix host",
+            ),
+            Violation::GpuHostNeedsPresenter => f.write_str(
+                "GPU host mode cannot start on Windows/WHPX: the pinned crosvm initializes only \
+                 backend=2d and has no display presenter; use guest or none, or a crosvm built \
+                 with a presenter (ADR-0007)",
             ),
             Violation::AudioNeedsUnix => f.write_str(
                 "audio cannot start on Windows/WHPX: the pinned crosvm refuses --virtio-snd there, \
@@ -432,6 +441,12 @@ impl LaunchSpec {
         // `#[cfg(any(target_os = "android", target_os = "linux"))]`.
         if self.backend == Backend::Whpx && self.shared_dir.is_some() {
             out.push(Violation::SharedDirNeedsUnix);
+        }
+
+        // Host mode maps to `backend=gfxstream`, which the pinned Windows binary cannot
+        // initialize; it also has no presenter (ADR-0007). Refuse it before crosvm starts.
+        if self.backend == Backend::Whpx && self.gpu == GpuMode::Host {
+            out.push(Violation::GpuHostNeedsPresenter);
         }
 
         // The pinned crosvm refuses `--virtio-snd` on Windows, so audio cannot be launched there
