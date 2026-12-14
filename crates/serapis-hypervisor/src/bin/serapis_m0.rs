@@ -99,7 +99,7 @@ fn run_plan(args: &[String]) -> ExitCode {
     let violations = spec.validate();
     if !violations.is_empty() {
         for violation in &violations {
-            eprintln!("violation: {violation:?}");
+            eprintln!("violation: {violation}");
         }
         return ExitCode::from(3);
     }

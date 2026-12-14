@@ -552,3 +552,43 @@ fn a_named_pipe_console_emits_the_namedpipe_form() {
         "a named pipe is not a unix stream: {rpc}"
     );
 }
+
+#[test]
+fn every_violation_renders_a_user_message() {
+    let all = [
+        Violation::DuplicateChannel(HVC_KERNEL_LOG),
+        Violation::MissingChannel(HVC_EVENT),
+        Violation::UnknownChannel(MAX_CONSOLE_PORT + 1),
+        Violation::MemoryTooLow(512),
+        Violation::MemoryAboveBudget(16384),
+        Violation::NoCpu,
+        Violation::TooManyCpus(64),
+        Violation::VsockOnMandatoryPath,
+        Violation::SharedDirNeedsUnix,
+        Violation::AudioNeedsUnix,
+        Violation::XDisplayNeedsUnix,
+        Violation::SandboxNeedsUnix,
+        Violation::PathNotEncodable,
+    ];
+
+    for violation in all {
+        let message = violation.to_string();
+        assert!(!message.is_empty(), "{violation:?} has no message");
+        assert!(
+            !message.contains("Violation"),
+            "the message must not leak the enum type: {message}"
+        );
+        assert!(
+            !message.contains('_'),
+            "the message must be prose, not the variant name: {message}"
+        );
+    }
+}
+
+#[test]
+fn the_audio_violation_explains_the_windows_refusal() {
+    let message = Violation::AudioNeedsUnix.to_string();
+    for needle in ["Windows", "--virtio-snd", "ADR-0015"] {
+        assert!(message.contains(needle), "{message}");
+    }
+}
