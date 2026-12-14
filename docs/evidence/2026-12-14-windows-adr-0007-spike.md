@@ -293,10 +293,13 @@ Not established:
 ## Verdict
 
 Neither path meets ADR-0007's criteria, and the reason is upstream of the choice: **the Windows
-display path has no presenter.** ADR-0007 stays **Proposed**; the M3 gate stays blocked. The next
-useful step is not a window-ownership prototype but a crosvm Windows build that actually presents
-(`gfxstream_display` or `vulkan_display`), or a written decision to accept a capture-based host
-surface. Until then, path A and path C cannot be compared.
+display path has no presenter.** ADR-0007 stays **Proposed**; the M3 gate stays blocked. A follow-up
+binary audit shows the pinned build compiles only the 2D path and imports no Vulkan/D3D/DXGI
+runtime ([presenter evidence](2026-12-14-windows-crosvm-presenter.md)).
+
+The next useful step is not a window-ownership prototype but a crosvm Windows build that actually
+presents (`gfxstream_display` or `vulkan_display`), or a written decision to accept a capture-based
+host surface. Until then, path A and path C cannot be compared.
 
 ## Sources
 

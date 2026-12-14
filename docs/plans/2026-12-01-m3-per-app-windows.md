@@ -35,6 +35,11 @@ The gate therefore stays closed. The prerequisite for re-running it is a crosvm 
 presents the guest surface (`gfxstream_display` or `vulkan_display`), or a written decision to accept
 a capture-based host surface; until one exists, tasks 1-8 cannot start.
 
+A follow-up audit of the pinned binary explains why: `--gpu` accepts `2d`, `3d` and `gfxstream`, but
+only `2d` initializes; `3d`/`gfxstream` fail at rutabaga init, and the binary imports no
+gfxstream/Vulkan/D3D/DXGI runtime ([presenter evidence](../evidence/2026-12-14-windows-crosvm-presenter.md)).
+Re-pinning crosvm with a presenter is a separate decision, not part of this plan's gate.
+
 ## 2. What gets built
 
 `WindowBridge` is a system app in the guest that holds `SurfaceControl` and
@@ -98,3 +103,4 @@ Answers go in the prototype evidence file before task 2 starts.
 | 2026-12-01 | Initial outline | marks the dependency on ADR-0007 |
 | 2026-12-10 | Recorded that the Windows alpha closes the M1 feature set, made the Windows ADR-0007 spike a hard gate, and corrected Task 5's evidence to a task/surface check instead of `app list` | `app list` returns installed packages, which `stopApp` does not remove; the alpha leaves window ownership to M3 |
 | 2026-12-14 | Ran the Windows ADR-0007 spike: path C fast-failed at the surface-export gate, path A's Win32 mechanics were measured, and the pinned crosvm presented no window, so the gate stays blocked | the spike returned blocked rather than a path choice ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)) |
+| 2026-12-14 | Binary audit: the pin compiles only the 2D path; `3d`/`gfxstream` fail at rutabaga init and no Vulkan/D3D/DXGI runtime is imported | the gate's prerequisite is a re-pinned crosvm, not another configuration ([evidence](../evidence/2026-12-14-windows-crosvm-presenter.md)) |

@@ -62,6 +62,24 @@ Therefore the selection rule cannot be applied yet: A does not demonstrably keep
 and C has no source to render. This ADR stays **Proposed**. Its criteria stay as written, and the
 latency target is **not** redefined after the fact.
 
+## Binary capability of the Windows pin (2026-12-14)
+
+A follow-up audit asked whether a different `--gpu` value on the same binary could produce frames
+([evidence](../evidence/2026-12-14-windows-crosvm-presenter.md)). It cannot:
+
+- `--gpu` **parses** `2d`, `3d`/`virglrenderer`, and `gfxstream`, but only `2d` initializes. `3d` and
+  `gfxstream` exit with `failed to build rutabaga invalid rutabaga build parameters` and
+  `failed to initialize gpu frontend`.
+- The binary's PE import table has no `gfxstream_backend`, `vulkan-1`, `d3d11`, or `dxgi`; the only
+  graphics-adjacent imports are `gdi32` and `user32`. `host_display feature is not enabled` is
+  present and no `GuiWindow::show()` caller exists.
+- `GpuMode::Host` maps to `backend=gfxstream` (`serapis-hypervisor`), so **host mode cannot run on
+  this pin**; a supervisor `--gpu-argument` with `backend=gfxstream` fails during GPU device creation.
+
+Consequently the pinned binary cannot be configured into a presenter. The only routes to frames are
+a re-pinned crosvm with `gfxstream_display` (A) or `vulkan_display` (B), or a capture/stream stack
+(C, outside the project boundary). A rebuild is a separate decision; this branch does not attempt it.
+
 ## Consequences until the decision is made
 
 - `serapis-shell` must not import platform-specific window APIs before this ADR has
@@ -73,5 +91,8 @@ latency target is **not** redefined after the fact.
 - **A Windows presenter comes first.** Until a crosvm Windows build shows the guest surface in a
   window (or a capture-based host surface is accepted in writing), there is nothing for A or C to
   attach or sample, and M3 multi-window work stays blocked.
+- **Do not offer `GpuMode::Host` on Windows with the current pin.** The only backend that initializes
+  there is `2d`, and it has no presenter; `gfxstream`/`3d` fail at rutabaga init
+  ([evidence](../evidence/2026-12-14-windows-crosvm-presenter.md)).
 - The spike's Win32 helpers live in `serapis-vmm-control` (`win32_window`) behind a harness
   example, not in the shell; they are a measurement tool until this ADR is Accepted.
