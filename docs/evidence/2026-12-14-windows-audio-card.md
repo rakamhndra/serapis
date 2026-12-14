@@ -76,8 +76,8 @@ No `virtio_snd`, `snd`, `card`, or ALSA line follows the load. The Android audio
 17:00:43.080 AudioFlinger: openOutput() ... Device AUDIO_DEVICE_OUT_TELEPHONY_TX
 ```
 
-The same sequence appears in a second boot without `androidboot.console` (16:53:57-58). The guest
-reaches a HAL output path; it does not crash on audio.
+The same sequence appears again in the 16:57 boot with the console property on `ttyS0`
+(16:57:58-59). The guest reaches a HAL output path; it does not crash on audio.
 
 ## What this establishes
 
