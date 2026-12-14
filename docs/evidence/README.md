@@ -40,6 +40,7 @@ that produced them, not a comfortable summary.
 | `2026-12-10-agent-image-build.md` | M1 | the two-half agent build run for real: a `0754` injected directory stopped the agent, the artifact was repaired and reaches `ready` |
 | `2026-12-10-windows-2h-stability.md` | v0.1.0-alpha | two hours on the repaired agent disk: `ready` to `session stop` with no restart, plus launch/shot baseline |
 | `2026-12-13-windows-session-start-inheritance.md` | v0.1.0-alpha | the detached supervisor no longer keeps a caller's redirected stdout/stderr open; before/after runs and a console run |
+| `2026-12-14-windows-rust-sensors.md` | v0.1.0-alpha | the sensors responder is built into `serapis-supervisor.exe`; the package drops Python 3 and three runs boot, screenshot and stop without it |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.

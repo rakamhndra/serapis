@@ -13,6 +13,7 @@
 //! run loop in `run.rs` never sees the difference.
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Child;
 
 use serapis_hypervisor::{
@@ -45,6 +46,7 @@ pub struct TransportOpts {
     /// The named-pipe prefix on Windows; ignored on Unix.
     pub session: String,
     pub sensors: bool,
+    /// Unix only: path to `tools/m0/sensors_host.py`; ignored on Windows.
     pub sensors_host: PathBuf,
     pub token: u64,
     /// Unix only: a two-way FIFO for the kernel console (the M0/M1 test affordance).
@@ -63,17 +65,38 @@ pub struct Wired {
     pub keepalive: Keepalive,
 }
 
-/// Keeps the sensors child and the FIFO writers alive for the run, and kills the child when it
-/// is dropped, whichever way `serve` returns.
+/// Keeps the sensors responder and any Unix helper child or FIFO writers alive for the run, and
+/// tears them down when dropped or shut down, whichever way `serve` returns.
 #[derive(Debug, Default)]
 pub struct Keepalive {
+    #[cfg(unix)]
     child: Option<Child>,
+    #[cfg(unix)]
     #[allow(dead_code)]
     files: Vec<std::fs::File>,
+    #[cfg(windows)]
+    sensors: Option<crate::sensors::SensorsHandle>,
+}
+
+impl Keepalive {
+    /// Stop the sensors responder and any Unix helper child cleanly, waiting for the Windows
+    /// sensors task to exit before returning.
+    pub async fn shutdown(mut self) {
+        #[cfg(unix)]
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        #[cfg(windows)]
+        if let Some(sensors) = self.sensors.take() {
+            sensors.stop().await;
+        }
+    }
 }
 
 impl Drop for Keepalive {
     fn drop(&mut self) {
+        #[cfg(unix)]
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -381,8 +404,8 @@ mod platform {
         PathBuf::from(format!(r"\\.\pipe\{session}-hvc4"))
     }
 
-    /// crosvm's sensors HAL opens `hvc18` (control) and `hvc19` (data); the responder is
-    /// `tools/m0/sensors_host_win.py`, which defaults to the same two names.
+    /// crosvm's sensors HAL opens `hvc18` (control) and `hvc19` (data); the built-in Windows
+    /// sensors responder (`crate::sensors`) connects to these two named pipes.
     const SENSOR_CONTROL: &str = r"\\.\pipe\serapis-sensors-control";
     const SENSOR_DATA: &str = r"\\.\pipe\serapis-sensors-data";
 
@@ -392,14 +415,12 @@ mod platform {
 
         let mut keepalive = Keepalive::default();
         if opts.sensors {
-            let child = std::process::Command::new("python")
-                .arg(&opts.sensors_host)
-                .arg(SENSOR_CONTROL)
-                .arg(SENSOR_DATA)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()?;
-            keepalive.child = Some(child);
+            // crosvm creates the named-pipe servers when it starts, so the responder task opens
+            // them with a retry loop in the background; `connect` checks it is still alive.
+            keepalive.sensors = Some(crate::sensors::SensorsHandle::spawn(
+                PathBuf::from(SENSOR_CONTROL),
+                PathBuf::from(SENSOR_DATA),
+            ));
         }
 
         let consoles = base_consoles(opts);
@@ -444,7 +465,21 @@ mod platform {
                     keepalive,
                 })
             }
-            Err(_) => Err(TransportError::Timeout),
+            Err(_) => {
+                // A dead responder explains a connect that never finished; a successful or
+                // failed connect keeps its own outcome.
+                if keepalive
+                    .sensors
+                    .as_ref()
+                    .is_some_and(crate::sensors::SensorsHandle::is_finished)
+                {
+                    return Err(TransportError::Config(
+                        "the Windows sensors responder stopped before the guest connected"
+                            .to_owned(),
+                    ));
+                }
+                Err(TransportError::Timeout)
+            }
         }
     }
 
@@ -470,7 +505,7 @@ mod platform {
         }
     }
 
-    fn base_consoles(opts: &TransportOpts) -> Vec<ConsolePort> {
+    pub(super) fn base_consoles(opts: &TransportOpts) -> Vec<ConsolePort> {
         let rpc = rpc_pipe(&opts.session);
         let events = events_pipe(&opts.session);
         (0..20u8)
@@ -627,5 +662,25 @@ mod tests {
         let mut options = opts(Some(HVC_KERNEL_LOG), false);
         options.transfer_input = None;
         assert!(options.check_transfer_port().is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_sensors_wire_hvc18_and_hvc19_named_pipes() {
+        let with_sensors = platform::base_consoles(&opts(None, true));
+        assert_eq!(with_sensors[18].kind, ConsoleKind::NamedPipe);
+        assert_eq!(
+            with_sensors[18].path,
+            PathBuf::from(r"\\.\pipe\serapis-sensors-control")
+        );
+        assert_eq!(with_sensors[19].kind, ConsoleKind::NamedPipe);
+        assert_eq!(
+            with_sensors[19].path,
+            PathBuf::from(r"\\.\pipe\serapis-sensors-data")
+        );
+
+        let without_sensors = platform::base_consoles(&opts(None, false));
+        assert_eq!(without_sensors[18].kind, ConsoleKind::Sink);
+        assert_eq!(without_sensors[19].kind, ConsoleKind::Sink);
     }
 }

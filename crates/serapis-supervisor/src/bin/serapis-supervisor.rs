@@ -402,8 +402,8 @@ async fn run_once(
 
     // The clean stop is the `session.stop` control method or the shell.
     stop_crosvm(child);
-    // `keepalive` kills the sensors process when it is dropped.
-    drop(keepalive);
+    // Stop the sensors responder (and any Unix helper child) cleanly before returning.
+    keepalive.shutdown().await;
     transport::cleanup(&opts);
 
     match outcome {
