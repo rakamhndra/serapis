@@ -455,17 +455,7 @@ mod platform {
             let events = connect_pipe(&events_pipe).await?;
             Ok::<_, std::io::Error>((rpc, events))
         };
-        let result = tokio::time::timeout(CONNECT_TIMEOUT, connected).await;
-        if keepalive
-            .sensors
-            .as_ref()
-            .is_some_and(crate::sensors::SensorsHandle::is_finished)
-        {
-            return Err(TransportError::Config(
-                "the Windows sensors responder stopped before the guest connected".to_owned(),
-            ));
-        }
-        match result {
+        match tokio::time::timeout(CONNECT_TIMEOUT, connected).await {
             Ok(result) => {
                 let (rpc, events) = result?;
                 Ok(Wired {
@@ -475,7 +465,21 @@ mod platform {
                     keepalive,
                 })
             }
-            Err(_) => Err(TransportError::Timeout),
+            Err(_) => {
+                // A dead responder explains a connect that never finished; a successful or
+                // failed connect keeps its own outcome.
+                if keepalive
+                    .sensors
+                    .as_ref()
+                    .is_some_and(crate::sensors::SensorsHandle::is_finished)
+                {
+                    return Err(TransportError::Config(
+                        "the Windows sensors responder stopped before the guest connected"
+                            .to_owned(),
+                    ));
+                }
+                Err(TransportError::Timeout)
+            }
         }
     }
 

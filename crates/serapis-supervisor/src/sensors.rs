@@ -18,6 +18,8 @@ use tokio::task::JoinHandle;
 pub const HEADER_LEN: usize = 8;
 pub const REPLY_COMMAND: u32 = 2;
 pub const MAX_PAYLOAD: usize = 64 * 1024;
+/// The old `sensors_host_win.py` window. It is a backstop only: crosvm creates the pipes when it
+/// starts, and the supervisor's own connect timeout covers the `hvc3`/`hvc4` channels.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 
 const CONNECT_RETRY_INTERVAL: Duration = Duration::from_millis(200);
@@ -203,17 +205,13 @@ async fn serve_control(mut control: NamedPipeClient, mut cancel: watch::Receiver
             },
         };
         if is_list_sensors(&frame.payload) {
-            tokio::select! {
-                biased;
-                _ = cancel.changed() => break,
-                res = write_frame(&mut control, REPLY_COMMAND, true, b"0\n") => {
-                    if let Err(error) = res {
-                        if error.kind() != io::ErrorKind::BrokenPipe {
-                            eprintln!("sensors: control write failed: {error}");
-                        }
-                        break;
-                    }
+            // Write the reply to completion: cancelling a `write_all` mid-frame would leave a
+            // truncated frame on the pipe, and the loop checks `cancel` before the next read.
+            if let Err(error) = write_frame(&mut control, REPLY_COMMAND, true, b"0\n").await {
+                if error.kind() != io::ErrorKind::BrokenPipe {
+                    eprintln!("sensors: control write failed: {error}");
                 }
+                break;
             }
         }
     }
