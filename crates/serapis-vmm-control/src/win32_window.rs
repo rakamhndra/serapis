@@ -404,7 +404,8 @@ pub fn style_bits(handle: isize) -> io::Result<(u32, u32)> {
 ///
 /// The two writes are not atomic. If the extended-style write fails, the base style that was just
 /// replaced is put back before the error is returned, so a failure cannot leave a half-styled
-/// window behind.
+/// window behind. This does not refresh the non-client frame cache; callers changing frame styles
+/// must call [`refresh_frame`] after the parent/child relationship is in its final state.
 pub fn set_style_bits(handle: isize, style: u32, ex_style: u32) -> io::Result<()> {
     require_window(handle)?;
     // `SetWindowLongW` returns the previous value, which can legitimately be zero, so success is
@@ -603,7 +604,8 @@ pub fn foreground_window() -> Option<isize> {
     }
 }
 
-/// The nearest top-level window above `handle` in z-order, if any.
+/// The nearest window above `handle` in z-order. For a top-level window this is another
+/// top-level window; for a child window this is the previous sibling in its parent.
 pub fn previous_z_order_window(handle: isize) -> io::Result<Option<isize>> {
     require_window(handle)?;
     // SAFETY: `handle` names a live window; `GW_HWNDPREV` only queries its z-order neighbor.

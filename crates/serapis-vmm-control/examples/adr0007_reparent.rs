@@ -11,7 +11,8 @@
 //! adr0007_reparent probe    --pid N [--pid N ...]
 //! adr0007_reparent watch    --pid N ... [--timeout-ms N]
 //! adr0007_reparent baseline --pid N ... [--reps N]
-//! adr0007_reparent attach   --pid N ... [--hold-ms N] [--width N] [--height N] [--input-test]
+//! adr0007_reparent attach   --pid N ... [--handle N] [--hold-ms N] [--width N] [--height N]
+//!                           [--input-test] [--snap-test] [--show]
 //! adr0007_reparent gone     --handle N
 //! ```
 //!
@@ -296,8 +297,8 @@ mod spike {
         unsafe { DestroyWindow(window as Handle) };
     }
 
-    /// Reads the current client area of a window in screen pixels.
-    fn host_client_rect(window: isize) -> Result<Rect, String> {
+    /// Converts a window's client area to a screen-space rectangle.
+    fn client_screen_rect(window: isize) -> Result<Rect, String> {
         let client = win32_window::client_rect(window).map_err(|error| error.to_string())?;
         let origin =
             win32_window::client_to_screen(window, 0, 0).map_err(|error| error.to_string())?;
@@ -307,6 +308,11 @@ mod spike {
             right: origin.x.saturating_add(client.width()),
             bottom: origin.y.saturating_add(client.height()),
         })
+    }
+
+    /// Reads the current client area of a host window in screen pixels.
+    fn host_client_rect(window: isize) -> Result<Rect, String> {
+        client_screen_rect(window)
     }
 
     fn rect_distance(a: Rect, b: Rect) -> i32 {
@@ -654,11 +660,10 @@ mod spike {
         }
     }
 
-    /// Puts a foreign window back the way it was found.
-    ///
-    /// `attach` changes a window owned by another process, so every early return, failed call and
-    /// panic must restore it. The guard is armed only after the style change succeeded, and its
-    /// `Drop` runs the same restore path as the explicit detach.
+    /// The Win32 fallback path is best-effort: `Drop` retries restoration after ordinary errors and
+    /// keeps the host alive instead of explicitly destroying it when the guest may still be a
+    /// child. If those calls keep failing, process shutdown can still reclaim the host HWND; the
+    /// harness reports this as a critical cleanup failure rather than claiming the guest was safe.
     struct RestoreGuard {
         handle: isize,
         original_parent: Option<isize>,
@@ -725,7 +730,9 @@ mod spike {
         fn drop(&mut self) {
             if self.armed {
                 if let Err(error) = self.restore() {
-                    eprintln!("warning: cannot restore the guest window: {error}");
+                    eprintln!(
+                        "critical: cannot restore the guest window: {error}; process shutdown may still destroy the host HWND"
+                    );
                 }
             }
         }
@@ -897,38 +904,97 @@ mod spike {
         );
 
         if args.snap_test {
-            // Ask the Windows shell to snap the foreground host left, then verify the resulting
-            // outer frame and that the child still matches its client rectangle.
-            // SAFETY: these calls synthesize keyboard events only; they pass no pointers or buffers.
-            unsafe {
-                keybd_event(VK_LWIN, 0, 0, 0);
-                keybd_event(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY, 0);
-                keybd_event(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
-                keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
-            }
-            std::thread::sleep(Duration::from_millis(700));
-            let snapped_host = win32_window::window_rect(host.handle)
-                .map_err(|error| format!("read snapped host: {error}"))?;
-            let snapped_client = host_client_rect(host.handle)?;
-            let guest_rect = win32_window::window_rect(window.handle)
-                .map_err(|error| format!("read guest after snap: {error}"))?;
+            let host_is_foreground = win32_window::foreground_window() == Some(host.handle);
+            let (status, host_changed, guest_follows, host_rect, parent_is_host) =
+                if !host_is_foreground {
+                    ("skipped", "not-run", "not-run", None, "not-run")
+                } else {
+                    let original_host_rect = win32_window::window_rect(host.handle)
+                        .map_err(|error| format!("read host before snap: {error}"))?;
+                    // Ask the Windows shell to snap the foreground host left. The wait below pumps
+                    // the host's queue so WM_SIZE is handled before guest geometry is checked.
+                    // SAFETY: these calls synthesize keyboard events only; they pass no buffers.
+                    unsafe {
+                        keybd_event(VK_LWIN, 0, 0, 0);
+                        keybd_event(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY, 0);
+                        keybd_event(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
+                        keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
+                    }
+                    let changed_host = wait_until(Duration::from_secs(3), || {
+                        let current = win32_window::window_rect(host.handle).ok()?;
+                        if rect_distance(current, original_host_rect) > 2 {
+                            Some(current)
+                        } else {
+                            None
+                        }
+                    });
+                    let host_changed = if changed_host.is_some() {
+                        "true"
+                    } else {
+                        "false"
+                    };
+                    let guest_followed = if changed_host.is_some() {
+                        wait_until(Duration::from_secs(3), || {
+                            let host_client = host_client_rect(host.handle).ok()?;
+                            let guest_frame = win32_window::window_rect(window.handle).ok()?;
+                            if rect_distance(guest_frame, host_client) <= 2 {
+                                Some(())
+                            } else {
+                                None
+                            }
+                        })
+                        .is_some()
+                    } else {
+                        false
+                    };
+                    let guest_follows = if changed_host.is_none() {
+                        "not-run"
+                    } else if guest_followed {
+                        "true"
+                    } else {
+                        "false"
+                    };
+                    let parent_is_host =
+                        win32_window::parent_of(window.handle) == Some(host.handle);
+                    let host_rect = win32_window::window_rect(host.handle)
+                        .map_err(|error| format!("read snapped host: {error}"))?;
+                    (
+                        "tested",
+                        host_changed,
+                        guest_follows,
+                        Some(host_rect),
+                        if parent_is_host { "true" } else { "false" },
+                    )
+                };
             record(
                 "snap",
                 &[
-                    ("host_left", snapped_host.left.to_string()),
-                    ("host_top", snapped_host.top.to_string()),
-                    ("host_width", snapped_host.width().to_string()),
-                    ("host_height", snapped_host.height().to_string()),
+                    ("status", status.to_owned()),
+                    ("host_foreground", host_is_foreground.to_string()),
+                    ("host_changed", host_changed.to_owned()),
                     (
-                        "guest_follows",
-                        (rect_distance(guest_rect, snapped_client) <= 2).to_string(),
+                        "host_left",
+                        host_rect.map_or("not-run".to_owned(), |rect| rect.left.to_string()),
                     ),
                     (
-                        "parent_is_host",
-                        (win32_window::parent_of(window.handle) == Some(host.handle)).to_string(),
+                        "host_top",
+                        host_rect.map_or("not-run".to_owned(), |rect| rect.top.to_string()),
                     ),
+                    (
+                        "host_width",
+                        host_rect.map_or("not-run".to_owned(), |rect| rect.width().to_string()),
+                    ),
+                    (
+                        "host_height",
+                        host_rect.map_or("not-run".to_owned(), |rect| rect.height().to_string()),
+                    ),
+                    ("guest_follows", guest_follows.to_owned()),
+                    ("parent_is_host", parent_is_host.to_owned()),
                 ],
             );
+            if status == "skipped" {
+                return Err("snap probe requested but host did not become foreground".to_owned());
+            }
         }
 
         // Resizing the host must drag the guest with it.
@@ -938,8 +1004,8 @@ mod spike {
                 .map_err(|error| format!("resize host: {error}"))?;
             let expected = host_client_rect(host.handle)?;
             let followed = wait_until(Duration::from_secs(2), || {
-                let current = win32_window::window_rect(window.handle).ok()?;
-                if rect_distance(current, expected) <= 2 {
+                let guest_frame = win32_window::window_rect(window.handle).ok()?;
+                if rect_distance(guest_frame, expected) <= 2 {
                     Some("true".to_owned())
                 } else {
                     None
