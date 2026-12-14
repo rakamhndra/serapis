@@ -144,29 +144,63 @@ Command (abridged; `<pids>` are the `crosvm.exe` processes of the session):
 ```text
 adr0007_reparent.exe attach --pid <p1> --pid <p2> --pid <p3> --pid <p4> \
     --handle <hwnd> --show --hold-ms 20000
+adr0007_reparent.exe attach --pid <p1> --pid <p2> --pid <p3> --pid <p4> \
+    --handle <hwnd> --show --snap-test --hold-ms 20000
 ```
 
-Two runs produced the same picture; five runs in total (two before the frame fix, three after) stayed
-within these ranges:
+The first command is the ordinary attach/resize/focus/detach pass. The second injects the Windows
+`Win+Left` snap chord while the host is foreground, then records the resulting frame and guest
+parent. All Win32 mutations are isolated in the example and `serapis-vmm-control`; the shell remains
+untouched.
 
-| Measurement | Range over five runs |
+Repeated ordinary attach runs showed the same mechanical result; the table gives the observed range,
+not a percentile distribution. The single `--snap-test` run is listed separately because the
+injected Windows chord did not change the host geometry and its first subsequent resize did not
+settle.
+
+| Measurement | Ordinary attach runs |
 |---|---|
-| `SetParent` call | 0-3 ms |
-| attach total (style + refresh + reparent + place + fit) | 1-6 ms |
+| `SetParent` call | 0-1 ms |
+| attach total (style + refresh + reparent + place + fit) | 2-6 ms |
 | guest frame equals host client area | yes, 0 px distance in every run |
 | guest DPI after attach | 120 in every run |
-| host resize 768x700 → guest followed | 1-9 ms |
-| host resize 1280x720 → guest followed | 2-6 ms |
+| host resize 768x700 → guest followed | 1-6 ms; all ordinary runs followed |
+| host resize 1280x720 → guest followed | 1-6 ms; all ordinary runs followed |
 | `SetForegroundWindow(host)` reached foreground | yes, 0-2 ms |
-| detach (`SetParent(NULL)`, style restore, frame refresh, position restore) | 6-21 ms |
+| host z-order | nearest previous top-level handle recorded; foreground remained host |
+| detach (`SetParent` to original parent, style restore, frame refresh, position restore) | 3-10 ms |
 | style restored exactly | yes in every run |
 | window alive after detach | yes in every run |
-| guest pixels under `PrintWindow` | one colour, `0,0,0` |
+| guest pixels under `PrintWindow` | one colour, `0,0,0`, 1.0000 dominant fraction |
 
-So the Win32 mechanics are cheap and reversible: attach, resize propagation, focus, and detach all
-work, and the guest HWND survives the round trip. `SetParent` returned a non-null previous parent
-(`Some(65552)`) even though `GetParent` reported none before the style change; the harness records
-both rather than assuming a cause.
+`adr0007_reparent.exe attach` was run with `--snap-test` after verifying that the host was
+foreground. The harness injects Win+Left and pumps its message queue until the host frame changes
+and the guest matches the new client area:
+
+| Observation | Result |
+|---|---|
+| host frame before chord | 900x700 at (80,80) |
+| host frame after snap | 976x1088 at (-8,0) |
+| guest follows the snapped client rectangle | yes, within 2 px |
+| guest parent remains the host | yes |
+| resize after snap (768x700, 1280x720) | 29 ms and 67 ms; guest client followed both |
+
+This confirms the Windows shell snapped the host in this run. An earlier harness version slept
+without pumping `WM_SIZE` and produced an invalid no-change result; that attempt is excluded. The
+current harness verifies the resulting bounds and guest-follow result instead of treating the hotkey
+call itself as proof.
+
+So the Win32 mechanics are cheap and reversible in the ordinary run: attach, resize propagation,
+focus and detach all work, and the guest HWND survives the round trip.
+
+The attached guest window reports 96 DPI before parenting and 120 DPI (the host's 125% scale) after
+`SetParent`. Microsoft's `SetParent` documentation says cross-process parenting can force-reset the
+child process's DPI awareness; this is a process-wide side effect, not proof of correct multi-monitor
+DPI handling. The crosvm worker is stopped after each run, so no reset persisted to a later run.
+
+The `SetParent` API's non-null previous-handle result and `GetAncestor(GA_PARENT)`'s normalized parent
+record are both kept in the raw harness output; the evidence does not infer a cause from that
+difference.
 
 What this does **not** show is a working path A: the window it attached is the hidden 1x1 pool
 window that crosvm never presents. There is no rendered surface to judge, so the criteria that
@@ -188,9 +222,11 @@ keys never reached the guest, or Settings does not change visibly on two DPAD pr
 delivery is not established.** IME was not exercised: the only IME artefact is a hidden
 `Default IME` window owned by crosvm. **IME is not established.**
 
-## Session-level numbers (the only objective timings available)
+## Session-level numbers; direct-window baseline unavailable
 
 Three cold boots on the agent disk, `serapis session start` → `ready`:
+
+Command: set `SERAPIS_CROSVM` to the pinned package binary, then run `serapis --data-dir <session-dir> session start`; poll `serapis --data-dir <session-dir> status --json` until `state=ready`.
 
 | Boot | `session start` call | time to `ready` |
 |---|---|---|
@@ -206,8 +242,15 @@ Guest screenshot through the agent (`app shot`, 720x1080 PNG):
 | 2 | 1,029 ms | 651,510 |
 | 3 | 825 ms | 648,643 |
 
-"Time until the window opens" has no meaning here: no window opens. Earlier records that quoted
-"1.6 s to the first crosvm process" measured process creation, not a window.
+`app shot` has no host-window latency because it calls the guest agent directly.
+
+| Metric | p50 | p95 (nearest rank) | max | n |
+|---|---:|---:|---:|---:|
+| `session start` → agent `ready` | 27,499 ms | 38,865 ms | 38,865 ms | 3 |
+| guest `app shot` response | 1,029 ms | 2,184 ms | 2,184 ms | 3 |
+
+These are session/screenshot metrics, **not** a substitute for the ADR's p95 extra presentation
+latency. That comparison remains unmeasurable without a visible direct path and a Path C frame source.
 
 ## M3 prototype questions
 
@@ -233,16 +276,18 @@ Established, with commands and numbers above:
 2. There is no cross-process surface interface, so path C cannot be built without changing crosvm
    or adding a capture stack.
 3. The Win32 half of path A (find by pid, `SetParent`, style change with `SWP_FRAMECHANGED`, resize
-   propagation, focus, detach) works and costs 0-21 ms per step on this host, and the guest window
-   survives the round trip. The guest pixels stay black even when the window is forced visible,
-   which matches the missing presenter.
+   propagation, focus, detach) works and costs 0-10 ms per operation on the ordinary path. The
+   guest window survives the round trip, but its pixels stay black even when forced visible.
+4. A single Windows `Win+Left` Snap test placed the host at the left half, and the guest child
+   followed the snapped client bounds; the result and host z-order readings are recorded above.
 
 Not established:
 
 1. Whether path A keeps keyboard and IME alive: no rendered surface and a null input result.
 2. The p95 latency difference between direct and embedded presentation: there is no direct
    presentation to compare against.
-3. Multi-monitor and per-monitor DPI behaviour: the host has one 1920x1080 display at 125%.
+3. Moving across monitors or mixed-DPI displays: only one 1920x1080 display at 125% was present.
+   Reparenting changed the window's reported DPI from 96 to 120, but that is not a multi-monitor test.
 4. Any per-window memory cost: the only windows measurable are empty pool windows.
 
 ## Verdict
@@ -252,6 +297,38 @@ display path has no presenter.** ADR-0007 stays **Proposed**; the M3 gate stays 
 useful step is not a window-ownership prototype but a crosvm Windows build that actually presents
 (`gfxstream_display` or `vulkan_display`), or a written decision to accept a capture-based host
 surface. Until then, path A and path C cannot be compared.
+
+## Sources
+
+Microsoft API contracts used by the harness:
+
+- [SetParent](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setparent):
+  style bits are not changed automatically; set `WS_CHILD` before attaching and restore the
+  non-child style after detaching. The same page documents cross-process DPI-awareness reset.
+- [SetWindowLongW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowlongw):
+  zero is ambiguous without `SetLastError(0)` and reading `GetLastError`; frame-style changes are
+  cached until `SetWindowPos(SWP_FRAMECHANGED)`.
+- [SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos):
+  `SWP_FRAMECHANGED` recalculates the frame without changing size, position, or z-order.
+- [GetAncestor](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getancestor):
+  `GA_PARENT` reads the real parent and excludes the owner returned by `GetParent` for popup
+  windows.
+- [PrintWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-printwindow):
+  used only to capture the already-existing guest HWND for this diagnosis; it is not proposed as a
+  Path C frame transport.
+
+Pinned crosvm source (commit `80376d9`):
+
+- `gpu_display/src/gpu_display_win/surface.rs`: Windows `Surface` uses
+  `NoopWindowManager as WindowManager`.
+- `gpu_display/src/gpu_display_win/window_manager.rs`: `NoopWindowManager` performs no window
+  placement or show action.
+- `gpu_display/src/gpu_display_win/window.rs`: `GuiWindow::show()` exists but has no caller in the
+  Windows display path at this pin.
+- `gpu_display/src/gpu_display_win/mod.rs`: without `vulkan_display`, `flip_to` returns
+  `host_display feature is not enabled`.
+- `gpu_display/src/gpu_display_win/surface.rs`: `gfxstream_backend_setup_window` is compiled only
+  with `gfxstream_display`.
 
 ## History
 

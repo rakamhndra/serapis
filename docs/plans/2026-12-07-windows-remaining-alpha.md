@@ -61,12 +61,12 @@ The remote download channel is not built, so row 3 is partial. See
 
 ## Track C: W3 session lifecycle, window, input (rows 4, 9, 10) — done 2026-12-07
 
-Implemented: `session start/stop`, the `state.json` lifecycle file, the bounded restart loop,
-crosvm's guest window (`--display-window-keyboard/mouse`), and the Material You shell. Rows 4, 9
-and 10 pass live. Design and evidence:
-[W3 design](2026-12-07-windows-w3-session-window.md),
-[W3 evidence](../evidence/2026-12-07-windows-w3-session-window.md). A stable READY still waits on
-Track A.
+Implemented: `session start/stop`, the `state.json` lifecycle file, the bounded restart loop, the
+crosvm display-window pool (`--display-window-keyboard/mouse`), and the Material You shell. Rows 9
+and 10 pass live. **Row 4 is not established:** the pinned build creates hidden 1x1 HWNDs and never
+presents guest pixels ([correction and spike evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)).
+The W3 record's earlier "window" wording meant a created HWND, not a visible guest window. A stable
+READY still waits on Track A.
 
 ## Track D: W4 apps (rows 5-8)
 

@@ -41,7 +41,10 @@ signals boot completion is not in it, so use an agent-injected image (see
 powershell -ExecutionPolicy Bypass -File launcher.ps1
 ```
 
-The guest window is crosvm's own window. `launcher.ps1 -DataDir .\data` reuses the install.
+The alpha starts the guest VM, but the pinned crosvm build does not display the guest surface in a
+visible host window. Use `serapis app shot <package> -o shot.png` to retrieve a guest screenshot;
+window presentation is blocked pending the Windows ADR-0007 spike ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)).
+`launcher.ps1 -DataDir .\data` reuses the install.
 
 ## 4. Use the apps
 

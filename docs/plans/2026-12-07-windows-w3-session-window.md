@@ -5,6 +5,11 @@
 [remaining-alpha plan](2026-12-07-windows-remaining-alpha.md) and Phase W3 of the
 [Windows plan](2026-12-07-windows-v0.1.0-alpha.md).
 
+> **Correction (2026-12-14):** "the guest window" in this plan refers to a created HWND, not a
+> visible Android surface. The pinned Windows build creates hidden 1x1 display-window HWNDs but
+> never presents the guest. The alpha acceptance row for a visible guest window is now **not
+> established** ([spike evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)).
+
 This phase makes a session real: `serapis session start` brings up the VM and its guest window,
 `serapis session stop` takes it down with nothing left behind, and a Material You shell shows the
 session and drives the app actions. It closes acceptance rows 4, 9 and 10.

@@ -13,8 +13,11 @@ guest with no Play Services.
 
 ### What this release gives you
 
-- Install an APK and launch it in a guest window: `serapis app install`, `app launch`, `app list`,
-  `app shot`. Screenshots come back as a 720x1080 PNG.
+- Install an APK, launch it in the guest, and retrieve a screenshot: `serapis app install`,
+  `app launch`, `app list`, `app shot`. Screenshots come back as a 720x1080 PNG. The pinned Windows
+  crosvm does not present guest pixels in a visible host window; this is recorded as not established
+  in the [alpha acceptance](docs/evidence/2026-12-07-windows-alpha-acceptance.md) and
+  [ADR-0007 spike](docs/evidence/2026-12-14-windows-adr-0007-spike.md).
 - A session you can stop and recover. `serapis session stop` leaves no `crosvm` process behind,
   and after the VM is killed the supervisor restarts it and returns to `ready` on its own.
 - `serapis init` downloads an image from a channel or assembles one from a vendor directory,
