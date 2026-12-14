@@ -116,7 +116,9 @@ The immediate next action is a design pass on W3 (Track C): the window/frame/inp
   ([evidence](../evidence/2026-12-08-track-e-packaging.md)).
 
 The one-hour stability run (row 11) passes, the forced power-off recovers (row 10), and the
-session-stop race is fixed (row 9). All 13 rows are closed; `v0.1.0-alpha` was tagged and
+session-stop race is fixed (row 9). Twelve of the thirteen rows are closed; row 4, a visible guest
+window, is **not established** because the pinned crosvm has no presenter
+([spike](../evidence/2026-12-14-windows-adr-0007-spike.md)). `v0.1.0-alpha` was tagged and
 published on 2026-12-09 after a rebuild from the release commit
 ([rebuild](../evidence/2026-12-09-alpha-rebuild.md)).
 A machine with none of the build toolchain is still untested for row 2.

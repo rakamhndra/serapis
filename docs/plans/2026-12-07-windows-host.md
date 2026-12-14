@@ -1,5 +1,9 @@
 # Windows host guide (v0.1.0-alpha)
 
+**Status:** superseded (2026-12-14). This is the M0 build guide; use the alpha quickstart for
+current instructions. The Windows sensors responder is built into `serapis-supervisor.exe`, so
+`tools/m0/sensors_host_win.py` is historical.
+
 Machine requirements and bootstrap steps for the Windows host that builds and runs the first
 alpha ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md),
 [Windows plan](2026-12-07-windows-v0.1.0-alpha.md)).

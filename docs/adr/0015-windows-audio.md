@@ -35,7 +35,9 @@ Two measurements contradict that.
    loading `vendor_dlkm`'s `virtio_snd.ko` at 6.26-6.82 s (`Loaded kernel module`) and the loader
    exits 0 ([evidence](../evidence/2026-12-14-windows-audio-diagnosis.md)). Whether a sound card
    is registered after that load is **not established**: the ALSA core logs nothing on card
-   registration, and that run took no in-guest `/proc/asound/cards` read.
+   registration, and that run took no in-guest `/proc/asound/cards` read. A follow-up boot shows the
+   Android AIDL audio HAL loading the primary interface and opening speaker/telephony outputs, but
+   it still has no direct card read ([evidence](../evidence/2026-12-14-windows-audio-card.md)).
 
 ## Decision
 
