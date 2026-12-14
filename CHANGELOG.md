@@ -117,6 +117,10 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Changed
 
+- The Windows sensors responder is part of `serapis-supervisor.exe` and no longer a Python 3
+  script: `sensors_host_win.py` is gone, the portable zip does not ship it, and the preflight
+  drops its Python check ([evidence](docs/evidence/2026-12-14-windows-rust-sensors.md)). The Unix
+  FIFO responder is unchanged.
 - Windows audio is **unsupported**: crosvm creates a virtio-snd PCI device, but the guest image
   binds no driver for it (`No soundcards found`), so nothing reaches the host speakers
   ([ADR-0015](docs/adr/0015-windows-audio.md), [evidence](docs/evidence/2026-12-09-windows-audio.md)).
