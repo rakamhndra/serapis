@@ -46,6 +46,7 @@ that produced them, not a comfortable summary.
 | `2026-12-14-windows-input-storm.md` | v0.1.0-alpha | three controlled runs show the `virtio-input` pipe-error storm is independent of GPU and display flags; the pin creates nonblocking input pipes and treats the no-data read as a fatal error |
 | `2026-12-14-windows-adr-0007-spike.md` | M3 | the Windows window-ownership spike: path C has no frame source; path A's Win32 mechanics work, but the pinned build presents no guest window, so ADR-0007 stays Proposed |
 | `2026-12-14-windows-crosvm-presenter.md` | M3 | the pinned Windows crosvm compiles only the 2D path: `3d`/`gfxstream` fail at rutabaga init and the PE has no Vulkan/D3D/DXGI/gfxstream-backend import, so no presenter exists |
+| `2026-12-15-windows-crosvm-presenter-build-spike.md` | M3 | a `vulkan_display` build compiles on Windows but presents nothing (no `VulkanCreateParams`, no `show()`), and `gfxstream`/`gfxstream_display` fail at the build script and at link |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.
