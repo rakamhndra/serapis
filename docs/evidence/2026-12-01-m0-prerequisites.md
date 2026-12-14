@@ -5,6 +5,8 @@
 runs. This file exists because §0 does not name its output file; without a record, the
 prerequisite check becomes a conversation instead of evidence.
 
+Host-specific paths are shown as placeholders; they were elided on 2026-12-14.
+
 ## 1. Windows machine identity
 
 | Item | Value | Command |
@@ -120,7 +122,7 @@ Checking the remote refs explains why the next clone produced the wrong tree:
 
 | Item | Value |
 |---|---|
-| Command | `git -c http.version=HTTP/1.1 clone --depth 1 --single-branch --branch main https://github.com/google/crosvm C:\Users\rakamhndra\src\crosvm` |
+| Command | `git -c http.version=HTTP/1.1 clone --depth 1 --single-branch --branch main https://github.com/google/crosvm <crosvm-tree>` |
 | Commit | `80376d9fc557e3d6a43de84f43a93e49e535d5dd` |
 | Commit date | 2026-11-30 18:25:39 -0800 |
 | Size | 19.4 MB (shallow) |

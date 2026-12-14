@@ -3,9 +3,11 @@
 Date: 2026-12-08
 Host: Windows 10 22H2.
 
+Host-specific paths are shown as placeholders; they were elided on 2026-12-14.
+
 ## Result
 
-`serapis init --vendor C:\Users\rakamhndra\cf-img --data-dir C:\Users\rakamhndra\serapis-init`
+`serapis init --vendor <vendor-dir> --data-dir <data-dir>`
 (a standard-library Rust port of `tools/m0/build_gpt_disk.py`, `serapis-hypervisor::gpt`) wrote:
 
 - `kernel.bin` (22,897,664 B), `initramfs.img` (43,029,520 B), `bootconfig.txt` (4,759 B)

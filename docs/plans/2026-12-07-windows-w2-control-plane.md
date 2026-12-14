@@ -64,6 +64,10 @@ pub async fn connect(prepared: Prepared) -> Result<Wired, TransportError>;
 | `prepare` | `mkfifo` the sensor channels, spawn `python3 sensors_host.py`, bind the `hvc3`/`hvc4` `UnixListener`, bind the `control.sock` `UnixListener` | spawn `python sensors_host_win.py` over two named pipes, bind a `127.0.0.1:0` TCP control listener |
 | `connect` | accept `hvc3` and `hvc4` (15 s timeout) | connect the named-pipe clients `\\.\pipe\<session>-hvc3` and `...-hvc4` with retry until the 15 s budget expires |
 
+> **Superseded detail (2026-12-14):** the Windows sensors responder is built into
+> `serapis-supervisor.exe`; `sensors_host_win.py` is no longer spawned or shipped
+> ([evidence](../evidence/2026-12-14-windows-rust-sensors.md)).
+
 On Windows the control descriptor `<data-dir>/control.json` (`{ "port": N, "token": N }`) is
 written after the TCP bind, and the CLI reads it instead of guessing a path.
 
