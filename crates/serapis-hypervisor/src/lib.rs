@@ -450,6 +450,10 @@ impl LaunchSpec {
         // `gpu_argument` wins over `gpu` in `argv()`, so validate the value that is actually sent.
         // Host mode maps to `backend=gfxstream`, which the pinned Windows binary cannot initialize;
         // it also has no presenter (ADR-0007). Refuse it before crosvm starts.
+        //
+        // A raw argument with no `backend=` key keeps crosvm's default, which is 2d
+        // (`devices/src/virtio/gpu/mod.rs`, `GpuMode::Mode2D` is `#[default]`); only explicit
+        // non-2d backends are refused here.
         let host_gpu = match &self.gpu_argument {
             Some(argument) => {
                 let argument = argument.to_ascii_lowercase();
@@ -661,4 +665,17 @@ fn console_serial(port: &ConsolePort) -> String {
 /// valid UTF-8 cannot be written into the argv at all.
 fn embeddable(path: &Path) -> bool {
     path.to_str().is_some_and(|text| !text.contains(','))
+}
+
+#[cfg(test)]
+mod gpu_mode_tests {
+    use super::*;
+
+    #[test]
+    fn the_host_backend_is_in_the_uninitializable_list() {
+        let backend = GpuMode::Host
+            .crosvm_backend()
+            .expect("host mode has a crosvm backend");
+        assert!(WINDOWS_UNINITIALIZABLE_BACKENDS.contains(&backend));
+    }
 }
