@@ -670,10 +670,13 @@ mod spike {
         }
     }
 
-    /// The Win32 fallback path is best-effort: `Drop` retries restoration after ordinary errors and
+    /// The Win32 fallback path is best-effort. `Drop` retries restoration after ordinary errors and
     /// keeps the host alive instead of explicitly destroying it when the guest may still be a
-    /// child. If those calls keep failing, process shutdown can still reclaim the host HWND; the
-    /// harness reports this as a critical cleanup failure rather than claiming the guest was safe.
+    /// child. It covers clean unwinds only: Ctrl-C, `TerminateProcess`, and `panic = "abort"` skip
+    /// `Drop`, and Windows then destroys the host HWND together with the cross-process guest child,
+    /// so crosvm must be restarted. After `Drop` gives up, process shutdown can reclaim the host the
+    /// same way; the harness reports that as a critical cleanup failure instead of claiming the
+    /// guest was preserved.
     struct RestoreGuard {
         handle: isize,
         original_parent: Option<isize>,
@@ -1065,16 +1068,29 @@ mod spike {
                 let center_y = client.top.saturating_add(client.height() / 2);
                 // SAFETY: the calls only move the cursor and synthesize an input event; no memory is
                 // passed across the boundary.
-                unsafe {
-                    SetCursorPos(center_x, center_y);
-                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                let moved = unsafe { SetCursorPos(center_x, center_y) };
+                if moved == 0 {
+                    // Clicking now would hit wherever the cursor actually is while the record claimed
+                    // the guest centre, so the sample is dropped instead.
+                    record(
+                        "input",
+                        &[
+                            ("status", "skipped".to_owned()),
+                            ("reason", "SetCursorPos was refused".to_owned()),
+                        ],
+                    );
+                } else {
+                    // SAFETY: the calls only synthesize an input event; no memory is passed.
+                    unsafe {
+                        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                    }
+                    record(
+                        "input_click",
+                        &[("x", center_x.to_string()), ("y", center_y.to_string())],
+                    );
+                    std::thread::sleep(Duration::from_millis(300));
                 }
-                record(
-                    "input_click",
-                    &[("x", center_x.to_string()), ("y", center_y.to_string())],
-                );
-                std::thread::sleep(Duration::from_millis(300));
             }
         }
 
@@ -1154,13 +1170,17 @@ mod spike {
 
     fn run_gone(args: &Args) -> Result<(), String> {
         let handle = args.handle.ok_or("gone needs --handle")?;
+        let alive = win32_window::is_window(handle);
         record(
             "gone",
             &[
                 ("handle", handle.to_string()),
-                ("gone", (!win32_window::is_window(handle)).to_string()),
+                ("gone", (!alive).to_string()),
             ],
         );
+        if alive {
+            return Err(format!("window {handle} is still alive"));
+        }
         Ok(())
     }
 

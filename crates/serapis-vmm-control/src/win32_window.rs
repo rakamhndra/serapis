@@ -475,6 +475,9 @@ pub fn set_style_bits(handle: isize, style: u32, ex_style: u32) -> io::Result<()
 /// `WS_CHILD`/`WS_POPUP` change does not take effect until `SetWindowPos` is called with
 /// `SWP_FRAMECHANGED`. Without this, a spike could attribute "not composed into the parent" to
 /// `SetParent` when the style never took effect.
+///
+/// Like [`move_window`], this is synchronous across processes: if the owning thread stops pumping
+/// messages, the call waits for it instead of returning a timeout.
 pub fn refresh_frame(handle: isize) -> io::Result<()> {
     require_window(handle)?;
     let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
@@ -524,6 +527,11 @@ pub fn reparent(child: isize, parent: Option<isize>) -> io::Result<Option<isize>
 }
 
 /// Moves and resizes a window, in physical pixels, without waiting for the window to react.
+///
+/// This is synchronous for a window owned by another thread: `MoveWindow` sends
+/// `WM_WINDOWPOSCHANGING`/`WM_WINDOWPOSCHANGED`, so a target whose thread has stopped pumping
+/// messages blocks the call until it returns. The harness's `wait_until` deadlines start after the
+/// call, not before it, so a hung guest UI can stall a measurement rather than time it out.
 pub fn move_window(handle: isize, x: i32, y: i32, width: i32, height: i32) -> io::Result<()> {
     require_window(handle)?;
     if width <= 0 || height <= 0 {

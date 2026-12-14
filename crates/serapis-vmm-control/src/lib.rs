@@ -19,7 +19,11 @@ use std::path::{Path, PathBuf};
 pub mod win32;
 
 /// Win32 window discovery and reparenting for the ADR-0007 spike.
+///
+/// This is **not** stable API. It exists only while the ADR is Proposed and is removed or replaced
+/// when the decision is made, so product code must not depend on it.
 #[cfg(windows)]
+#[doc(hidden)]
 pub mod win32_window;
 
 #[derive(Debug, thiserror::Error)]
