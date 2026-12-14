@@ -447,7 +447,12 @@ impl LaunchSpec {
         // Host mode maps to `backend=gfxstream`, which the pinned Windows binary cannot initialize;
         // it also has no presenter (ADR-0007). Refuse it before crosvm starts.
         let host_gpu = match &self.gpu_argument {
-            Some(argument) => argument.to_ascii_lowercase().contains("backend=gfxstream"),
+            Some(argument) => {
+                let argument = argument.to_ascii_lowercase();
+                ["backend=gfxstream", "backend=3d", "backend=virglrenderer"]
+                    .iter()
+                    .any(|backend| argument.contains(backend))
+            }
             None => self.gpu == GpuMode::Host,
         };
         if self.backend == Backend::Whpx && host_gpu {
