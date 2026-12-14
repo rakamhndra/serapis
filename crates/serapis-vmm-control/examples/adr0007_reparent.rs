@@ -31,9 +31,11 @@ use std::process::ExitCode;
 #[cfg(windows)]
 mod spike {
 
+    use std::cell::Cell;
     use std::ffi::c_void;
     use std::io::Write;
     use std::process::ExitCode;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -57,7 +59,10 @@ mod spike {
     const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
     const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
     const VK_DOWN: u8 = 0x28;
+    const VK_LEFT: u8 = 0x25;
+    const VK_LWIN: u8 = 0x5B;
 
     /// The guest window the host procedure resizes on `WM_SIZE`. `0` means "not attached yet".
     static GUEST_WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -371,6 +376,7 @@ mod spike {
         width: i32,
         height: i32,
         input_test: bool,
+        snap_test: bool,
         show: bool,
     }
 
@@ -387,6 +393,7 @@ mod spike {
             width: 900,
             height: 700,
             input_test: false,
+            snap_test: false,
             show: false,
         };
         while let Some(arg) = args.next() {
@@ -436,6 +443,7 @@ mod spike {
                         .map_err(|_| "--height must be a number")?;
                 }
                 "--input-test" => parsed.input_test = true,
+                "--snap-test" => parsed.snap_test = true,
                 "--show" => parsed.show = true,
                 other => return Err(format!("unknown argument {other}")),
             }
@@ -520,6 +528,11 @@ mod spike {
             original.width(),
             original.height(),
         );
+        if let Err(error) = &restored {
+            eprintln!(
+                "warning: the baseline restore failed: {error}; the window may be left resized"
+            );
+        }
         measured?;
         restored.map_err(|error| format!("restore: {error}"))?;
         record(
@@ -591,10 +604,24 @@ mod spike {
         Ok(())
     }
 
+    /// The window `attach` should use: the visible main window if there is one, otherwise the
+    /// largest window with area. The pinned crosvm never shows its display window, so a
+    /// visible-only rule would make the seam unreachable without a handle.
+    fn attach_target(pids: &[u32]) -> Option<WindowInfo> {
+        let windows = guest_windows(pids);
+        pick_main_window(&windows).cloned().or_else(|| {
+            windows
+                .into_iter()
+                .filter(|window| window.rect.area() > 0)
+                .max_by_key(|window| window.rect.area())
+        })
+    }
+
     /// Owns the host window for a whole attach run, so an early `?` cannot leave it behind.
     struct HostWindow {
         handle: isize,
         alive: bool,
+        safe_to_destroy: Rc<Cell<bool>>,
     }
 
     impl HostWindow {
@@ -602,6 +629,7 @@ mod spike {
             Ok(Self {
                 handle: create_host_window(width, height)?,
                 alive: true,
+                safe_to_destroy: Rc::new(Cell::new(true)),
             })
         }
 
@@ -615,6 +643,13 @@ mod spike {
 
     impl Drop for HostWindow {
         fn drop(&mut self) {
+            if self.alive && !self.safe_to_destroy.get() {
+                eprintln!(
+                    "critical: not destroying host window {}; guest may still be its child",
+                    self.handle
+                );
+                return;
+            }
             self.destroy();
         }
     }
@@ -626,19 +661,30 @@ mod spike {
     /// `Drop` runs the same restore path as the explicit detach.
     struct RestoreGuard {
         handle: isize,
+        original_parent: Option<isize>,
         style: u32,
         ex_style: u32,
         rect: Rect,
+        host_safe_to_destroy: Rc<Cell<bool>>,
         armed: bool,
     }
 
     impl RestoreGuard {
-        fn new(handle: isize, style: u32, ex_style: u32, rect: Rect) -> Self {
+        fn new(
+            handle: isize,
+            original_parent: Option<isize>,
+            style: u32,
+            ex_style: u32,
+            rect: Rect,
+            host_safe_to_destroy: Rc<Cell<bool>>,
+        ) -> Self {
             Self {
                 handle,
+                original_parent,
                 style,
                 ex_style,
                 rect,
+                host_safe_to_destroy,
                 armed: false,
             }
         }
@@ -648,14 +694,14 @@ mod spike {
         }
 
         /// The documented detach order: `SetParent(NULL)` first, then clear `WS_CHILD`, then let the
-        /// frame be recalculated.
+        /// frame be recalculated. The guard stays armed until the whole sequence succeeds, so `Drop`
+        /// can retry once if a step fails.
         fn restore(&mut self) -> Result<(), String> {
             if !self.armed {
                 return Ok(());
             }
-            self.armed = false;
             GUEST_WINDOW.store(0, Ordering::Relaxed);
-            win32_window::reparent(self.handle, None)
+            win32_window::reparent(self.handle, self.original_parent)
                 .map_err(|error| format!("detach: {error}"))?;
             win32_window::set_style_bits(self.handle, self.style, self.ex_style)
                 .map_err(|error| format!("restore style: {error}"))?;
@@ -669,6 +715,8 @@ mod spike {
                 self.rect.height(),
             )
             .map_err(|error| format!("restore position: {error}"))?;
+            self.host_safe_to_destroy.set(true);
+            self.armed = false;
             Ok(())
         }
     }
@@ -708,7 +756,8 @@ mod spike {
         let window = match args.handle {
             Some(handle) => win32_window::window_info(handle)
                 .map_err(|error| format!("cannot read window {handle}: {error}"))?,
-            None => main_window(&args.pids).ok_or("no visible guest window to attach")?,
+            None => attach_target(&args.pids)
+                .ok_or("no guest window to attach: none of the given pids owns a window")?,
         };
         record("guest_before", &window_fields(&window));
         let (guest_style, guest_ex_style) = win32_window::style_bits(window.handle)
@@ -725,13 +774,23 @@ mod spike {
             ],
         );
 
-        let mut guard = RestoreGuard::new(window.handle, guest_style, guest_ex_style, window.rect);
+        let mut guard = RestoreGuard::new(
+            window.handle,
+            win32_window::parent_of(window.handle),
+            guest_style,
+            guest_ex_style,
+            window.rect,
+            Rc::clone(&host.safe_to_destroy),
+        );
+        // Arm before the first mutation: a failed style write still needs the restore path, because
+        // `set_style_bits` may already have changed one of the two style words.
+        guard.arm();
+        host.safe_to_destroy.set(false);
         let strip =
             WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
         let embedded_style = (guest_style & !strip) | WS_CHILD | WS_CLIPCHILDREN;
         win32_window::set_style_bits(window.handle, embedded_style, guest_ex_style)
             .map_err(|error| format!("set style: {error}"))?;
-        guard.arm();
         // `SetWindowLongW` only writes cached data; without this the style does not take effect.
         win32_window::refresh_frame(window.handle)
             .map_err(|error| format!("refresh frame after style: {error}"))?;
@@ -749,7 +808,7 @@ mod spike {
         let call_ms = started.elapsed().as_millis();
         GUEST_WINDOW.store(window.handle, Ordering::Relaxed);
         // Recalculate the frame once the window is a child, so the reported style is the one the
-        // window system actually uses.
+        // window system uses.
         win32_window::refresh_frame(window.handle)
             .map_err(|error| format!("refresh frame after attach: {error}"))?;
 
@@ -821,8 +880,58 @@ mod spike {
                 ("ms", started.elapsed().as_millis().to_string()),
             ],
         );
+        record(
+            "host_z_order",
+            &[
+                (
+                    "previous_window",
+                    win32_window::previous_z_order_window(host.handle)
+                        .map(|window| window.map_or("none".to_owned(), |value| value.to_string()))
+                        .unwrap_or_else(|error| format!("error:{error}")),
+                ),
+                (
+                    "foreground_is_host",
+                    (win32_window::foreground_window() == Some(host.handle)).to_string(),
+                ),
+            ],
+        );
 
-        // Resizing the host must drag the guest with it; that is what a snapped window exercises.
+        if args.snap_test {
+            // Ask the Windows shell to snap the foreground host left, then verify the resulting
+            // outer frame and that the child still matches its client rectangle.
+            // SAFETY: these calls synthesize keyboard events only; they pass no pointers or buffers.
+            unsafe {
+                keybd_event(VK_LWIN, 0, 0, 0);
+                keybd_event(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY, 0);
+                keybd_event(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
+                keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
+            }
+            std::thread::sleep(Duration::from_millis(700));
+            let snapped_host = win32_window::window_rect(host.handle)
+                .map_err(|error| format!("read snapped host: {error}"))?;
+            let snapped_client = host_client_rect(host.handle)?;
+            let guest_rect = win32_window::window_rect(window.handle)
+                .map_err(|error| format!("read guest after snap: {error}"))?;
+            record(
+                "snap",
+                &[
+                    ("host_left", snapped_host.left.to_string()),
+                    ("host_top", snapped_host.top.to_string()),
+                    ("host_width", snapped_host.width().to_string()),
+                    ("host_height", snapped_host.height().to_string()),
+                    (
+                        "guest_follows",
+                        (rect_distance(guest_rect, snapped_client) <= 2).to_string(),
+                    ),
+                    (
+                        "parent_is_host",
+                        (win32_window::parent_of(window.handle) == Some(host.handle)).to_string(),
+                    ),
+                ],
+            );
+        }
+
+        // Resizing the host must drag the guest with it.
         for (index, (width, height)) in [(768, 700), (1280, 720)].iter().enumerate() {
             let started = Instant::now();
             win32_window::move_window(host.handle, 80, 80, *width, *height)
@@ -894,7 +1003,11 @@ mod spike {
         }
 
         let detach_started = Instant::now();
-        guard.restore()?;
+        let restored = guard.restore();
+        if let Err(error) = &restored {
+            eprintln!("warning: detach failed; the guard will retry during cleanup: {error}");
+        }
+        restored?;
         let detach_ms = detach_started.elapsed().as_millis();
         let (restored_style, _) = win32_window::style_bits(window.handle)
             .map_err(|error| format!("style restored: {error}"))?;

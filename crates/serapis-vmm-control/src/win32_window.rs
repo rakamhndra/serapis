@@ -68,6 +68,10 @@ const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 /// `SWP_FRAMECHANGED`: recalculate the non-client area after a style change.
 const SWP_FRAMECHANGED: u32 = 0x0020;
+/// `GA_PARENT`: ask `GetAncestor` for the real parent, not the owner.
+const GA_PARENT: u32 = 1;
+/// `GW_HWNDPREV`: previous window in the z-order (the nearest window above this one).
+const GW_HWNDPREV: u32 = 3;
 
 /// A point in physical pixels.
 #[repr(C)]
@@ -99,11 +103,13 @@ unsafe extern "system" {
     fn GetClassNameW(window: Handle, class_name: *mut u16, max_count: i32) -> i32;
     fn GetWindowRect(window: Handle, rect: *mut NativeRect) -> Bool;
     fn GetClientRect(window: Handle, rect: *mut NativeRect) -> Bool;
-    fn GetParent(window: Handle) -> Handle;
+    fn GetAncestor(window: Handle, flags: Uint) -> Handle;
+    fn GetDesktopWindow() -> Handle;
     fn SetParent(child: Handle, new_parent: Handle) -> Handle;
     fn MoveWindow(window: Handle, x: i32, y: i32, width: i32, height: i32, repaint: Bool) -> Bool;
     fn SetForegroundWindow(window: Handle) -> Bool;
     fn GetForegroundWindow() -> Handle;
+    fn GetWindow(window: Handle, command: Uint) -> Handle;
     fn GetWindowLongW(window: Handle, index: i32) -> Long;
     fn SetWindowLongW(window: Handle, index: i32, value: Long) -> Long;
     fn SetWindowPos(
@@ -211,13 +217,22 @@ fn require_window(handle: isize) -> io::Result<()> {
 }
 
 /// The current parent of `handle`, or `None` when it sits on the desktop.
+///
+/// `GetParent` returns the **owner** for a top-level `WS_POPUP` window, so it cannot answer this
+/// question: an owned popup would look already-parented. `GetAncestor(GA_PARENT)` follows the real
+/// parent link, and it reports the desktop window for a top-level window, which is mapped to `None`.
 pub fn parent_of(handle: isize) -> Option<isize> {
-    // SAFETY: as `is_window`; `GetParent` only reads the window's parent link.
-    let parent = unsafe { GetParent(handle as Handle) };
-    if parent.is_null() {
+    if !is_window(handle) {
+        return None;
+    }
+    // SAFETY: `handle` names a live window; `GetAncestor` only walks the parent chain.
+    let ancestor = unsafe { GetAncestor(handle as Handle, GA_PARENT) };
+    // SAFETY: returns the desktop window handle for this thread's desktop; no state is modified.
+    let desktop = unsafe { GetDesktopWindow() };
+    if ancestor.is_null() || ancestor == desktop {
         None
     } else {
-        Some(parent as isize)
+        Some(ancestor as isize)
     }
 }
 
@@ -412,13 +427,24 @@ pub fn set_style_bits(handle: isize, style: u32, ex_style: u32) -> io::Result<()
     // SAFETY: reads the thread-local error set by the call above.
     if previous_ex_style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
         let error = io::Error::last_os_error();
-        // SAFETY: `handle` is still a live window; writing back the value just read is the
-        // documented rollback for the base style, so a failed call does not leave it changed.
-        unsafe {
+        // SAFETY: `handle` may still be a live window; writing back the value just read is the
+        // documented rollback for the base style. The result is checked, because a failed rollback
+        // must not be reported as a clean failure.
+        let rolled_back = unsafe {
             SetLastError(ERROR_SUCCESS);
             SetWindowLongW(handle as Handle, GWL_STYLE, previous_style);
+            GetLastError() == ERROR_SUCCESS
+        };
+        if rolled_back {
+            return Err(error);
         }
-        return Err(error);
+        return Err(io::Error::new(
+            error.kind(),
+            format!(
+                "the extended-style write failed ({error}) and the base-style rollback failed; the \
+                 window may still carry the new style"
+            ),
+        ));
     }
     Ok(())
 }
@@ -574,6 +600,18 @@ pub fn foreground_window() -> Option<isize> {
         None
     } else {
         Some(window as isize)
+    }
+}
+
+/// The nearest top-level window above `handle` in z-order, if any.
+pub fn previous_z_order_window(handle: isize) -> io::Result<Option<isize>> {
+    require_window(handle)?;
+    // SAFETY: `handle` names a live window; `GW_HWNDPREV` only queries its z-order neighbor.
+    let previous = unsafe { GetWindow(handle as Handle, GW_HWNDPREV) };
+    if previous.is_null() {
+        Ok(None)
+    } else {
+        Ok(Some(previous as isize))
     }
 }
 
