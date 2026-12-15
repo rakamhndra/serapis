@@ -5,7 +5,10 @@
   build presents no guest window, so neither path can be measured
   ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)). A 2026-12-15 rebuild of the same
   pin shows that a rebuild alone does not change that
-  ([build evidence](../evidence/2026-12-15-windows-crosvm-presenter-build-spike.md))
+  ([build evidence](../evidence/2026-12-15-windows-crosvm-presenter-build-spike.md)). A 2026-12-16
+  minimal 2D presenter produced a visible 720x1080 guest window, but the per-run p95 was unstable,
+  resize repaint was flaky and keyboard delivery was not established
+  ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)).
 - **Related:** [ADR-0006](0006-shell-egui.md)
 
 ## Context
@@ -94,6 +97,12 @@ It settles the question the packaged binary could not: **a rebuild alone does no
 - The rebuilt binary still runs a full Serapis session to `ready`, and the Win32 attach/detach mechanics still work (attach 3 ms, the guest follows a resize in 4 ms, detach 6 ms).
 
 Therefore the next step is a **written decision**, not another build: supply `VulkanCreateParams` and show the window (a crosvm source patch that must go upstream), build gfxstream plus aemu for Windows, or accept a capture path.
+
+## 2D presenter result (2026-12-16)
+
+A minimal 2D CPU/GDI presenter on the pinned tree produced the first **visible non-black guest window** on WHPX. A 720x1080 `CROSVM_1` window showed the Android lock screen at 79.99% non-black with about 3,000 colours in three runs. The patch adds `SurfaceWin::framebuffer`/`flip` (`StretchDIBits`), shows the window, and fixes the non-`vulkan_display` surface-creation send ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)).
+
+It does **not** establish Path A. The combined three-run p95 was 5,690 us, but the per-run p95 was 3,925 / 151,630 / 358,174 us; two sessions had 100-480 ms stalls. Resize repaint was black in one of three runs, and keyboard/IME delivery was not established because the guest stayed on its lock screen and M1 has no input RPC. The 8 ms target and the four criteria are **unchanged**. The next step is a presenter follow-up (shared last-frame repaint, a tail investigation, an unlocked-guest keyboard test) or Route 2 (gfxstream plus aemu), not a status change.
 
 ## Consequences until the decision is made
 

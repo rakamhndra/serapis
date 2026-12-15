@@ -2,8 +2,10 @@
 
 > **Status: outline plus one mandatory prototype, and the prototype is blocked.** The Windows
 > ADR-0007 spike ran on 2026-12-14 and could not decide the path: the pinned Windows crosvm presents
-> no guest window at all ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)). The
-> technical content of M3 also depends on the M1 result. The numbers here are not verified.
+> no guest window at all ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)). A 2026-12-16
+> 2D presenter produced a visible guest window, but the per-run p95 was unstable, resize repaint was
+> flaky and keyboard was not established ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)).
+> The technical content of M3 also depends on the M1 result. The numbers here are not verified.
 
 **Goal:** three apps run as three native windows that can be snapped, minimised, and closed
 separately, instead of one window holding all of Android.
@@ -39,6 +41,12 @@ A follow-up audit of the pinned binary explains why: `--gpu` accepts `2d`, `3d` 
 only `2d` initializes; `3d`/`gfxstream` fail at rutabaga init, and the binary imports no
 gfxstream/Vulkan/D3D/DXGI runtime ([presenter evidence](../evidence/2026-12-14-windows-crosvm-presenter.md)).
 Re-pinning crosvm with a presenter is a separate decision, not part of this plan's gate.
+
+A 2026-12-16 follow-up added a 2D CPU/GDI presenter to the pinned tree: it produced a visible
+720x1080 guest window, but the per-run p95 was 3.9-358.2 ms, resize repaint was flaky and keyboard
+delivery was not established ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)).
+The gate stays blocked and ADR-0007 stays Proposed; the next step is a presenter follow-up or the
+Route 2 decision (gfxstream plus aemu), not task 1.
 
 ## 2. What gets built
 
@@ -105,3 +113,4 @@ Answers go in the prototype evidence file before task 2 starts.
 | 2026-12-14 | Ran the Windows ADR-0007 spike: path C fast-failed at the surface-export gate, path A's Win32 mechanics were measured, and the pinned crosvm presented no window, so the gate stays blocked | the spike returned blocked rather than a path choice ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)) |
 | 2026-12-14 | Binary audit: the pin compiles only the 2D path; `3d`/`gfxstream` fail at rutabaga init and no Vulkan/D3D/DXGI runtime is imported | the gate's prerequisite is a re-pinned crosvm, not another configuration ([evidence](../evidence/2026-12-14-windows-crosvm-presenter.md)) |
 | 2026-12-15 | Rebuilt the pin with `vulkan_display`: it compiles but never supplies `VulkanCreateParams` and never shows the window, so the prerequisite is a crosvm source change or a gfxstream build, not only a rebuild ([evidence](../evidence/2026-12-15-windows-crosvm-presenter-build-spike.md)) | the 2026-12-14 audit could not say whether a rebuild was enough; it is not |
+| 2026-12-16 | A 2D CPU/GDI presenter on the pin produced a visible 720x1080 guest window, but the per-run p95 was 3.9-358.2 ms, resize repaint was flaky and keyboard was not established; the gate stays blocked and ADR-0007 stays Proposed ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)) | a visible window exists, but the ADR criteria and the keyboard path are not established |
