@@ -47,6 +47,7 @@ that produced them, not a comfortable summary.
 | `2026-12-14-windows-adr-0007-spike.md` | M3 | the Windows window-ownership spike: path C has no frame source; path A's Win32 mechanics work, but the pinned build presents no guest window, so ADR-0007 stays Proposed |
 | `2026-12-14-windows-crosvm-presenter.md` | M3 | the pinned Windows crosvm compiles only the 2D path: `3d`/`gfxstream` fail at rutabaga init and the PE has no Vulkan/D3D/DXGI/gfxstream-backend import, so no presenter exists |
 | `2026-12-15-windows-crosvm-presenter-build-spike.md` | M3 | a `vulkan_display` build compiles on Windows but presents nothing (no `VulkanCreateParams`, no `show()`), and `gfxstream`/`gfxstream_display` fail at the build script and at link |
+| `2026-12-15-windows-clean-package.md` | v0.1.0-alpha | the portable zip verified in a toolchain-free, Python-free environment: 11 checksums, preflight runtime/developer split, `ready`, 152 packages, 720x1080 shot, clean stop; the shipped `r8Brain.dll` needs the Visual C++ debug runtime and blocks a clean install |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.
