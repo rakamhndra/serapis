@@ -63,8 +63,14 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Known issues
 
-- The package was exercised on a development host. A machine with none of the build toolchain is
-  still untested, so the "one zip, no manual steps" claim is unverified there.
+- The portable zip runs in a toolchain-free, Python-free environment, but it still cannot start on a
+  clean Windows install: the shipped `r8Brain.dll` is a debug build that imports `ucrtbased.dll` and
+  `VCRUNTIME140D.dll`, which the Visual C++ redistributable does not install, so `crosvm` fails
+  with `STATUS_DLL_NOT_FOUND`. The row stays open in the acceptance until r8brain is rebuilt with
+  the release runtime ([clean-package run](docs/evidence/2026-12-15-windows-clean-package.md)).
+- The preflight re-checks the 20 GB disk floor inside `launcher.ps1`, after the guest disk has
+  already spent 12 GiB, so a launch on a host that met the floor prints one required failure and
+  continues ([clean-package run](docs/evidence/2026-12-15-windows-clean-package.md)).
 - Snapshots only work in software-graphics mode.
 
 ## [Unreleased]
@@ -129,6 +135,13 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Changed
 
+- The Windows preflight separates required runtime checks (OS, WHPX, CPU virtualization, 20 GB disk,
+  and the Visual C++ 2015-2022 x64 runtime) from developer checks (Rust, CMake, Ninja, protoc, git,
+  and the Android SDK): the developer rows print `WARN` and no longer change the exit code, so a
+  machine with no toolchain passes ([clean-package run](docs/evidence/2026-12-15-windows-clean-package.md)).
+- The portable alpha documents the Microsoft Visual C++ 2015-2022 (x64) Redistributable as a
+  prerequisite; the runtime is not bundled in the zip
+  ([clean-package run](docs/evidence/2026-12-15-windows-clean-package.md)).
 - Windows host graphics is unavailable on the pinned crosvm: `--gpu` parses `2d`, `3d`, and
   `gfxstream`, but only `2d` initializes; `3d` and `gfxstream` exit with
   `invalid rutabaga build parameters`, and the binary imports no gfxstream/Vulkan/D3D/DXGI runtime.

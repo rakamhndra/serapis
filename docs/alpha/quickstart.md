@@ -11,8 +11,11 @@ Run the preflight (it changes nothing):
 powershell -ExecutionPolicy Bypass -File preflight-windows.ps1
 ```
 
-The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, and a DirectX 11 GPU (no Python runtime is
-needed; the sensors responder is built into `serapis-supervisor.exe`).
+The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, a DirectX 11 GPU, and the
+**Microsoft Visual C++ 2015-2022 Redistributable (x64)**; the zip does not bundle the runtime.
+No Python runtime is needed: the sensors responder is built into `serapis-supervisor.exe`.
+The preflight prints `PASS` or `FAIL` for those required checks.
+The tools it also looks for (`rustup`, `cargo`, `cmake`, `ninja`, `protoc`, `git`) and `ANDROID_HOME` are needed only to build from source or to run the developer examples; without them those rows print `WARN` and the check still exits 0.
 
 ## 2. Provide the guest image
 
