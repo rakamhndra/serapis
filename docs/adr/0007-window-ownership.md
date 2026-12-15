@@ -3,7 +3,9 @@
 - **Date:** 2026-12-01
 - **Status:** **Proposed**. The 2026-12-14 Windows spike could not decide it: the pinned Windows
   build presents no guest window, so neither path can be measured
-  ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md))
+  ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)). A 2026-12-15 rebuild of the same
+  pin shows that a rebuild alone does not change that
+  ([build evidence](../evidence/2026-12-15-windows-crosvm-presenter-build-spike.md))
 - **Related:** [ADR-0006](0006-shell-egui.md)
 
 ## Context
@@ -79,6 +81,19 @@ A follow-up audit asked whether a different `--gpu` value on the same binary cou
 Consequently the pinned binary cannot be configured into a presenter. The only routes to frames are
 a re-pinned crosvm with `gfxstream_display` (A) or `vulkan_display` (B), or a capture/stream stack
 (C, outside the project boundary). A rebuild is a separate decision; this branch does not attempt it.
+
+## Rebuild capability of the pin (2026-12-15)
+
+A build spike compiled the pin on Windows x64 from source and re-ran the window check ([evidence](../evidence/2026-12-15-windows-crosvm-presenter-build-spike.md)).
+It settles the question the packaged binary could not: **a rebuild alone does not produce a presenter**.
+
+- `vulkan_display` **compiles** (503 s, 8.95 MB, 12 additional permissive crates, lock file unchanged), but crosvm never constructs `VulkanCreateParams`, so every surface keeps `HostDisplayWrapper::Uninitialized` and `flip_to` can only answer `HostDisplay is not initialized for this surface`.
+- The top-level window is still never shown: `start_hidden` is parsed and never read, and `GuiWindow::show()` still has no caller.
+- `gfxstream` fails in the `rutabaga_gfx` build script (`pkg-config ... gfxstream_backend`), and `gfxstream_display` fails at link with `LNK1181: cannot open input file 'gfxstream_backend.lib'`; both need a Windows gfxstream plus aemu build first.
+- Runtime with `backend=2d`: the guest boots, crosvm creates 16 hidden 1x1 `CROSVM_1` windows, every `ResourceFlush` returns `ErrUnspec`, and no `flip_to`, `HostDisplay`, or `vulkan` line is logged.
+- The rebuilt binary still runs a full Serapis session to `ready`, and the Win32 attach/detach mechanics still work (attach 3 ms, the guest follows a resize in 4 ms, detach 6 ms).
+
+Therefore the next step is a **written decision**, not another build: supply `VulkanCreateParams` and show the window (a crosvm source patch that must go upstream), build gfxstream plus aemu for Windows, or accept a capture path.
 
 ## Consequences until the decision is made
 
