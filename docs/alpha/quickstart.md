@@ -15,6 +15,7 @@ The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, a DirectX 11 GPU, and the
 **Microsoft Visual C++ 2015-2022 Redistributable (x64)**; the zip does not bundle the runtime.
 No Python runtime is needed: the sensors responder is built into `serapis-supervisor.exe`.
 The preflight prints `PASS` or `FAIL` for those required checks.
+After `init`, pass `-DataDir .\data` when you run the preflight yourself: the free-disk floor is 20 GB before the install and 5 GB once the data directory is complete, and `launcher.ps1` selects the phase for you and stops if the preflight fails.
 The tools it also looks for (`rustup`, `cargo`, `cmake`, `ninja`, `protoc`, `git`) and `ANDROID_HOME` are needed only to build from source or to run the developer examples; without them those rows print `WARN` and the check still exits 0.
 
 ## 2. Provide the guest image

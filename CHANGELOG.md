@@ -63,13 +63,6 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Known issues
 
-- The preflight re-checks the 20 GB disk floor inside `launcher.ps1`, after the guest disk has
-  already spent 12 GiB, so a launch on a host that met the floor prints one required failure and
-  continues ([clean-package run](docs/evidence/2026-12-15-windows-clean-package.md)).
-- The preflight still requires the Visual C++ **debug** runtime (`ucrtbased.dll`,
-  `vcruntime140d.dll`) because the artifact it was written against needed it; the release-CRT
-  `r8Brain.dll` no longer does, so a clean host without Visual Studio can fail that row even though
-  the alpha starts ([r8brain fix](docs/evidence/2026-12-15-windows-r8brain-release-crt.md)).
 - Snapshots only work in software-graphics mode.
 
 ## [Unreleased]
@@ -183,6 +176,16 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Fixed
 
+- The Windows preflight no longer requires the Visual C++ **debug** runtime (`ucrtbased.dll`,
+  `vcruntime140d.dll`); it checks `vcruntime140.dll` and `vcruntime140_1.dll`, which is what the
+  release-CRT `r8Brain.dll` and `crosvm.exe` import
+  ([evidence](docs/evidence/2026-12-15-windows-preflight-followups.md)).
+- The preflight disk floor is phase-aware: 20 GB before `init` writes the image set and 5 GB once
+  the data directory is complete (the same four files `init` checks), so a second `launcher.ps1`
+  run no longer reports a false required failure; the probe measures the target volume (`-DataDir`
+  or the per-user default), fails instead of guessing when that volume is ambiguous, and `launcher.ps1`
+  stops when the preflight fails instead of running `init` on a full volume
+  ([evidence](docs/evidence/2026-12-15-windows-preflight-followups.md)).
 - The Windows package shipped a debug-built `r8Brain.dll` that imported `ucrtbased.dll` and
   `VCRUNTIME140D.dll`; it is rebuilt from `r8brain-free-src` `version-6.5` with the Release CRT and
   stays a drop-in for the unchanged `crosvm.exe`
