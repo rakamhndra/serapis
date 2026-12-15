@@ -168,7 +168,7 @@ Disk staging: `gpt.raw` copied from the permanent agent disk in 36.1 s, SHA-256 
 
 | # | Defect | Impact | Fix |
 |---|---|---|---|
-| 1 | `r8Brain.dll` is a debug build importing `ucrtbased.dll` and `VCRUNTIME140D.dll` | A clean Windows host cannot start `crosvm`, so the alpha does not run at all; the release redistributable does not help | build r8brain with the release runtime and repackage; this needs a crosvm rebuild |
+| 1 | `r8Brain.dll` is a debug build importing `ucrtbased.dll` and `VCRUNTIME140D.dll` | A clean Windows host cannot start `crosvm`, so the alpha does not run at all; the release redistributable does not help | **fixed 2026-12-15**: rebuilt from `r8brain-free-src` `version-6.5` with `/MD`, 70,656 B, no debug-CRT imports ([r8brain fix](2026-12-15-windows-r8brain-release-crt.md)) |
 | 2 | The preflight disk floor is re-checked after `init` has spent it | Every launch on a host that met the 20 GB floor prints `1 required check(s) failed` | make the disk check aware of an initialized data directory, or state the floor per phase |
 
 ## 8. Cleanup
@@ -182,3 +182,4 @@ No Windows feature was enabled, no redistributable was installed, and `xtask/src
 | Date | Change |
 |---|---|
 | 2026-12-15 | Created: packaged zip verified (11 checksums, 0 mismatches, 0 `.py`); clean PATH and empty `USERPROFILE` with all 8 developer tools absent; preflight passes 5 runtime checks and warns on 8 developer checks (and fails 8 with `-RequireDevTools`); the launcher reaches `ready`, lists 152 packages, captures a 720x1080 shot, and stops cleanly; two defects found (`r8Brain.dll` debug CRT; post-init disk floor). The zip was rebuilt five times to pick up review fixes to the preflight and the flow re-run on the final 5,966,839 B artifact with the same result |
+| 2026-12-15 | Defect 1 fixed after this run: the shipped `r8Brain.dll` is rebuilt from `version-6.5` with the Release CRT and the package re-verified ([r8brain fix](2026-12-15-windows-r8brain-release-crt.md)); the numbers above stay as measured on the debug build |

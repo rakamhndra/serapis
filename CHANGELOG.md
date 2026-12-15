@@ -63,14 +63,13 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Known issues
 
-- The portable zip runs in a toolchain-free, Python-free environment, but it still cannot start on a
-  clean Windows install: the shipped `r8Brain.dll` is a debug build that imports `ucrtbased.dll` and
-  `VCRUNTIME140D.dll`, which the Visual C++ redistributable does not install, so `crosvm` fails
-  with `STATUS_DLL_NOT_FOUND`. The row stays open in the acceptance until r8brain is rebuilt with
-  the release runtime ([clean-package run](docs/evidence/2026-12-15-windows-clean-package.md)).
 - The preflight re-checks the 20 GB disk floor inside `launcher.ps1`, after the guest disk has
   already spent 12 GiB, so a launch on a host that met the floor prints one required failure and
   continues ([clean-package run](docs/evidence/2026-12-15-windows-clean-package.md)).
+- The preflight still requires the Visual C++ **debug** runtime (`ucrtbased.dll`,
+  `vcruntime140d.dll`) because the artifact it was written against needed it; the release-CRT
+  `r8Brain.dll` no longer does, so a clean host without Visual Studio can fail that row even though
+  the alpha starts ([r8brain fix](docs/evidence/2026-12-15-windows-r8brain-release-crt.md)).
 - Snapshots only work in software-graphics mode.
 
 ## [Unreleased]
@@ -184,6 +183,10 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Fixed
 
+- The Windows package shipped a debug-built `r8Brain.dll` that imported `ucrtbased.dll` and
+  `VCRUNTIME140D.dll`; it is rebuilt from `r8brain-free-src` `version-6.5` with the Release CRT and
+  stays a drop-in for the unchanged `crosvm.exe`
+  ([evidence](docs/evidence/2026-12-15-windows-r8brain-release-crt.md)).
 - A rejected launch now names the problem instead of a Rust enum: `Violation` implements
   `Display`, so `--audio default` on Windows reports the `--virtio-snd` refusal and ADR-0015
   rather than `invalid launch spec: [AudioNeedsUnix]`.

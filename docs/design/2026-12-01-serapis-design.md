@@ -644,7 +644,7 @@ been reviewed. The full answers, with the quality of the evidence, are in
 | QEMU (Windows fallback) | GPL-2.0 | source + written offer; **avoid in-process linkage** | **high** if integrated wrongly |
 | Waydroid (M4) | GPL-3.0 | full copyleft on derivatives | **high** if code is copied |
 | Rust crates | MIT/Apache-2.0 dual | attribution | low |
-| r8brain (audio resampler DLL, Windows) | the r8brain license, **must be audited before M5** | DLL ships in the release package; record it in NOTICE | low, not checked yet |
+| r8brain (audio resampler DLL, Windows) | **MIT** (audited 2026-12-15: tag `version-6.5`, commit `3c930bf`) | copyright and permission notice in [NOTICE](../../NOTICE); the DLL ships in the release package | low |
 | Prebuilt AOSP image | per-file licenses apply | same as AOSP | low |
 | Serapis logo (Bugdroid head) | CC BY 3.0 | attribution + license link + change marking (see `ATTRIBUTION.md`) | low |
 | **GApps (MindTheGapps/OpenGApps)** | **no license grants redistribution rights** | none | **forbidden** |
@@ -810,3 +810,4 @@ server.
 | 2026-12-01 | **v0.7:** M0-M5 execution plans written in `docs/plans/` (M0/M1 detailed, M2-M5 outline); the shell uses egui ([ADR-0006](../adr/0006-shell-egui.md)); guest window ownership decided in M1 ([ADR-0007](../adr/0007-window-ownership.md)); workspace skeleton and basic CI added |
 | 2026-12-03 | **v0.8:** M0 returned fail on boot time, gfxstream fps and Windows. M1 is Linux x64 only and Windows is v1.5 ([ADR-0011](../adr/0011-m1-scope-after-m0.md)); the console layout is twenty ports ([ADR-0010](../adr/0010-console-port-layout.md)) |
 | 2026-12-03 | **v0.8.1:** Windows support includes Windows 10 22H2+ as well as Windows 11, matching the measured host; the shipped profile descriptions are in English |
+| 2026-12-15 | §9.1: the r8brain audit is closed. The library is MIT (`version-6.5`, commit `3c930bf`), the shipped `r8Brain.dll` is rebuilt with the Release CRT, and the obligation is recorded in `NOTICE` ([evidence](../evidence/2026-12-15-windows-r8brain-release-crt.md)) |
