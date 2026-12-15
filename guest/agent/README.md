@@ -34,8 +34,9 @@ handshake. This form is provisional until the host and the agent are frozen toge
 ## RPC
 
 The envelope matches `serapis-agent-protocol::rpc`. M1 serves `get_status`, `launch_app`,
-`get_screenshot`, and `install_package` (uploaded as `begin`/`chunk`/`commit`). A screenshot is
-PNG bytes, base64-encoded inside the JSON `result` string.
+`stop_app`, `get_screenshot`, and `install_package` (uploaded as `begin`/`chunk`/`commit`).
+`launch_app` and `stop_app` read `package_name`, falling back to the older `package` key. A
+screenshot is PNG bytes, base64-encoded inside the JSON `result` string.
 
 ## Install
 

@@ -78,8 +78,20 @@ pub fn launch_request(id: u64, package: &str) -> Request {
     Request {
         id,
         method: Method::LaunchApp,
-        params: serde_json::json!({ "package": package }).to_string(),
+        // `package_name` is the field in `docs/reference/control-api.md`; `package` stays so an
+        // image whose agent predates the rename keeps answering.
+        params: serde_json::json!({ "package_name": package, "package": package }).to_string(),
         deadline_ms: LAUNCH_TIMEOUT_MS,
+    }
+}
+
+/// `stopApp` takes the same dual key as `launchApp`, for the same backward compatibility.
+pub fn stop_request(id: u64, package: &str) -> Request {
+    Request {
+        id,
+        method: Method::StopApp,
+        params: serde_json::json!({ "package_name": package, "package": package }).to_string(),
+        deadline_ms: TIMEOUT_MS,
     }
 }
 
@@ -218,6 +230,21 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
                 );
             } else {
                 println!("launched {package}");
+            }
+            Ok(())
+        }
+        Command::App {
+            command: AppCommand::Stop { package },
+        } => {
+            let response = call(&path, &stop_request(5, package)).map_err(from_client)?;
+            payload(&response).map_err(Failure::general)?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "package": package, "status": "stopped" })
+                );
+            } else {
+                println!("stopped {package}");
             }
             Ok(())
         }

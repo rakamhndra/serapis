@@ -32,12 +32,16 @@ must be finished in M1, not M3.
 | `serapis app install <apk> --reinstall` | reinstall without rebooting the guest |
 | `serapis app shot <pkg> -o file.png` | capture the screen of a specific app |
 | `serapis app launch <pkg> --wait-ready` | launch and wait for the first frame |
+| `serapis app stop <pkg>` | stop the app's task and processes, leaving the package installed |
 | `serapis log --follow --level warn` | stream logs without opening the UI |
 | `serapis status --json` | machine output, for scripts |
 | `serapis dev adb` | print the active `adb connect` address |
 
 `--json` on every command with structured output is a requirement, not an addition. CI must
 not be asked to parse text meant for humans.
+
+Implementation status (2026-12-15): `app stop` exists end to end, from the CLI over `stopApp` to
+`am force-stop` in the guest. `app launch --wait-ready` and `app uninstall` remain stubs.
 
 ## 3. Global options
 

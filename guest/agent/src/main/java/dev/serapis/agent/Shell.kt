@@ -4,6 +4,7 @@ import java.io.File
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 
 /** The small set of guest actions M1 needs. */
 object Shell {
@@ -30,6 +31,25 @@ object Shell {
             ?: error("$packageName has no launcher activity")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
+    }
+
+    /**
+     * Stops the package's task and processes with `am force-stop`.
+     *
+     * The package lookup runs first: `am` does not reliably fail for a name that matches nothing,
+     * so a missing package must be an error here instead of a stop that silently did nothing. A
+     * non-zero exit from `am` throws through [exec] rather than reporting success.
+     */
+    fun forceStop(context: Context, packageName: String) {
+        try {
+            context.packageManager.getPackageInfo(
+                packageName,
+                PackageManager.PackageInfoFlags.of(0),
+            )
+        } catch (_: PackageManager.NameNotFoundException) {
+            error("$packageName is not installed")
+        }
+        exec("am", "force-stop", packageName)
     }
 
     /**

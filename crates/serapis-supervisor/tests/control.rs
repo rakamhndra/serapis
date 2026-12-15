@@ -63,6 +63,56 @@ async fn forwards_the_request_and_returns_the_response() {
 }
 
 #[tokio::test]
+async fn forwards_a_stop_app_request_and_returns_ok() {
+    let (mut guest_host, mut guest_agent) = tokio::io::duplex(4096);
+    let (mut client_host, mut client_cli) = tokio::io::duplex(4096);
+
+    let agent = tokio::spawn(async move {
+        let frame = read_frame(&mut guest_agent).await.unwrap();
+        assert_eq!(frame.kind, Kind::RpcRequest);
+        let request = decode_request(&encode(&frame).unwrap()).unwrap();
+        assert_eq!(request.id, 9);
+        assert_eq!(request.method, Method::StopApp);
+
+        let response = Response {
+            id: 9,
+            ok: true,
+            error: None,
+            result: Some("\"ok\"".to_owned()),
+        };
+        guest_agent
+            .write_all(&encode_response(&response).unwrap())
+            .await
+            .unwrap();
+    });
+
+    let stop = Request {
+        id: 9,
+        method: Method::StopApp,
+        params: r#"{"package_name":"com.android.settings","package":"com.android.settings"}"#
+            .to_owned(),
+        deadline_ms: 5_000,
+    };
+    client_cli
+        .write_all(&encode_request(&stop).unwrap())
+        .await
+        .unwrap();
+
+    let request = read_request(&mut client_host).await.unwrap();
+    let reply = guest_roundtrip(&mut guest_host, &request).await.unwrap();
+    write_response(&mut client_host, &reply).await.unwrap();
+
+    let frame = read_frame(&mut client_cli).await.unwrap();
+    assert_eq!(frame.kind, Kind::RpcResponse);
+    let response = decode_response(&encode(&frame).unwrap()).unwrap();
+    assert_eq!(response.id, 9);
+    assert!(response.ok);
+    assert_eq!(response.result.as_deref(), Some("\"ok\""));
+
+    agent.await.unwrap();
+}
+
+#[tokio::test]
 async fn a_non_request_from_the_client_is_rejected() {
     let (_guest_host, _guest_agent) = tokio::io::duplex(4096);
     let (mut client_host, mut client_cli) = tokio::io::duplex(4096);

@@ -3,7 +3,7 @@ use serapis_agent_protocol::rpc::{Method, Response};
 use serapis_cli::commands::{
     INSTALL_CHUNK, decode_screenshot, install_begin_request, install_chunk_request,
     install_commit_request, launch_request, list_packages_request, screenshot_request,
-    status_request,
+    status_request, stop_request,
 };
 
 #[test]
@@ -16,11 +16,24 @@ fn a_status_request_asks_for_get_status() {
 }
 
 #[test]
-fn a_launch_request_carries_the_package() {
+fn a_launch_request_carries_the_package_under_both_names() {
     let request = launch_request(2, "com.example.app");
     assert_eq!(request.method, Method::LaunchApp);
     let params: serde_json::Value = serde_json::from_str(&request.params).unwrap();
+    // `package_name` is the control-api field; `package` keeps images built before it working.
+    assert_eq!(params["package_name"], "com.example.app");
     assert_eq!(params["package"], "com.example.app");
+}
+
+#[test]
+fn a_stop_request_asks_to_stop_the_package() {
+    let request = stop_request(5, "com.example.app");
+    assert_eq!(request.id, 5);
+    assert_eq!(request.method, Method::StopApp);
+    let params: serde_json::Value = serde_json::from_str(&request.params).unwrap();
+    assert_eq!(params["package_name"], "com.example.app");
+    assert_eq!(params["package"], "com.example.app");
+    assert_eq!(request.deadline_ms, 5_000);
 }
 
 #[test]

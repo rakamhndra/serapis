@@ -69,6 +69,11 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Added
 
+- `serapis app stop <pkg>`: the CLI sends `stopApp` to the guest, which runs `am force-stop` after
+  checking that the package is installed. The request carries both `package_name` (the control-api
+  field) and `package`, so an image built before the rename still answers. The package stays
+  installed, so `app list` keeps reporting it
+  ([evidence](docs/evidence/2026-12-15-app-stop.md)).
 - [ADR-0015](docs/adr/0015-windows-audio.md) and the audio gate evidence: `--virtio-snd` is
   refused on Windows (`snd device not supported on Windows`), so no host audio device is created.
   The guest's card state is not established: the `No soundcards found` line predates

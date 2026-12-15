@@ -48,7 +48,7 @@ seconds) while suspended, and resumes (`+3536` bytes in 8 seconds) after resumin
 
 ## 2. Methods
 
-This is the v1 target. M1 ships `getStatus`, `launchApp`, `getScreenshot` and
+This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreenshot` and
 `installPackage` only; the rows below note the M1 shape where it differs.
 
 ### Status and lifecycle
@@ -122,7 +122,8 @@ provides `--no-clipboard-autosync` for the same reason.
 
 Every method must have a command counterpart, and the reverse. Without this rule the API and
 CLI drift apart and only one of them gets tested. In M1 only `serapis status`,
-`serapis app install`, `serapis app launch` and `serapis app shot` exist; the rest are stubs.
+`serapis app install`, `serapis app launch`, `serapis app stop` and `serapis app shot` exist;
+the rest are stubs.
 
 | CLI | RPC |
 |---|---|
@@ -130,6 +131,7 @@ CLI drift apart and only one of them gets tested. In M1 only `serapis status`,
 | `serapis app list` | `listPackages` |
 | `serapis app install <apk>` | `installPackage` |
 | `serapis app launch <pkg>` | `launchApp` |
+| `serapis app stop <pkg>` | `stopApp` |
 | `serapis app shot <pkg> -o out.png` | `getScreenshot` |
 | `serapis log` | `streamLogcat` |
 | `serapis prop` | `getProperties` |
