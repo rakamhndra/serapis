@@ -111,7 +111,9 @@ No audio path was exercised: the pinned crosvm refuses `--virtio-snd` on Windows
 
 ## 7. Follow-up: the preflight still demands the debug CRT
 
-`tools/windows/preflight-windows.ps1` requires `ucrtbased.dll` and `vcruntime140d.dll` because the defect it was written against needed them.
+**Resolved 2026-12-15** ([follow-up](2026-12-15-windows-preflight-followups.md)): the check now requires `vcruntime140.dll` and `vcruntime140_1.dll` and no longer probes the debug runtime, so a clean host without Visual Studio passes.
+
+`tools/windows/preflight-windows.ps1` required `ucrtbased.dll` and `vcruntime140d.dll` because the defect it was written against needed them.
 With this DLL those files are no longer a requirement, so the check is now stricter than the artifact: a clean machine without Visual Studio would see `FAIL vc++ runtime (x64)` even though `crosvm` starts.
 `tools/**` is outside this change's scope, so the check is left as is and this note records the follow-up.
 
@@ -128,3 +130,4 @@ With this DLL those files are no longer a requirement, so the check is now stric
 | Date | Change |
 |---|---|
 | 2026-12-15 | Created: `r8Brain.dll` rebuilt from `version-6.5` with `/MD` (70,656 B, no `ucrtbased`/`VCRUNTIME140D`, 5 exports), `crosvm.exe` loads it unchanged, package `84bb3f6d…`, clean-path session reaches `ready` with 152 packages and a 720x1080 shot, MIT obligation recorded |
+| 2026-12-15 | §7 follow-up closed: the preflight checks only `vcruntime140.dll` and `vcruntime140_1.dll` ([follow-up](2026-12-15-windows-preflight-followups.md)) |

@@ -4,7 +4,10 @@
 # Android SDK, then prints PASS, FAIL, or WARN per check.
 #
 # Required checks are what a user needs to run the alpha: the Windows build, WHPX, CPU
-# virtualization, 20 GB free on C:, and the Microsoft Visual C++ 2015-2022 (x64) runtime.
+# virtualization, free disk space, and the Microsoft Visual C++ 2015-2022 (x64) runtime.
+# The disk floor is 20 GB before `init` writes the 20 GiB image set, and 5 GB once the data
+# directory is complete (the four files `init` itself checks); pass -DataDir or -Initialized to
+# select the post-install floor.
 # Developer checks are needed only to build from source or to run the developer examples:
 # rustup, cargo, cmake, ninja, protoc, git, ANDROID_HOME, build-tools 35.
 # On an end-user machine the developer checks print WARN and do not change the exit code,
@@ -15,9 +18,12 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tools/windows/preflight-windows.ps1
 #   powershell -ExecutionPolicy Bypass -File tools/windows/preflight-windows.ps1 -RequireDevTools
+#   powershell -ExecutionPolicy Bypass -File tools/windows/preflight-windows.ps1 -DataDir .\data
 
 param(
-    [switch]$RequireDevTools
+    [switch]$RequireDevTools,
+    [string]$DataDir,
+    [switch]$Initialized
 )
 
 $ErrorActionPreference = 'Continue'
@@ -82,38 +88,83 @@ $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $vtx = [bool]$cpu.VirtualizationFirmwareEnabled
 Check 'cpu virtualization' ($vtx -or [bool]$hv) ("VirtualizationFirmwareEnabled={0}, HypervisorPresent={1}" -f $vtx, $hv)
 
-# Disk: the image and the overlay need room. 20 GB is the alpha floor.
-$freeGb = [math]::Round((Get-PSDrive -Name C).Free / 1GB, 1)
-Check 'disk free >= 20 GB' ($freeGb -ge 20) ("{0} GB free on C:" -f $freeGb)
-
-# The Microsoft Visual C++ 2015-2022 (x64) runtime. The portable zip does not bundle it.
-# The packaged r8Brain.dll is a debug build, so crosvm also needs the Visual C++ debug runtime,
-# which the redistributable never installs; that part of the row goes away when r8brain is rebuilt
-# with the release runtime (2026-12-15 clean-package evidence, defect 1).
-# `System32` is redirected to `SysWOW64` in a 32-bit process, so use `Sysnative` there.
-$system32 = if ([Environment]::Is64BitProcess -or -not [Environment]::Is64BitOperatingSystem) {
-    Join-Path $env:SystemRoot 'System32'
-} else {
-    Join-Path $env:SystemRoot 'Sysnative'
+# Disk: `init` writes super.raw (8 GiB) and gpt.raw (12 GiB) unless the data dir is already
+# complete, so the floor is 20 GB before an install and 5 GB once nothing will be written.
+# A data dir counts as installed exactly when `init` would skip its work: all four files exist.
+# Both the phase and the volume follow the data dir `init` uses, `-DataDir` or the default.
+$dataDir = if ($DataDir) { $DataDir } elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Serapis' } else { '.serapis' }
+$installed = [bool](
+    (Test-Path -LiteralPath (Join-Path $dataDir 'gpt.raw') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $dataDir 'session.json') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $dataDir 'kernel.bin') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $dataDir 'initramfs.img') -PathType Leaf))
+$initialized = $Initialized -or $installed
+$floorGb = if ($initialized) { 5 } else { 20 }
+$drive = $null
+$freeBytes = $null
+# `init` writes to -DataDir, or to its own default `%LOCALAPPDATA%\Serapis`, which is not always C:.
+$target = $dataDir
+try {
+    # Resolve against the PowerShell location, not the .NET process directory, so `.\data`
+    # is measured on the volume the other probes (and `init`) use.
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($target)
+    $root = [System.IO.Path]::GetPathRoot($full)
+    if ($root -and -not $root.StartsWith('\\')) { $drive = $root.TrimEnd('\', '/', ':') }
 }
-$crt = @('vcruntime140.dll')
-$crtMissing = @($crt | Where-Object { -not (Test-Path (Join-Path $system32 $_)) })
-$debugCrt = @('ucrtbased.dll', 'vcruntime140d.dll')
-$debugMissing = @($debugCrt | Where-Object {
-        -not (Test-Path (Join-Path $system32 $_)) -and -not (Test-Path (Join-Path $PSScriptRoot $_))
-    })
-$crtOk = ($crtMissing.Count -eq 0) -and ($debugMissing.Count -eq 0)
-$crtDetail = if ($crtMissing.Count -gt 0) {
-    'missing ' + ($crtMissing -join ', ') + '; install the Microsoft Visual C++ 2015-2022 Redistributable (x64)'
-} elseif ($debugMissing.Count -gt 0) {
-    'missing ' + ($debugMissing -join ', ') + '; the packaged r8Brain.dll is a debug build, so a clean machine cannot run this alpha until it is rebuilt with the release runtime'
-} else {
-    'release and debug runtime present'
+catch { $drive = $null }
+
+# A junction, symlink, or folder mount makes the path text lie about the volume it lands on;
+# refuse to measure rather than pass on the wrong one.
+if ($drive) {
+    $cursor = $full
+    while ($cursor) {
+        $item = Get-Item -LiteralPath $cursor -Force -ErrorAction SilentlyContinue
+        if ($item -and $item.LinkType) { $drive = $null; break }
+        $parent = Split-Path -Parent $cursor
+        if (-not $parent -or $parent -eq $cursor) { break }
+        $cursor = $parent
+    }
+}
+if ($drive) { $freeBytes = (Get-PSDrive -Name $drive -ErrorAction SilentlyContinue).Free }
+$phase = if ($initialized) { 'initialized; the image set already occupies about 20 GiB' } else { 'before install' }
+if ($null -eq $freeBytes) {
+    # Measuring another volume is not a substitute: report the row as failed, not as a green PASS.
+    Check ("disk free >= {0} GB" -f $floorGb) $false ("cannot measure free space for {0}; check the target volume manually" -f $target)
+}
+else {
+    $freeGb = [math]::Round($freeBytes / 1GB, 1)
+    Check ("disk free >= {0} GB" -f $floorGb) ($freeGb -ge $floorGb) ("{0} GB free on {1}: ({2})" -f $freeGb, $drive, $phase)
+}
+
+# The Microsoft Visual C++ 2015-2022 (x64) runtime. The zip does not bundle it.
+# crosvm.exe imports vcruntime140.dll; the shipped r8Brain.dll (release build since 2026-12-15)
+# imports vcruntime140_1.dll. Neither needs the Visual C++ debug runtime.
+# The loader searches the application directory before System32, so probe both.
+# `System32` is redirected to `SysWOW64` in a 32-bit process, so use `Sysnative` there.
+$crt = @('vcruntime140.dll', 'vcruntime140_1.dll')
+if (-not $env:SystemRoot) {
+    $crtMissing = $crt
+    $crtDetail = 'cannot probe System32 ($env:SystemRoot is empty); check the Microsoft Visual C++ 2015-2022 Redistributable (x64) manually'
+}
+else {
+    $system32 = if ([Environment]::Is64BitProcess -or -not [Environment]::Is64BitOperatingSystem) {
+        Join-Path $env:SystemRoot 'System32'
+    } else {
+        Join-Path $env:SystemRoot 'Sysnative'
+    }
+    $crtMissing = @($crt | Where-Object {
+            -not (Test-Path (Join-Path $system32 $_)) -and -not (Test-Path (Join-Path $PSScriptRoot $_))
+        })
+    $crtDetail = if ($crtMissing.Count -eq 0) {
+        'vcruntime140 and vcruntime140_1 present'
+    } else {
+        'missing ' + ($crtMissing -join ', ') + '; install the Microsoft Visual C++ 2015-2022 Redistributable (x64)'
+    }
 }
 # The x64 CRT row only means something on an AMD64 host; a 32-bit or ARM64 host already failed the
 # OS row, and telling it to install the x64 redistributable would be a second, unfixable failure.
 if ($isX64) {
-    Check 'vc++ runtime (x64)' $crtOk $crtDetail
+    Check 'vc++ runtime (x64)' ($crtMissing.Count -eq 0) $crtDetail
 }
 
 # Developer toolchain: only needed to build from source or to run the developer examples.
