@@ -75,8 +75,9 @@ Two measurements contradict that.
 - Nothing selects an audio mode from outside on either OS: the supervisor has no audio flag, and
   `session start` never sends one. The argv mapping in `LaunchSpec` is unchanged.
 - A real fix needs a guest that exposes a sound card; that is image or kernel work, not Serapis
-  argv. The r8brain licence audit in design §9.1 is still open for any path that ships the
-  Windows audio DLLs.
+  argv. The r8brain licence audit is **closed**: the library is MIT (`version-6.5`, commit
+  `3c930bf`), the shipped DLL is rebuilt with the Release CRT, and the obligation is recorded in
+  `NOTICE` ([evidence](../evidence/2026-12-15-windows-r8brain-release-crt.md)).
 
 ## Options (no selection)
 

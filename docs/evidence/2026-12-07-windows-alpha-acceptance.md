@@ -1,13 +1,13 @@
 # Windows alpha acceptance
 
 Date: 2026-12-07, filled 2026-12-08
-Status: rows 1 and 3-13 are closed; **row 2 is blocked on a clean host**. Rows 1-12 have evidence
-from the development host (row 8 is an accepted limitation), and row 13 was published on 2026-12-09
-after the artifact was rebuilt from the release commit and re-exercised
-([rebuild](2026-12-09-alpha-rebuild.md)). On 2026-12-15 the portable flow was re-run in a
-process-isolated environment with no build toolchain and no Python, and it works, but the same run
-found that the shipped `r8Brain.dll` is a debug build, so the zip cannot start on a clean Windows
-install ([clean-package run](2026-12-15-windows-clean-package.md)).
+Status: all 13 rows are closed. Rows 1-12 have evidence from the development host (row 8 is an
+accepted limitation), and row 13 was published on 2026-12-09 after the artifact was rebuilt from
+the release commit and re-exercised ([rebuild](2026-12-09-alpha-rebuild.md)). On 2026-12-15 the
+portable flow was re-run in a process-isolated environment with no build toolchain and no Python,
+and the debug-CRT `r8Brain.dll` it exposed was replaced by a Release-CRT build of the same MIT
+library ([clean-package run](2026-12-15-windows-clean-package.md),
+[r8brain fix](2026-12-15-windows-r8brain-release-crt.md)).
 This file holds the alpha acceptance results
 ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md),
 [Windows plan](../plans/2026-12-07-windows-v0.1.0-alpha.md) section 7). Fill one row per run; do
@@ -29,7 +29,7 @@ not write "pass" without evidence for that row.
 | # | Requirement | Result | Evidence |
 |---|---|---|---|
 | 1 | Prerequisites pass the preflight | pass | [Track E](2026-12-08-track-e-packaging.md): the packaged `preflight-windows.ps1` reports 13 `PASS` lines and `preflight OK` (OS, WHPX, CPU, disk, VC++ x64 runtime, toolchain, Android SDK). Since 2026-12-15 the toolchain and SDK rows are developer checks: without them they print `WARN` and the exit code stays 0 ([clean-package run](2026-12-15-windows-clean-package.md)) |
-| 2 | Install from the portable zip plus launcher | **blocked on a clean host**; the portable flow itself is verified | [clean-package run](2026-12-15-windows-clean-package.md): a fresh extract (11 checksums, 0 mismatches), the packaged preflight passes 5 runtime checks with 8 developer `WARN`s and exits 0, `launcher.ps1` starts the session, `status` reaches `ready`, `app list` returns 152 packages, `app shot` returns a 720x1080 PNG, and `session stop` leaves nothing, all with no Rust/MSVC/CMake/Ninja/protoc/git/Python on PATH and `USERPROFILE` redirected. **The zip still cannot start on a clean Windows install**: the shipped `r8Brain.dll` is a debug build importing `ucrtbased.dll` and `VCRUNTIME140D.dll`, which the VC++ redistributable does not provide, so `crosvm` fails with `STATUS_DLL_NOT_FOUND`. The row stays open until r8brain is rebuilt with the release runtime |
+| 2 | Install from the portable zip plus launcher | pass (clean-path flow verified on one host) | [clean-package run](2026-12-15-windows-clean-package.md) and [r8brain fix](2026-12-15-windows-r8brain-release-crt.md): a fresh extract (11 checksums, 0 mismatches), the packaged preflight passes 5 runtime checks with 8 developer `WARN`s and exits 0, `launcher.ps1` starts the session, `status` reaches `ready`, `app list` returns 152 packages, `app shot` returns a 720x1080 PNG, and `session stop` leaves nothing, all with no Rust/MSVC/CMake/Ninja/protoc/git/Python on PATH and `USERPROFILE` redirected. The debug-CRT `r8Brain.dll` that blocked this row is replaced by a Release-CRT build of the same MIT library, and the package reaches `ready` with it. Scope: "clean" is simulated on one host by stripping the toolchain (no second machine; Windows Sandbox is disabled and cannot expose WHPX), and the Microsoft Visual C++ 2015-2022 (x64) Redistributable remains a documented prerequisite |
 | 3 | `serapis init` downloads and verifies the image | pass | [Track B](2026-12-08-track-b-init.md): `init --channel` downloads, verifies the size and SHA-256, extracts, and is idempotent; a wrong hash exits 3 and leaves nothing |
 | 4 | `serapis session start` shows the home screen | **not established** | Track A reaches `ready` and `app shot` captures guest pixels, but that is not evidence of a visible host window. The 2026-12-14 Windows ADR-0007 spike enumerated the HWNDs and captured the desktop: the pinned crosvm creates a 1x1 hidden window pool and never presents the guest ([spike](2026-12-14-windows-adr-0007-spike.md)) |
 | 5 | `serapis app install <apk>` | pass | [user APK](2026-12-08-row-5-user-apk.md): a no-dependency APK built on a Codespace installs (`{"success":true}`), lists, launches, and captures |
@@ -62,3 +62,4 @@ not write "pass" without evidence for that row.
 | 2026-12-10 | Row 2 now says the clean-machine test was not run; row 11 links a two-hour run; the Measurements table is filled from that run. |
 | 2026-12-14 | Row 4 changed from pass to not established, and the window timing was corrected: the prior 1.6 s measured process creation, not a visible guest window ([ADR-0007 spike](2026-12-14-windows-adr-0007-spike.md)). |
 | 2026-12-15 | Row 2 re-run in a process-isolated environment with no toolchain and no Python: the flow reaches `ready`, lists 152 packages, captures a 720x1080 shot, and stops cleanly, but the row is **blocked** because the shipped `r8Brain.dll` imports the Visual C++ debug runtime; row 1 now describes the runtime/developer preflight split ([clean-package run](2026-12-15-windows-clean-package.md)). |
+| 2026-12-15 | Row 2 changed to **pass**: the debug-CRT `r8Brain.dll` was replaced by a Release-CRT build of the same MIT library (`version-6.5`), and the clean-path flow reaches `ready` with the new package; the closure is scoped to a single simulated host and keeps the VC++ redistributable prerequisite ([r8brain fix](2026-12-15-windows-r8brain-release-crt.md)). |
