@@ -16,6 +16,22 @@ fn a_request_round_trips_with_its_id_and_method() {
 }
 
 #[test]
+fn the_stop_app_method_serializes_to_stop_app_and_round_trips() {
+    let request = Request {
+        id: 8,
+        method: Method::StopApp,
+        params: r#"{"package_name":"org.example"}"#.to_owned(),
+        deadline_ms: 5_000,
+    };
+
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(json["method"], "stop_app");
+
+    let bytes = encode_request(&request).unwrap();
+    assert_eq!(decode_request(&bytes).unwrap(), request);
+}
+
+#[test]
 fn a_response_carries_the_same_id_it_answered() {
     let response = Response {
         id: 7,

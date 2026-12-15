@@ -8,7 +8,7 @@ import java.io.OutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** M1 serves the status, launch, screenshot and install methods. */
+/** M1 serves the status, launch, stop, screenshot and install methods. */
 class Commands(private val context: Context) {
     private var upload: File? = null
     private var uploadOut: OutputStream? = null
@@ -31,6 +31,7 @@ class Commands(private val context: Context) {
                         .toString(),
                 )
                 "launch_app" -> launch(request)
+                "stop_app" -> stop(request)
                 "get_screenshot" -> screenshot(request)
                 "list_packages" -> listPackages(request)
                 "install_package" -> install(request)
@@ -42,12 +43,29 @@ class Commands(private val context: Context) {
         }
     }
 
+    /**
+     * The control API calls the field `package_name`; `package` is the pre-rename key that older
+     * hosts still send, so both spellings reach the same package.
+     */
+    private fun packageName(request: Json.Request): String =
+        request.params.optString("package_name").ifEmpty { request.params.optString("package") }
+
     private fun launch(request: Json.Request): ByteArray {
-        val packageName = request.params.optString("package")
-        if (packageName.isEmpty()) {
+        val name = packageName(request)
+        if (name.isEmpty()) {
             return Json.error(request.id, "package is required")
         }
-        Shell.launch(context, packageName)
+        Shell.launch(context, name)
+        return Json.result(request.id, "ok")
+    }
+
+    /** Stops the app; the package stays installed, so `app list` still reports it. */
+    private fun stop(request: Json.Request): ByteArray {
+        val name = packageName(request)
+        if (name.isEmpty()) {
+            return Json.error(request.id, "package is required")
+        }
+        Shell.forceStop(context, name)
         return Json.result(request.id, "ok")
     }
 

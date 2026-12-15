@@ -50,6 +50,7 @@ that produced them, not a comfortable summary.
 | `2026-12-15-windows-clean-package.md` | v0.1.0-alpha | the portable zip verified in a toolchain-free, Python-free environment: 11 checksums, preflight runtime/developer split, `ready`, 152 packages, 720x1080 shot, clean stop; the shipped `r8Brain.dll` needed the Visual C++ debug runtime and blocked a clean install |
 | `2026-12-15-windows-r8brain-release-crt.md` | v0.1.0-alpha | `r8Brain.dll` rebuilt from `r8brain-free-src` `version-6.5` with `/MD` (70,656 B, no `ucrtbased`/`VCRUNTIME140D`), drop-in for `crosvm.exe`, MIT audit closed, clean-path session re-verified |
 | `2026-12-15-windows-preflight-followups.md` | v0.1.0-alpha | the preflight requires the release CRT only and applies a 20 GB pre-install / 5 GB post-install disk floor; nine cases measured, including the launcher phase selection |
+| `2026-12-15-app-stop.md` | M1 | `app stop` across the CLI, protocol and guest agent, proven on a rebuilt agent disk with `am force-stop` |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.
