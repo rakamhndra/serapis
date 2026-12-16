@@ -52,6 +52,7 @@ that produced them, not a comfortable summary.
 | `2026-12-15-windows-preflight-followups.md` | v0.1.0-alpha | the preflight requires the release CRT only and applies a 20 GB pre-install / 5 GB post-install disk floor; nine cases measured, including the launcher phase selection |
 | `2026-12-15-app-stop.md` | M1 | `app stop` across the CLI, protocol and guest agent, proven on a rebuilt agent disk with `am force-stop` |
 | `2026-12-16-windows-crosvm-2d-presenter.md` | M3 | a 2D CPU/GDI presenter shows a visible 720x1080 guest window; per-run p95 3.9-358.2 ms, resize flaky, keyboard not established; ADR-0007 stays Proposed |
+| `2026-12-16-windows-crosvm-2d-presenter-followup.md` | M3 | split `copy_us`/`paint_us` shows the tail is the present path, not the guest copy; WndProc-side `StretchDIBits` gives idle p95 4.1-5.5 ms, non-black resize 3/3 and a guest keyboard counter 1-4; one host-busy run at 85 ms p95 is reported, ADR-0007 stays Proposed |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.

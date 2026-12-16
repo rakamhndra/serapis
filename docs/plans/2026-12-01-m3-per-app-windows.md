@@ -5,6 +5,9 @@
 > no guest window at all ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)). A 2026-12-16
 > 2D presenter produced a visible guest window, but the per-run p95 was unstable, resize repaint was
 > flaky and keyboard was not established ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)).
+> A follow-up the same day closed those three gaps and met the 8 ms idle target in three cold runs, but
+> single-monitor and IME stay not established, so ADR-0007 stays Proposed
+> ([follow-up evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter-followup.md)).
 > The technical content of M3 also depends on the M1 result. The numbers here are not verified.
 
 **Goal:** three apps run as three native windows that can be snapped, minimised, and closed
@@ -19,7 +22,7 @@ separately, instead of one window holding all of Android.
 | Requirement | Reason |
 |---|---|
 | M1 closed with acceptance evidence | M3 stacks bugs across two layers if M1 is not stable. On Windows, the `v0.1.0-alpha` acceptance closes the M1 feature set ([alpha acceptance](../evidence/2026-12-07-windows-alpha-acceptance.md)); the Linux M1 table stays open until a non-nested KVM host exists |
-| A Windows spike resolves [ADR-0007](../adr/0007-window-ownership.md) (still Proposed) | it determines how task surfaces reach host windows; path A (reparent crosvm's window) and path C (texture into `egui`) were left open for M3 by [W3](2026-12-07-windows-w3-session-window.md). **Run 2026-12-14: not resolved.** Path C has no frame source; path A's Win32 mechanics work, but the pinned build never shows a guest window, so there is nothing to attach or sample ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)) |
+| A Windows spike resolves [ADR-0007](../adr/0007-window-ownership.md) (still Proposed) | it determines how task surfaces reach host windows; path A (reparent crosvm's window) and path C (texture into `egui`) were left open for M3 by [W3](2026-12-07-windows-w3-session-window.md). **Run 2026-12-14: not resolved.** Path C has no frame source; path A's Win32 mechanics work, but the pinned build never shows a guest window, so there is nothing to attach or sample ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)). **Run 2026-12-16: still not resolved, but path A is now testable** — a visible guest window, non-black resize and guest-side keyboard delivery in 3 of 3 cold runs, with single-monitor and IME open ([follow-up evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter-followup.md)) |
 | The supervisor runs for 2 hours without a forced restart | M3 adds another lifecycle layer |
 | The Guest Agent has `launchApp` and `stopApp` | M3 extends them instead of starting from zero |
 
@@ -47,6 +50,15 @@ A 2026-12-16 follow-up added a 2D CPU/GDI presenter to the pinned tree: it produ
 delivery was not established ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)).
 The gate stays blocked and ADR-0007 stays Proposed; the next step is a presenter follow-up or the
 Route 2 decision (gfxstream plus aemu), not task 1.
+
+A second 2026-12-16 run closed those three gaps: the blit moved to the WndProc thread, resize repaint
+and keyboard delivery passed in 3 of 3 cold runs, and the idle p95 was 4.1-5.5 ms against the
+unchanged 8 ms target ([follow-up evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter-followup.md)).
+The gate still stays blocked, but for a narrower reason: ADR-0007 remains Proposed because
+single-monitor and IME are not established, and because the CPU present path fell to 60-100 ms per
+frame in one run while the host desktop was in use. The open decision is therefore the Route 2 choice
+(gfxstream plus aemu) or a written acceptance of the single-monitor and no-IME limits, not another
+presenter patch.
 
 ## 2. What gets built
 
@@ -114,3 +126,4 @@ Answers go in the prototype evidence file before task 2 starts.
 | 2026-12-14 | Binary audit: the pin compiles only the 2D path; `3d`/`gfxstream` fail at rutabaga init and no Vulkan/D3D/DXGI runtime is imported | the gate's prerequisite is a re-pinned crosvm, not another configuration ([evidence](../evidence/2026-12-14-windows-crosvm-presenter.md)) |
 | 2026-12-15 | Rebuilt the pin with `vulkan_display`: it compiles but never supplies `VulkanCreateParams` and never shows the window, so the prerequisite is a crosvm source change or a gfxstream build, not only a rebuild ([evidence](../evidence/2026-12-15-windows-crosvm-presenter-build-spike.md)) | the 2026-12-14 audit could not say whether a rebuild was enough; it is not |
 | 2026-12-16 | A 2D CPU/GDI presenter on the pin produced a visible 720x1080 guest window, but the per-run p95 was 3.9-358.2 ms, resize repaint was flaky and keyboard was not established; the gate stays blocked and ADR-0007 stays Proposed ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)) | a visible window exists, but the ADR criteria and the keyboard path are not established |
+| 2026-12-16 | Follow-up: WndProc-side present, `WM_PAINT`/`WM_SIZE` repaint and a keytest counter closed the three gaps; idle p95 4.1-5.5 ms, resize non-black 3/3, keyboard counter 1-4 for `PostMessage` and `SendInput`; the gate still stays blocked because single-monitor and IME are not established and one run degraded under host desktop activity ([follow-up evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter-followup.md)) | all three gaps were measurable separately, and the residual cost sits in the CPU blit path, which is a Route 2 argument rather than an ADR-0007 Acceptance |
