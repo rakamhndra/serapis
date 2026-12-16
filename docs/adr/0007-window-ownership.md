@@ -8,7 +8,11 @@
   ([build evidence](../evidence/2026-12-15-windows-crosvm-presenter-build-spike.md)). A 2026-12-16
   minimal 2D presenter produced a visible 720x1080 guest window, but the per-run p95 was unstable,
   resize repaint was flaky and keyboard delivery was not established
-  ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)).
+  ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)). A follow-up the same day
+  moved the blit to the WndProc thread and closed all three gaps on the idle metric, but
+  single-monitor and IME stay not established and the CPU present path still degrades to 60-100 ms
+  per frame when the host desktop is busy
+  ([follow-up evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter-followup.md)).
 - **Related:** [ADR-0006](0006-shell-egui.md)
 
 ## Context
@@ -103,6 +107,24 @@ Therefore the next step is a **written decision**, not another build: supply `Vu
 A minimal 2D CPU/GDI presenter on the pinned tree produced the first **visible non-black guest window** on WHPX. A 720x1080 `CROSVM_1` window showed the Android lock screen at 79.99% non-black with about 3,000 colours in three runs. The patch adds `SurfaceWin::framebuffer`/`flip` (`StretchDIBits`), shows the window, and fixes the non-`vulkan_display` surface-creation send ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)).
 
 It does **not** establish Path A. The combined three-run p95 was 5,690 us, but the per-run p95 was 3,925 / 151,630 / 358,174 us; two sessions had 100-480 ms stalls. Resize repaint was black in one of three runs, and keyboard/IME delivery was not established because the guest stayed on its lock screen and M1 has no input RPC. The 8 ms target and the four criteria are **unchanged**. The next step is a presenter follow-up (shared last-frame repaint, a tail investigation, an unlocked-guest keyboard test) or Route 2 (gfxstream plus aemu), not a status change.
+
+## 2D presenter follow-up result (2026-12-16)
+
+The follow-up ran the three gaps from the previous entry as separate experiments on the same pin, with the frame cost split into `copy_us` (`framebuffer()` to publish, the guest copy) and `paint_us` (publish to the end of the blit) ([follow-up evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter-followup.md)).
+
+1. **The tail was the present path, not the guest copy.** `copy_us` stayed under 3.1 ms in every idle window, while `paint_us` carried the variance. The patch now clones the scanout in `flip()`, publishes it as `Arc<Frame>`, and posts `WM_APP_PRESENT`; the WndProc thread owns `GetDC`/`ReleaseDC` and `BeginPaint`/`EndPaint`, so no GDI call runs on the GPU worker thread.
+2. **Resize repaint is fixed.** `WM_SIZE`/`WM_WINDOWPOSCHANGED` call `update_host_viewport_size` and `InvalidateRect`, `WM_PAINT` repaints a retained `last_frame`, and `WM_ERASEBKGND` returns 1. The resized client area was 99.85-99.87% non-black in 3 of 3 runs, at both the resized and the restored size.
+3. **Keyboard delivery is established.** A throwaway `dev.serapis.keytest` app showed a counter and logged `onKeyDown`. `PostMessage(WM_KEYDOWN)` to `CROSVM_1` delivered A and B, and `SendInput` with the guest foreground delivered C and D, advancing the counter 1 to 4 in 3 of 3 runs. Path A attach with `--input-test` also reparented the window in 22 ms, followed both resizes in 11-13 ms, injected input rather than skipping, and detached with the style restored.
+
+All three per-run idle p95 values were under 8 ms (5,521 / 4,055 / 5,179 us, worst single frame 6,127 us), so the latency criterion is met on the idle window that §Decision defines.
+
+The ADR nonetheless stays **Proposed**, and the four criteria and the 8 ms target stay as written:
+
+- **Single-monitor and IME remain not established.** This host has one monitor and the keytest app proves key codes, not composition.
+- **The CPU present path is still fragile under host activity.** A fourth cold run, excluded from the pass table and reported in the evidence, fell to `paint_us` of 60-100 ms per frame (idle p95 85,262 us, full-session paint max 1,221,362 us) while the host desktop was in use; stray `TAB` and `CTRL_LEFT` keys in the guest log prove that use. The remaining cost and the remaining fragility are both in blitting to a window DC that DWM is also compositing.
+
+That second point is the argument for Route 2 (`gfxstream` plus `aemu`), which replaces the CPU blit rather than tuning it. Whether to accept single-monitor and no-IME in writing is a reviewer decision; this result does not make it.
+
 
 ## Consequences until the decision is made
 
