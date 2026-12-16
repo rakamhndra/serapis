@@ -16,7 +16,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0004](0004-hvc-control-channel.md) | Control channel uses virtio-console, not vsock | Accepted |
 | [0005](0005-snapshot-as-separate-mode.md) | Snapshot as a separate mode | Accepted |
 | [0006](0006-shell-egui.md) | Shell uses egui, not Tauri | Accepted |
-| [0007](0007-window-ownership.md) | Guest window ownership | Proposed, decided in M1 |
+| [0007](0007-window-ownership.md) | Guest window ownership | Accepted for Windows/WHPX (Path A + 2D presenter); Linux/KVM undecided |
 | [0008](0008-network-mechanism.md) | User-mode networking mechanism for v1 | Accepted for the Linux path; Windows deferred to v1.5 |
 | [0009](0009-host-sensors-service.md) | Host sensors service for the Cuttlefish guest | Proposed, implemented in M0 |
 | [0010](0010-console-port-layout.md) | Virtio-console layout uses twenty ports | Accepted |
