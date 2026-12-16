@@ -1,18 +1,12 @@
 # 0007 - Guest window ownership in M1
 
 - **Date:** 2026-12-01
-- **Status:** **Proposed**. The 2026-12-14 Windows spike could not decide it: the pinned Windows
-  build presents no guest window, so neither path can be measured
-  ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)). A 2026-12-15 rebuild of the same
-  pin shows that a rebuild alone does not change that
-  ([build evidence](../evidence/2026-12-15-windows-crosvm-presenter-build-spike.md)). A 2026-12-16
-  minimal 2D presenter produced a visible 720x1080 guest window, but the per-run p95 was unstable,
-  resize repaint was flaky and keyboard delivery was not established
-  ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)). A follow-up the same day
-  moved the blit to the WndProc thread and closed all three gaps on the idle metric, but
-  single-monitor and IME stay not established and the CPU present path still degrades to 60-100 ms
-  per frame when the host desktop is busy
-  ([follow-up evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter-followup.md)).
+- **Status:** **Accepted** for Windows/WHPX (2026-12-16): Path A with the 2D WndProc-side GDI presenter.
+  The four criteria and the 8 ms target are unchanged, and what is not established is recorded under Accepted limitations.
+  Linux/KVM is **not** decided by this acceptance ([follow-up evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter-followup.md)).
+  The 2026-12-14 Windows spike could not decide it, because the pinned Windows build presents no guest window and neither path could be measured ([evidence](../evidence/2026-12-14-windows-adr-0007-spike.md)).
+  A 2026-12-15 rebuild of the same pin showed that a rebuild alone does not change that ([build evidence](../evidence/2026-12-15-windows-crosvm-presenter-build-spike.md)).
+  A 2026-12-16 minimal 2D presenter produced a visible 720x1080 guest window, but the per-run p95 was unstable, resize repaint was flaky and keyboard delivery was not established ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)).
 - **Related:** [ADR-0006](0006-shell-egui.md)
 
 ## Context
@@ -34,7 +28,7 @@ Path B depends on the crosvm display backend available for the `gfxstream` featu
 is **not verified** and must be checked from `crosvm run --help` before it is considered
 seriously.
 
-## Decision to be taken
+## Criteria
 
 Decided in M1 Task 10 after a 3 day spike on paths A and C, with evidence:
 
@@ -45,6 +39,35 @@ Decided in M1 Task 10 after a 3 day spike on paths A and C, with evidence:
 
 Selection rule: **A is used if it attaches without losing keyboard events**; if not, C.
 B is considered only if the crosvm Wayland backend is proven to exist and A fails.
+
+## Decision (2026-12-16, Windows/WHPX)
+
+Path A, reparenting a crosvm-owned window, with the 2D WndProc-side GDI presenter is the Windows present path for M3.
+The selection rule above is what selects it: A attaches without losing keyboard events.
+The four criteria and the 8 ms target are unchanged, and the table records each against the measured result ([follow-up evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter-followup.md)).
+
+| # | Criterion | Target | Result | Status |
+|---|---|---|---|---|
+| 1 | additional p95 latency | less than or equal to 8 ms | idle p95 `4.06 / 5.18 / 5.52 ms` in 3 of 3 cold runs, worst frame 6.13 ms | Met |
+| 2 | attaches on resize and multi-monitor | attaches and follows | reparent `total_ms=22` (`call_ms=9`), resize non-black `0.9986 / 0.9985 / 0.9987` in 3 of 3 runs | Met for resize; multi-monitor not established |
+| 3 | keyboard and IME reach the guest | no lost events | guest counter advanced 1 to 4 in 3 of 3 runs for `PostMessage` (A, B) and `SendInput` (C, D) | Met for keys; IME not established |
+| 4 | platform-specific code | measured | 322 added lines across 2 files, out of tree | Met (recorded) |
+
+Three scope statements belong with the acceptance:
+
+- **Linux/KVM is not decided here.** This ADR was written for M1 and M1 on Linux is paused; this acceptance covers the Windows/WHPX present endpoint only.
+- **`GpuMode::Host` is still refused.** The 2D presenter serves `GpuMode::Guest`, which maps to `backend=2d`; `GpuMode::Host` still maps to `backend=gfxstream` and still fails validation with `GpuHostNeedsPresenter` on Windows.
+- **The acceptance covers one surface, not per-app windows.** The patch holds one scanout, one frame slot and one HWND; the multi-surface mapping is M3 Task 1's first prototype.
+
+## Accepted limitations
+
+The following limits are accepted in writing with the decision; they are not recorded as passes.
+
+- Single monitor only; multi-monitor behaviour is not established.
+- IME is not established; keyboard delivery is proven for key codes, not composition.
+- The CPU/GDI blit degrades to 60-100 ms per frame when the host desktop is busy: Run 7 measured idle p95 `85.3 ms`, paint p50 `71,292 us` and a full-session paint maximum of `1,221,362 us` while the host was in active use.
+- One surface per presenter: the patch holds one scanout, one frame slot and one HWND, so per-app windows remain M3 Task 1 work.
+- Route 2 (`gfxstream` plus `aemu`) stays the upgrade path if the CPU present cost or its fragility becomes unacceptable.
 
 ## Spike result (2026-12-14, Windows)
 
@@ -118,29 +141,23 @@ The follow-up ran the three gaps from the previous entry as separate experiments
 
 All three per-run idle p95 values were under 8 ms (5,521 / 4,055 / 5,179 us, worst single frame 6,127 us), so the latency criterion is met on the idle window that §Decision defines.
 
-The ADR nonetheless stays **Proposed**, and the four criteria and the 8 ms target stay as written:
+The four criteria and the 8 ms target stay as written, and the result was accepted under Decision (2026-12-16, Windows/WHPX) above:
 
 - **Single-monitor and IME remain not established.** This host has one monitor and the keytest app proves key codes, not composition.
 - **The CPU present path is still fragile under host activity.** A fourth cold run, excluded from the pass table and reported in the evidence, fell to `paint_us` of 60-100 ms per frame (idle p95 85,262 us, full-session paint max 1,221,362 us) while the host desktop was in use; stray `TAB` and `CTRL_LEFT` keys in the guest log prove that use. The remaining cost and the remaining fragility are both in blitting to a window DC that DWM is also compositing.
 
-That second point is the argument for Route 2 (`gfxstream` plus `aemu`), which replaces the CPU blit rather than tuning it. Whether to accept single-monitor and no-IME in writing is a reviewer decision; this result does not make it.
+That second point is the argument for Route 2 (`gfxstream` plus `aemu`), which replaces the CPU blit rather than tuning it. Both points were accepted in writing as limits; see Accepted limitations above.
 
+## Consequences
 
-## Consequences until the decision is made
-
-- `serapis-shell` must not import platform-specific window APIs before this ADR has
-  status Accepted.
-- The frame path in design document §3.3 still applies; what is undecided is only the
-  present endpoint, not the render path.
-- If the result is C, the M0 latency number (guest side) is no longer the full picture
-  and must add the measured copy cost.
-- **A Windows presenter comes first.** Until a crosvm Windows build shows the guest surface in a
-  window (or a capture-based host surface is accepted in writing), there is nothing for A or C to
-  attach or sample, and M3 multi-window work stays blocked.
+- `serapis-shell` may now import platform-specific window APIs for the Windows present path; the implementation work belongs to M3 Task 1, not to this decision.
+- The frame path in design document §3.3 still applies; what is decided is the present endpoint, not the render path.
+- If the result is C, the M0 latency number (guest side) is no longer the full picture and must add the measured copy cost.
+- **A Windows presenter exists.** The 2D presenter on the pinned tree shows the guest surface in a window, so Path A has something to attach to and M3 Task 1 can be planned.
 - **Do not offer `GpuMode::Host` on Windows with the current pin.** The only backend that initializes
   there is `2d`, and it has no presenter; `gfxstream`/`3d` fail at rutabaga init
   ([evidence](../evidence/2026-12-14-windows-crosvm-presenter.md)). The hypervisor enforces this: a
   Windows/WHPX launch spec with `GpuMode::Host` fails validation with `GpuHostNeedsPresenter`
   before crosvm starts.
-- The spike's Win32 helpers live in `serapis-vmm-control` (`win32_window`) behind a harness
-  example, not in the shell; they are a measurement tool until this ADR is Accepted.
+- The crosvm patch is archived at `tools/crosvm/0001-windows-2d-presenter-followup.patch`, with apply and build instructions in `tools/crosvm/README.md`, and goes upstream under design decision L8.
+- The spike's Win32 helpers live in `serapis-vmm-control` (`win32_window`) behind a harness example, not in the shell; they remain a measurement tool until M3 Task 1 builds the real window path.
