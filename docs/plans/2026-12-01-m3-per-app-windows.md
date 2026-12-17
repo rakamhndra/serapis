@@ -1,8 +1,8 @@
 # M3 plan: per-app windows
 
-> **Status: outline plus one mandatory prototype; the prototype is unblocked on Windows and Task 1 is ready to plan.**
+> **Status: outline plus one mandatory prototype; Task 1 ran on 2026-12-17 and is blocked on a guest platform policy.**
 > ADR-0007 is Accepted for Windows/WHPX, Path A with the 2D WndProc-side GDI presenter, so the present endpoint and window ownership are decided ([ADR-0007](../adr/0007-window-ownership.md), [follow-up evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter-followup.md)).
-> The multi-surface mapping of one task to one window is still open and is Task 1's first prototype.
+> The Task 1 prototype produced two visible host windows and the guest sees two displays, but the stock phone image mirrors the second display and refuses task launches there ([evidence](../evidence/2026-12-17-m3-window-bridge.md)).
 > Single-monitor and IME remain accepted limitations of the presenter.
 > The technical content of M3 also depends on the M1 result.
 > The numbers here are not verified.
@@ -42,8 +42,10 @@ A second 2026-12-16 run closed those three gaps: the blit moved to the WndProc t
 Single-monitor and IME are not established, and one run degraded to 60-100 ms per frame while the host desktop was in use; both are recorded as accepted limitations in [ADR-0007](../adr/0007-window-ownership.md).
 
 **Gate status: satisfied for Windows.**
-[ADR-0007](../adr/0007-window-ownership.md) is Accepted for Windows/WHPX with Path A and the 2D presenter, and the patch is archived at `tools/crosvm/` under design decision L8 ([crosvm README](../../tools/crosvm/README.md)).
-Task 1 is ready to plan; its first prototype owns the `WindowBridge` multi-surface mapping, because the presenter covers one surface per window.
+[ADR-0007](../adr/0007-window-ownership.md) is Accepted for Windows/WHPX with Path A and the 2D presenter, and the patches are archived at `tools/crosvm/` under design decision L8 ([crosvm README](../../tools/crosvm/README.md)).
+
+The Task 1 prototype ran on 2026-12-17 and hit the guest fast-fail: two `CROSVM_1` windows appear (720x1080 and 536x960) and the guest sees displays 0 and 2, but `SecondaryDisplayPolicy` forces `mirror_built_in_display` on for built-in secondary displays when desktop mode is unsupported on the internal display, so display 2 is a mirror with `canHostTasks=false` and `ActivityTaskManager` refuses `launchDisplayId=2` ([evidence](../evidence/2026-12-17-m3-window-bridge.md)).
+Task 1 is not complete; the next step needs a guest image that supports desktop mode on the internal display (framework resource, debug property before boot, or a different display type), recorded in [ADR-0016](../adr/0016-m3-window-bridge-prototype.md).
 
 ## 2. What gets built
 
@@ -63,7 +65,7 @@ use XWayland-style redirection.
 
 | # | Task | Estimate | Completion evidence |
 |---|---|---|---|
-| 1 | `WindowBridge` prototype: one task, one surface, one window — **ready to plan**; the first prototype owns the multi-surface mapping (`WindowBridge` task → surface → host window, N windows) | 2 wks | one app appears in a separate window |
+| 1 | `WindowBridge` prototype: one task, one surface, one window — **ran 2026-12-17; blocked on guest mirror policy**; two host windows and two guest displays exist, but the second display has `canHostTasks=false` because `SecondaryDisplayPolicy` forces `mirror_built_in_display` on | 2 wks | one app appears in a separate window |
 | 2 | `TaskRegistry` plus dynamic window creation in `eframe` | 1 wk | three apps, three windows |
 | 3 | Focus sync ↔ `onResume` | 1 wk | the focused app receives input |
 | 4 | Resize and per-window DPI | 1 wk | window snapping does not break the app layout |
@@ -113,3 +115,4 @@ Answers go in the prototype evidence file before task 2 starts.
 | 2026-12-16 | A 2D CPU/GDI presenter on the pin produced a visible 720x1080 guest window, but the per-run p95 was 3.9-358.2 ms, resize repaint was flaky and keyboard was not established; the gate stays blocked and ADR-0007 stays Proposed ([evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter.md)) | a visible window exists, but the ADR criteria and the keyboard path are not established |
 | 2026-12-16 | Follow-up: WndProc-side present, `WM_PAINT`/`WM_SIZE` repaint and a keytest counter closed the three gaps; idle p95 4.1-5.5 ms, resize non-black 3/3, keyboard counter 1-4 for `PostMessage` and `SendInput`; the gate still stays blocked because single-monitor and IME are not established and one run degraded under host desktop activity ([follow-up evidence](../evidence/2026-12-16-windows-crosvm-2d-presenter-followup.md)) | all three gaps were measurable separately, and the residual cost sits in the CPU blit path, which is a Route 2 argument rather than an ADR-0007 Acceptance |
 | 2026-12-16 | ADR-0007 accepted for Windows/WHPX, the crosvm patch archived at `tools/crosvm/`, the gate marked satisfied for Windows and Task 1 marked ready to plan with the multi-surface prototype as its first step | the single-monitor and no-IME limits were accepted in writing and the patch is preserved under design decision L8 ([ADR-0007](../adr/0007-window-ownership.md), [crosvm README](../../tools/crosvm/README.md)) |
+| 2026-12-17 | Task 1 prototype ran: `0002` multi-display patch gives two visible host windows and the guest sees displays 0 and 2, but `SecondaryDisplayPolicy` forces mirroring and `canHostTasks=false` on display 2, so `launchDisplayId=2` is refused; Task 1 stuck at fast-fail, Task 2 stays blocked ([evidence](../evidence/2026-12-17-m3-window-bridge.md)) | the guest platform refuses task hosting on a mirrored built-in secondary display on this phone image ([ADR-0016](../adr/0016-m3-window-bridge-prototype.md)) |

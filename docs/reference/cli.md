@@ -31,7 +31,7 @@ must be finished in M1, not M3.
 |---|---|
 | `serapis app install <apk> --reinstall` | reinstall without rebooting the guest |
 | `serapis app shot <pkg> -o file.png` | capture the screen of a specific app |
-| `serapis app launch <pkg> --wait-ready` | launch and wait for the first frame |
+| `serapis app launch <pkg> [--display <id>] --wait-ready` | launch the app, optionally on a display id (default 0); `--wait-ready` is still a stub |
 | `serapis app stop <pkg>` | stop the app's task and processes, leaving the package installed |
 | `serapis log --follow --level warn` | stream logs without opening the UI |
 | `serapis status --json` | machine output, for scripts |
@@ -42,6 +42,8 @@ not be asked to parse text meant for humans.
 
 Implementation status (2026-12-15): `app stop` exists end to end, from the CLI over `stopApp` to
 `am force-stop` in the guest. `app launch --wait-ready` and `app uninstall` remain stubs.
+Since 2026-12-17 `app launch` accepts `--display <id>` for the M3 Task 1 prototype
+([ADR-0016](../adr/0016-m3-window-bridge-prototype.md)).
 
 ## 3. Global options
 

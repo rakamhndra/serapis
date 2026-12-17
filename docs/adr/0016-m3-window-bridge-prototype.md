@@ -1,0 +1,57 @@
+# 0016 - M3 WindowBridge prototype: display targeting
+
+- **Date:** 2026-12-17
+- **Status:** Accepted
+- **Decides:** the guest display-targeting contract and the Task 1 prototype scope for M3
+
+## Context
+
+[ADR-0007](0007-window-ownership.md) is Accepted for Windows/WHPX: Path A, reparenting a crosvm-owned window, with the 2D WndProc-side GDI presenter.
+
+[M3 Task 1](../plans/2026-12-01-m3-per-app-windows.md) must show one app in a separate native host window and answer the three prototype questions in §5 of that plan.
+
+The display side of the pinned crosvm already maps one virtio-gpu scanout to one surface and one HWND, and the `0001` presenter patch keeps its frame slot per surface; the only Windows blocker is the single-display guard at `src/crosvm/cmdline.rs` at pin `80376d9`.
+
+The guest agent is already a platform-signed system app (`sharedUserId="android.uid.system"`) with `MANAGE_ACTIVITY_TASKS` and `READ_FRAME_BUFFER`, and it already launches activities in-process and runs `am` commands.
+
+`docs/reference/control-api.md` and `docs/reference/cli.md` are public interfaces, so adding a parameter and its command counterpart needs this ADR.
+
+## Decision
+
+1. **Scanout N is host window N.** The guest treats each virtio-gpu scanout as a display, and scanout 0 stays the Android default display.
+2. **`launchApp` gains an optional `display_id`.** The parameter defaults to 0, so an absent `display_id` leaves the request identical to the legacy shape.
+3. **`serapis app launch <pkg> --display <id>`** is the CLI counterpart; the flag is omitted for the default display.
+4. **The WindowBridge prototype lives inside `guest/agent` as `WindowBridge.kt`.** The class stays separable so Task 2 can extract it into `guest/window-bridge` when `WindowCommand` lands.
+5. **The prototype logs its display and surface experiments** under the logcat tag `WINDOWBRIDGE`; the hand-over and mirror probes are diagnostic only and change no app-visible state.
+6. **A multi-display session for the prototype is started through the existing external-supervisor pattern.** The supervisor's `--gpu-argument` carries the two-display value and the documented `--control` path is used, so no `session start` option and no `LaunchSpec` change are made.
+
+## Rejected alternatives
+
+**A VirtualDisplay in the guest.** SurfaceFlinger composites a virtual display and does not back it with a separate virtio-gpu scanout, so it cannot produce a distinct host window.
+
+**A separate `guest/window-bridge` app now.** It would need the same platform signing and system-image entry as the agent plus an IPC path, because `hvc3` belongs to the agent.
+
+**A `session start` option or profile field for display count now.** That is a public interface change that belongs with Task 2's window configuration, not with this prototype.
+
+**Repeating the deprecated `--gpu-display` flag.** crosvm deprecates it in favour of `--gpu displays=[...]`, which `LaunchSpec.gpu_argument` already passes through unchanged.
+
+## Prototype result (2026-12-17)
+
+The host side works: two display parameters produce two visible `CROSVM_1` windows (720x1080 and 536x960), and the guest `DisplayManager` sees two displays.
+
+The vertical slice does not complete on this phone image ([evidence](../evidence/2026-12-17-m3-window-bridge.md)).
+
+`ActivityTaskManager` refuses `launchDisplayId=2` because `LogicalDisplay.canHostTasks` is false for the second display.
+
+`SecondaryDisplayPolicy` forces the `Settings.Secure` setting `mirror_built_in_display` to 1 when `DesktopModeHelper.isDesktopModeSupportedOnInternalDisplay` is false, so the second built-in display mirrors display 0 and cannot host tasks.
+
+Task 1 therefore stops at the fast-fail condition with the layer recorded; the `display_id?` contract remains valid but needs a guest configuration that supports desktop mode on the internal display before one app can occupy the second window.
+
+## Consequences
+
+- `docs/reference/control-api.md` records `display_id?` on `launchApp`, and `docs/reference/cli.md` records `--display <id>` on `app launch`.
+- `serapis-cli::launch_request` carries `display_id` only when asked, so existing agents and tests keep the old parameter shape.
+- `WindowCommand` in `serapis-agent-protocol::window`, the `TaskRegistry`, dynamic eframe windows and the product-level multi-display configuration are deferred to Task 2.
+- The crosvm multi-display change is archived out of tree as `tools/crosvm/0002-windows-multi-display.patch` in addition to `0001`, and goes upstream under design decision L8 (`b/332910955`).
+- `getScreenshot` stays on the default display; the scanout-1 content is checked from the host window capture.
+- Task 1 completion evidence (one app in a separate window) is not met on the stock phone image; Task 2 stays blocked until the guest desktop-mode restriction is addressed (image resource, debug property before boot, or a different display type).

@@ -109,6 +109,9 @@ pub enum AppCommand {
     },
     Launch {
         package: String,
+        /// Target display id; omitted launches on the primary display.
+        #[arg(long)]
+        display: Option<u32>,
         #[arg(long)]
         wait_ready: bool,
     },

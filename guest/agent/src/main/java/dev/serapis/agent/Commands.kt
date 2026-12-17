@@ -55,7 +55,16 @@ class Commands(private val context: Context) {
         if (name.isEmpty()) {
             return Json.error(request.id, "package is required")
         }
-        Shell.launch(context, name)
+        val displayId = if (request.params.has("display_id") && !request.params.isNull("display_id")) {
+            val id = request.params.optInt("display_id", -1)
+            if (id < 0) {
+                return Json.error(request.id, "display_id must be a non-negative number")
+            }
+            id
+        } else {
+            null
+        }
+        Shell.launch(context, name, displayId)
         return Json.result(request.id, "ok")
     }
 

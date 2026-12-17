@@ -74,13 +74,18 @@ pub fn status_request(id: u64) -> Request {
     }
 }
 
-pub fn launch_request(id: u64, package: &str) -> Request {
+pub fn launch_request(id: u64, package: &str, display: Option<u32>) -> Request {
+    let mut params = serde_json::json!({ "package_name": package, "package": package });
+    if let Some(display_id) = display {
+        params["display_id"] = serde_json::json!(display_id);
+    }
     Request {
         id,
         method: Method::LaunchApp,
         // `package_name` is the field in `docs/reference/control-api.md`; `package` stays so an
-        // image whose agent predates the rename keeps answering.
-        params: serde_json::json!({ "package_name": package, "package": package }).to_string(),
+        // image whose agent predates the rename keeps answering. `display_id` is omitted unless
+        // the caller targets a secondary scanout, so the legacy parameter shape is unchanged.
+        params: params.to_string(),
         deadline_ms: LAUNCH_TIMEOUT_MS,
     }
 }
@@ -213,6 +218,7 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
             command:
                 AppCommand::Launch {
                     package,
+                    display,
                     wait_ready,
                 },
         } => {
@@ -221,7 +227,8 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
                     "--wait-ready is not implemented yet; drop it to launch without waiting",
                 ));
             }
-            let response = call(&path, &launch_request(2, package)).map_err(from_client)?;
+            let response =
+                call(&path, &launch_request(2, package, *display)).map_err(from_client)?;
             payload(&response).map_err(Failure::general)?;
             if cli.json {
                 println!(

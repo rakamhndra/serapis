@@ -1,10 +1,10 @@
-//! Win32 window discovery and reparenting, for the ADR-0007 spike only.
+//! Win32 window discovery and reparenting, the FFI behind ADR-0007 Path A.
 //!
-//! This module exists so that the window-ownership spike can find a process's window, reparent it
-//! into a host window, and query its geometry without putting any `unsafe` or platform-specific
-//! call into `serapis-shell`. ADR-0007 is still Proposed; its "Consequences" section forbids
-//! platform-specific window APIs in the shell until the decision is Accepted, so the FFI lives
-//! here and the experiment is driven by `examples/adr0007_reparent.rs`.
+//! This module exists so that the window-ownership harness and the M3 Task 1 probe can find a
+//! process's window, reparent it into a host window, and query its geometry without putting any
+//! `unsafe` or platform-specific call into `serapis-shell`. ADR-0007 is Accepted for Windows/WHPX
+//! (Path A with the 2D WndProc-side GDI presenter), so the FFI lives here and is driven by
+//! `examples/adr0007_reparent.rs` and the M3 Task 1 probe.
 //!
 //! Every handle this module hands out is an opaque `isize` token. It is never dereferenced as a
 //! pointer by Rust; the only owner of the window is the process that created it.

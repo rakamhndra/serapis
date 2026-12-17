@@ -348,6 +348,25 @@ fn the_host_gpu_violation_explains_the_windows_limit() {
 }
 
 #[test]
+fn a_two_display_2d_gpu_argument_validates_and_is_emitted_verbatim() {
+    let mut whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
+    whpx.gpu = GpuMode::Guest;
+    whpx.gpu_argument =
+        Some("displays=[[mode=windowed[720,1280]],[mode=windowed[540,960]]],backend=2d".to_owned());
+    assert!(
+        whpx.validate().is_empty(),
+        "a two-display 2d argument is allowed on WHPX: {:?}",
+        whpx.validate()
+    );
+
+    let argv = whpx.argv_display();
+    assert_eq!(
+        value_after(&argv, "--gpu").map(String::as_str),
+        Some("displays=[[mode=windowed[720,1280]],[mode=windowed[540,960]]],backend=2d")
+    );
+}
+
+#[test]
 fn a_2d_gpu_argument_emits_the_display_flags() {
     let mut spec = spec();
     spec.gpu_argument = Some("displays=[[mode=windowed[720,1280]]],backend=2d".to_owned());

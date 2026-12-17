@@ -24,13 +24,14 @@ object Shell {
     /**
      * Launches the package's default activity through the framework. `monkey` runs as the app uid
      * and is killed (exit 137), while `getLaunchIntentForPackage` + `startActivity` runs in-process
-     * with the agent's own identity.
+     * with the agent's own identity. A non-null [displayId] targets a secondary scanout through
+     * [WindowBridge].
      */
-    fun launch(context: Context, packageName: String) {
+    fun launch(context: Context, packageName: String, displayId: Int? = null) {
         val intent = context.packageManager.getLaunchIntentForPackage(packageName)
             ?: error("$packageName has no launcher activity")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        WindowBridge.launch(context, intent, WindowBridge.targetDisplay(displayId))
     }
 
     /**

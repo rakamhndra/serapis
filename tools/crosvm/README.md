@@ -22,19 +22,46 @@ directory.
 
 It applies on top of the upstream tree and not on top of a previous patch from this repository.
 
+## `0002-windows-multi-display.patch`
+
+| Item | Value |
+|---|---|
+| crosvm pin | `80376d9fc557e3d6a43de84f43a93e49e535d5dd` |
+| base patch | `0001-windows-2d-presenter-followup.patch` |
+| size | 4,951 B |
+| diff stat | 3 files, `+3/-71` |
+| SHA-256 | `363717da1c74eaffe2ecf411228c9091e9709de9fb5f0bb143fe1a52047b140c` |
+| license | BSD-3-Clause, matching crosvm (see below) |
+| evidence | [2026-12-17-m3-window-bridge.md](../../docs/evidence/2026-12-17-m3-window-bridge.md) |
+| decision | [ADR-0016](../../docs/adr/0016-m3-window-bridge-prototype.md) |
+
+This patch is a delta on top of `0001` and must be applied after it.
+
+It removes the Windows-only single-display guard in `src/crosvm/cmdline.rs` and updates the
+multi-display tests in `src/crosvm/gpu_config.rs`, so a two-display `--gpu` value is accepted on
+Windows.
+
+It also carries three import-order fixes and one `matches!` formatting fix in
+`gpu_display/src/gpu_display_win/surface.rs`, so the `0001` file passes stable `cargo fmt --check`
+without editing `0001`.
+
+It applies on top of the `0001` tree and not on the pristine pin.
+
 ## Apply
 
 ```text
 git -C <crosvm-dir> checkout 80376d9fc557e3d6a43de84f43a93e49e535d5dd
 git -C <crosvm-dir> apply --check <repo>/tools/crosvm/0001-windows-2d-presenter-followup.patch
 git -C <crosvm-dir> apply <repo>/tools/crosvm/0001-windows-2d-presenter-followup.patch
+git -C <crosvm-dir> apply --check <repo>/tools/crosvm/0002-windows-multi-display.patch
+git -C <crosvm-dir> apply <repo>/tools/crosvm/0002-windows-multi-display.patch
 ```
 
-The patch touches `gpu_display/src/gpu_display_win/mod.rs` and
-`gpu_display/src/gpu_display_win/surface.rs`.
+`0001` touches `gpu_display/src/gpu_display_win/mod.rs` and `gpu_display/src/gpu_display_win/surface.rs`.
+`0002` touches `gpu_display/src/gpu_display_win/surface.rs`, `src/crosvm/cmdline.rs` and `src/crosvm/gpu_config.rs`.
 
-A clean `git status --porcelain` in `<crosvm-dir>` after `--check` means the check did not mutate
-the tree.
+A clean `git status --porcelain` in `<crosvm-dir>` after each `--check` means the check did not
+mutate the tree.
 
 ## Build
 
@@ -51,19 +78,20 @@ Expected output in `<build-dir>/release/`:
 
 | Artifact | Size | SHA-256 |
 |---|---|---|
-| `crosvm.exe` | 7,949,824 B | `15399c8078d667a4d6cbb9842a46878d5c04eac0b47e22c9efbdacfba1c915cc` |
+| `crosvm.exe` after `0001` only | 7,949,824 B | `15399c8078d667a4d6cbb9842a46878d5c04eac0b47e22c9efbdacfba1c915cc` |
+| `crosvm.exe` after `0001` and `0002` | 7,949,824 B | `905b4b571965f404695a32acf7cfb29b854216962aea2c49cd70614c4cb63928` |
 
 Stage `crosvm.exe` with the DLLs the build emits beside it: `libslirp-0.dll`, `r8Brain.dll`,
 `ucrtbased.dll` and `vcruntime140d.dll`.
 
-The hash identifies the exact binary the 2026-12-16 evidence was measured with; a rebuild on a
-different toolchain can change it without changing behaviour.
+The hashes identify the exact binaries the 2026-12-16 and 2026-12-17 evidence was measured with; a
+rebuild on a different toolchain can change them without changing behaviour.
 
-`cargo check -p gpu_display` finishes clean, and `cargo fmt --all --check` lists only the two
-pre-existing files `x86_64/src/acpi.rs` and `x86_64/src/cpuid.rs` under stable rustfmt; neither
-patched file is listed.
+`cargo check -p gpu_display` finishes clean, and `cargo fmt --all --check` lists only pre-existing
+untouched files under stable rustfmt (`hypervisor/src/haxm.rs`, `hypervisor/src/x86_64.rs`,
+`x86_64/src/acpi.rs`, `x86_64/src/cpuid.rs`); none of the patched files is listed.
 
-## What the patch changes
+## What `0001` changes
 
 `gpu_display/src/gpu_display_win/mod.rs`:
 
@@ -98,14 +126,29 @@ Every `unsafe` block and lifetime extension carries a `// SAFETY:` comment; the 
 
 No crate is added and no `Cargo.toml` or lock file is changed by the patch.
 
+## What `0002` changes
+
+`src/crosvm/cmdline.rs`:
+
+- Removes the Windows-only `num_displays > 1` guard that returned "Only one display is supported".
+
+`src/crosvm/gpu_config.rs`:
+
+- Enables the two multi-display parse tests on Windows by dropping their android/linux-only guard.
+- Removes the Windows-only `parse_gpu_options_and_gpu_display_options_multi_display_unsupported_on_windows` test, which asserted the removed guard.
+
+`gpu_display/src/gpu_display_win/surface.rs`:
+
+- Import-order and `matches!` formatting only; no behavior change.
+
 ## License
 
-The patched files are crosvm sources, so this patch is **BSD-3-Clause**, not Apache-2.0.
+The patched files are crosvm sources, so these patches are **BSD-3-Clause**, not Apache-2.0.
 
-Both files keep their upstream header: "Use of this source code is governed by a BSD-style license
-that can be found in the LICENSE file."
+The patched files keep their upstream header: "Use of this source code is governed by a BSD-style
+license that can be found in the LICENSE file."
 
-The patch is build input for a local crosvm build and is not distributed as part of a Serapis
+The patches are build input for a local crosvm build and are not distributed as part of a Serapis
 release artifact.
 
 ## L8 upstreaming plan
@@ -127,13 +170,18 @@ design:
 Until upstream accepts the change, the patch is carried here and applied against the pin recorded
 above.
 
+`0002` carries the upstream `b/332910955` TODO: the single-display restriction on Windows. It
+goes upstream with the same patch series.
+
 If upstream declines the CPU presenter, or if Route 2 (`gfxstream` plus `aemu`) lands first, this
 patch is retired; Route 2 replaces the CPU blit rather than tuning it.
 
 ## Known limits
 
-- One surface per presenter: the patch holds one scanout, one frame slot and one HWND.
-- Single monitor only; multi-monitor behaviour is not established.
+- Each presenter pair (scanout, frame slot, HWND) serves one guest display; a second window needs a
+  second scanout and a second surface, which `0002` enables.
+- Single monitor only in the original ADR-0007 evidence; multi-display behaviour is measured in the
+  2026-12-17 evidence.
 - IME is not established; keyboard delivery is proven for key codes only.
 - The CPU/GDI blit degrades to 60-100 ms per frame when the host desktop is busy, because it paints
   to a window DC that DWM is also compositing.

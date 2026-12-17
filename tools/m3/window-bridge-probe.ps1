@@ -1,0 +1,340 @@
+param(
+    [Parameter(Mandatory = $true)][string]$RepoDir,
+    [Parameter(Mandatory = $true)][string]$BinDir,
+    [Parameter(Mandatory = $true)][string]$DataDir,
+    [Parameter(Mandatory = $true)][string]$DiskSource,
+    [Parameter(Mandatory = $true)][string]$KernelSource,
+    [Parameter(Mandatory = $true)][string]$OutDir,
+    [string]$GpuArgument = 'displays=[[mode=windowed[720,1280]],[mode=windowed[540,960]]],backend=2d',
+    [string]$PristineSha = '',
+    [string]$PreLaunchPackage = '',
+    [string]$LaunchPackage = '',
+    [int]$DisplayId = 1,
+    [int]$BootTimeoutSec = 180,
+    [int]$PostLaunchWaitSec = 4,
+    [int]$MemorySamples = 3,
+    [int]$MinWindows = 2
+)
+
+# M3 Task 1 WindowBridge prototype probe.
+#
+# Starts serapis-supervisor directly (the documented --control external-supervisor pattern)
+# with the two-display --gpu-argument, boots a throwaway session, enumerates every visible
+# CROSVM window, captures each with PrintWindow, optionally launches a package on a secondary
+# display, and samples crosvm memory. Everything is cleaned up in finally.
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+
+$source = @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public class M3Window
+{
+    public delegate bool EnumProc(IntPtr h, IntPtr l);
+
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+
+    public class Row
+    {
+        public long Handle;
+        public int Pid;
+        public bool Visible;
+        public string Title;
+        public string ClassName;
+        public int Width;
+        public int Height;
+        public int ClientWidth;
+        public int ClientHeight;
+    }
+
+    public static List<Row> Find(int[] pids)
+    {
+        var list = new List<Row>();
+        EnumWindows((h, l) =>
+        {
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            if (Array.IndexOf(pids, (int)pid) < 0) return true;
+            var sb = new StringBuilder(256);
+            GetWindowText(h, sb, 256);
+            var cb = new StringBuilder(256);
+            GetClassName(h, cb, 256);
+            RECT wr, cr;
+            GetWindowRect(h, out wr);
+            GetClientRect(h, out cr);
+            list.Add(new Row
+            {
+                Handle = h.ToInt64(),
+                Pid = (int)pid,
+                Visible = IsWindowVisible(h),
+                Title = sb.ToString(),
+                ClassName = cb.ToString(),
+                Width = wr.Right - wr.Left,
+                Height = wr.Bottom - wr.Top,
+                ClientWidth = cr.Right - cr.Left,
+                ClientHeight = cr.Bottom - cr.Top
+            });
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    public static double Capture(long handle, string path, out int colors, out int width, out int height)
+    {
+        IntPtr h = new IntPtr(handle);
+        RECT cr;
+        GetClientRect(h, out cr);
+        width = cr.Right - cr.Left;
+        height = cr.Bottom - cr.Top;
+        colors = 0;
+        if (width <= 0 || height <= 0) return -1;
+        using (var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb))
+        {
+            using (var g = Graphics.FromImage(bmp))
+            {
+                IntPtr hdc = g.GetHdc();
+                bool ok = PrintWindow(h, hdc, 2);
+                g.ReleaseHdc(hdc);
+                if (!ok) return -1;
+            }
+            var data = bmp.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            int stride = data.Stride;
+            byte[] bytes = new byte[stride * height];
+            Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+            bmp.UnlockBits(data);
+            int nonBlack = 0;
+            int total = 0;
+            var set = new HashSet<int>();
+            for (int y = 0; y < height; y += 4)
+            {
+                for (int x = 0; x < width; x += 4)
+                {
+                    int i = y * stride + x * 4;
+                    int b = bytes[i];
+                    int gg = bytes[i + 1];
+                    int r = bytes[i + 2];
+                    total++;
+                    if (b > 8 || gg > 8 || r > 8) nonBlack++;
+                    set.Add((r << 16) | (gg << 8) | b);
+                }
+            }
+            colors = set.Count;
+            if (!string.IsNullOrEmpty(path)) bmp.Save(path, ImageFormat.Png);
+            return total == 0 ? -1 : (double)nonBlack / total;
+        }
+    }
+}
+'@
+
+Add-Type -TypeDefinition $source -ReferencedAssemblies System.Drawing
+
+$serapis = Join-Path $RepoDir 'target\release\serapis.exe'
+$supervisor = Join-Path $RepoDir 'target\release\serapis-supervisor.exe'
+$crosvm = Join-Path $BinDir 'crosvm.exe'
+$supervisorProcess = $null
+$sessionStarted = $false
+
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$result = [ordered]@{
+    gpu_argument = $GpuArgument
+    free_gb_before = $null
+    disk_copy_sha256 = $null
+    boot_ready_ms = $null
+    windows = @()
+    windows_after = @()
+    pre_launch = $null
+    launch = $null
+    windowbridge_lines = @()
+    memory_samples = $null
+    error = $null
+    leftover_after_stop = $null
+    data_dir_exists = $null
+    free_gb_after = $null
+}
+
+function Get-GuestWindows {
+    $rows = @()
+    $pids = @(Get-Process crosvm -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    if ($pids.Count -eq 0) { return $rows }
+    $all = [M3Window]::Find($pids)
+    foreach ($r in $all) {
+        if (-not $r.Visible) { continue }
+        if ($r.ClassName -notlike 'CROSVM*') { continue }
+        if ($r.ClientWidth -le 100 -or $r.ClientHeight -le 100) { continue }
+        $rows += $r
+    }
+    return @($rows | Sort-Object { $_.ClientWidth * $_.ClientHeight } -Descending)
+}
+
+function Describe-Windows {
+    param([object[]]$Rows, [string]$Tag)
+    $out = @()
+    foreach ($r in $Rows) {
+        $colors = 0
+        $w = 0
+        $h = 0
+        $png = Join-Path $OutDir ("{0}-{1}x{2}.png" -f $Tag, $r.ClientWidth, $r.ClientHeight)
+        $fraction = [M3Window]::Capture($r.Handle, $png, [ref]$colors, [ref]$w, [ref]$h)
+        $out += [ordered]@{
+            handle = $r.Handle
+            pid = $r.Pid
+            class_name = $r.ClassName
+            title = $r.Title
+            width = $r.Width
+            height = $r.Height
+            client_width = $r.ClientWidth
+            client_height = $r.ClientHeight
+            capture_width = $w
+            capture_height = $h
+            non_black_fraction = [math]::Round($fraction, 4)
+            distinct_colors = $colors
+            png = $png
+        }
+    }
+    return $out
+}
+
+try {
+    $result.free_gb_before = [math]::Round((Get-PSDrive C).Free / 1GB, 2)
+    if ($result.free_gb_before -lt 22) { throw "free space below the 22 GB floor" }
+
+    if (Test-Path $DataDir) { Remove-Item -Recurse -Force $DataDir }
+    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    Copy-Item (Join-Path $KernelSource 'kernel.bin') $DataDir -Force
+    Copy-Item (Join-Path $KernelSource 'initramfs.img') $DataDir -Force
+    Copy-Item (Join-Path $KernelSource 'bootconfig.txt') $DataDir -Force
+    Copy-Item $DiskSource (Join-Path $DataDir 'gpt.raw') -Force
+
+    $diskHash = (Get-FileHash (Join-Path $DataDir 'gpt.raw') -Algorithm SHA256).Hash.ToLower()
+    $result.disk_copy_sha256 = $diskHash
+    if ($PristineSha -and $diskHash -ne $PristineSha) { throw "disk copy hash mismatch" }
+
+    $stateFile = Join-Path $DataDir 'state.json'
+    if (Test-Path $stateFile) { Remove-Item $stateFile -Force }
+
+    $supArgs = @(
+        '--crosvm', $crosvm,
+        '--root', $DataDir,
+        '--kernel', (Join-Path $DataDir 'kernel.bin'),
+        '--initrd', (Join-Path $DataDir 'initramfs.img'),
+        '--block', (Join-Path $DataDir 'gpt.raw'),
+        '--mem', '3072',
+        '--session', 'serapis',
+        '--profile', 'phone',
+        '--sensors',
+        '--gpu-argument', $GpuArgument
+    )
+    $supervisorProcess = Start-Process -FilePath $supervisor -ArgumentList $supArgs -PassThru -WindowStyle Hidden
+    $sessionStarted = $true
+    $started = Get-Date
+
+    $ready = $false
+    $deadline = $started.AddSeconds($BootTimeoutSec)
+    $status = ''
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        try {
+            $status = (& $serapis --data-dir $DataDir status --json 2>&1 | Out-String).Trim()
+        } catch {
+            $status = ''
+        }
+        if ($status -match '"state":"ready"') { $ready = $true; break }
+        if ($status -match '"state":"failed"') { break }
+    }
+    if (-not $ready) { throw "session did not reach ready: $status" }
+    $result.boot_ready_ms = [math]::Round(((Get-Date) - $started).TotalMilliseconds, 1)
+
+    Start-Sleep -Seconds 2
+    $deadline = (Get-Date).AddSeconds(20)
+    $windows = @()
+    while ((Get-Date) -lt $deadline) {
+        $windows = @(Get-GuestWindows)
+        if ($windows.Count -ge $MinWindows) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    $result.windows = @(Describe-Windows -Rows $windows -Tag 'before')
+
+    if ($MemorySamples -gt 0) {
+        $samples = @()
+        for ($i = 0; $i -lt $MemorySamples; $i++) {
+            $ws = [long]0
+            $priv = [long]0
+            foreach ($p in (Get-Process crosvm -ErrorAction SilentlyContinue)) {
+                $ws += $p.WorkingSet64
+                $priv += $p.PrivateMemorySize64
+            }
+            $samples += [ordered]@{ working_set = $ws; private_bytes = $priv }
+            if ($i -lt $MemorySamples - 1) { Start-Sleep -Seconds 1 }
+        }
+        $result.memory_samples = $samples
+    }
+
+    if ($LaunchPackage) {
+        if ($PreLaunchPackage) {
+            $preOut = (& $serapis --data-dir $DataDir app launch $PreLaunchPackage --json 2>&1 | Out-String).Trim()
+            $result.pre_launch = $preOut
+            Start-Sleep -Seconds 3
+        }
+        $launchOut = (& $serapis --data-dir $DataDir app launch $LaunchPackage --display $DisplayId --json 2>&1 | Out-String).Trim()
+        $result.launch = $launchOut
+        Start-Sleep -Seconds $PostLaunchWaitSec
+        $windowsAfter = @(Get-GuestWindows)
+        $result.windows_after = @(Describe-Windows -Rows $windowsAfter -Tag 'after')
+    }
+
+    $hvc2 = Join-Path $DataDir 'hvc2.log'
+    if (Test-Path $hvc2) {
+        $result.windowbridge_lines = @(Select-String -Path $hvc2 -Pattern 'WINDOWBRIDGE' -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.Line.Trim() })
+    }
+}
+catch {
+    $result.error = "$_"
+    Write-Host "ERROR: $($result.error)"
+}
+finally {
+    if ($sessionStarted) {
+        try { & $serapis --data-dir $DataDir session stop | Out-Null } catch { }
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline) {
+            if (@(Get-Process crosvm, serapis-supervisor -ErrorAction SilentlyContinue).Count -eq 0) { break }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    if (@(Get-Process crosvm, serapis-supervisor -ErrorAction SilentlyContinue).Count -gt 0) {
+        Get-Process crosvm, serapis-supervisor -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 2
+    try {
+        $hvc2Src = Join-Path $DataDir 'hvc2.log'
+        if (Test-Path $hvc2Src) { Copy-Item $hvc2Src (Join-Path $OutDir 'hvc2.log') -Force }
+    } catch { }
+    $result.leftover_after_stop = @(Get-Process crosvm, serapis-supervisor -ErrorAction SilentlyContinue).Count
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {
+        if (-not (Test-Path $DataDir)) { break }
+        Remove-Item -Recurse -Force $DataDir -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+    }
+    $result.data_dir_exists = Test-Path $DataDir
+    $result.free_gb_after = [math]::Round((Get-PSDrive C).Free / 1GB, 2)
+    $json = $result | ConvertTo-Json -Depth 8
+    $json | Set-Content -Path (Join-Path $OutDir 'probe-result.json') -Encoding UTF8
+    Write-Host $json
+}
+if ($result.error) { exit 1 }
+exit 0
