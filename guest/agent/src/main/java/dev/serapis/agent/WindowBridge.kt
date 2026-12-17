@@ -5,7 +5,6 @@ import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
-import android.os.UserHandle
 import android.provider.Settings
 import android.util.Log
 
@@ -121,11 +120,10 @@ object WindowBridge {
      */
     private fun logMirrorSetting(context: Context) {
         try {
-            val value = Settings.Secure.getIntForUser(
+            val value = Settings.Secure.getInt(
                 context.contentResolver,
                 "mirror_built_in_display",
                 -1,
-                UserHandle.USER_ALL,
             )
             Log.i(TAG, "mirror_setting key=mirror_built_in_display secure_value=$value")
         } catch (error: Throwable) {
