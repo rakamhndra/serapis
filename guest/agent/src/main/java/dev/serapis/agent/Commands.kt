@@ -55,7 +55,16 @@ class Commands(private val context: Context) {
         if (name.isEmpty()) {
             return Json.error(request.id, "package is required")
         }
-        Shell.launch(context, name)
+        val displayId = if (!request.params.isNull("display_id")) {
+            try {
+                WindowBridge.parseDisplayId(request.params.opt("display_id"))
+            } catch (error: IllegalArgumentException) {
+                return Json.error(request.id, error.message ?: "invalid display_id")
+            }
+        } else {
+            null
+        }
+        Shell.launch(context, name, displayId)
         return Json.result(request.id, "ok")
     }
 

@@ -31,6 +31,34 @@ fn app_install_accepts_reinstall_without_a_ui() {
 }
 
 #[test]
+fn app_launch_accepts_a_display_target() {
+    let cli = Cli::try_parse_from([
+        "serapis",
+        "app",
+        "launch",
+        "com.example.app",
+        "--display",
+        "1",
+    ])
+    .unwrap();
+
+    match cli.command {
+        Command::App {
+            command: AppCommand::Launch { display, .. },
+        } => assert_eq!(display, Some(1)),
+        _ => panic!("expected command: app launch"),
+    }
+
+    let plain = Cli::try_parse_from(["serapis", "app", "launch", "com.example.app"]).unwrap();
+    match plain.command {
+        Command::App {
+            command: AppCommand::Launch { display, .. },
+        } => assert_eq!(display, None),
+        _ => panic!("expected command: app launch"),
+    }
+}
+
+#[test]
 fn the_documented_dev_command_and_globals_parse() {
     let cli = Cli::try_parse_from([
         "serapis",

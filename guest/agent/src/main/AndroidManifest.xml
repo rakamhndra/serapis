@@ -4,6 +4,7 @@
 
     <!-- Signature or privileged permissions: the agent runs as a system app. -->
     <uses-permission android:name="android.permission.MANAGE_ACTIVITY_TASKS" />
+    <uses-permission android:name="android.permission.INTERNAL_SYSTEM_WINDOW" />
     <uses-permission android:name="android.permission.READ_FRAME_BUFFER" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- See every installed package for `serapis app list`. -->

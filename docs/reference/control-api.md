@@ -67,7 +67,7 @@ This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreens
 | `listPackages` | `include_system: bool` | list of `package_name`, `label`, `version_name`, `icon_png` |
 | `installPackage` | stream `apk`, `replace: bool` (M1 uses `begin`, `chunk`, `commit`) | `package_name`, `success`, `failure_reason` (M1 returns `success`, `output`) |
 | `uninstallPackage` | `package_name` | `ok` |
-| `launchApp` | `package_name`, `activity?` | `task_id`, `surface_id` (M1 returns `ok`) |
+| `launchApp` | `package_name`, `activity?`, `display_id?` | `task_id`, `surface_id` (M1 returns `ok`) |
 | `stopApp` | `package_name` | `ok` |
 | `listTasks` | none | list of `task_id`, `package_name`, `surface_id`, `state` |
 | `resizeTask` | `task_id`, `width`, `height`, `dpi` | `surface_id` |

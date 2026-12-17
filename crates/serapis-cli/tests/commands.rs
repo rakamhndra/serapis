@@ -17,12 +17,26 @@ fn a_status_request_asks_for_get_status() {
 
 #[test]
 fn a_launch_request_carries_the_package_under_both_names() {
-    let request = launch_request(2, "com.example.app");
+    let request = launch_request(2, "com.example.app", None);
     assert_eq!(request.method, Method::LaunchApp);
     let params: serde_json::Value = serde_json::from_str(&request.params).unwrap();
     // `package_name` is the control-api field; `package` keeps images built before it working.
     assert_eq!(params["package_name"], "com.example.app");
     assert_eq!(params["package"], "com.example.app");
+    assert!(params.get("display_id").is_none(), "{params}");
+}
+
+#[test]
+fn a_launch_request_carries_display_id_only_when_given() {
+    let plain = launch_request(2, "com.example.app", None);
+    let params: serde_json::Value = serde_json::from_str(&plain.params).unwrap();
+    assert!(params.get("display_id").is_none(), "{params}");
+
+    let targeted = launch_request(2, "com.example.app", Some(1));
+    assert_eq!(targeted.method, Method::LaunchApp);
+    let params: serde_json::Value = serde_json::from_str(&targeted.params).unwrap();
+    assert_eq!(params["package_name"], "com.example.app");
+    assert_eq!(params["display_id"], 1);
 }
 
 #[test]
