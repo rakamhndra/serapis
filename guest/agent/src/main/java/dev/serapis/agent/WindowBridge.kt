@@ -23,6 +23,26 @@ object WindowBridge {
     /** The display id a launch targets; an omitted value means the default display. */
     fun targetDisplay(requested: Int?): Int = requested ?: 0
 
+    /**
+     * Parses the raw `display_id` value into a non-negative display id; `null` means the field
+     * was absent or null. Throws [IllegalArgumentException] for anything else.
+     */
+    fun parseDisplayId(value: Any?): Int? {
+        if (value == null) {
+            return null
+        }
+        val parsed = when (value) {
+            is Number -> value.toLong()
+            is String -> value.trim().toLongOrNull()
+                ?: throw IllegalArgumentException("display_id must be a non-negative number")
+            else -> throw IllegalArgumentException("display_id must be a non-negative number")
+        }
+        if (parsed < 0 || parsed > Int.MAX_VALUE) {
+            throw IllegalArgumentException("display_id must be a non-negative number")
+        }
+        return parsed.toInt()
+    }
+
     /** Log the displays the guest sees, one line per display. */
     fun logDisplays(context: Context) {
         try {
@@ -81,7 +101,10 @@ object WindowBridge {
                     "am", "start", "--display", displayId.toString(), "-n", resolved,
                 )
                 Log.i(TAG, "am_start_launch display=$displayId exit=$code output=${output.trim().take(200)}")
-                if (code == 0) {
+                // `am` can print an error on stdout while still exiting 0.
+                if (code == 0 && !output.contains("Error", ignoreCase = true) &&
+                    !output.contains("Exception", ignoreCase = true)
+                ) {
                     Log.i(TAG, "launched display=$displayId package=$packageName via am")
                     return
                 }
@@ -146,9 +169,10 @@ object WindowBridge {
                         it.parameterTypes[1] == Int::class.javaPrimitiveType
                 } ?: continue
                 try {
-                    method.invoke(service, taskId, displayId)
-                    Log.i(TAG, "handover_api=${method.name}")
-                    return true
+                    val result = method.invoke(service, taskId, displayId)
+                    val moved = result is Boolean && result
+                    Log.i(TAG, "handover_api=${method.name} result=$result moved=$moved")
+                    return moved
                 } catch (error: Throwable) {
                     val cause = error.cause ?: error
                     Log.i(TAG, "handover_error=${method.name}:${cause.javaClass.simpleName}:${cause.message}")

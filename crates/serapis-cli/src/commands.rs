@@ -90,6 +90,17 @@ pub fn launch_request(id: u64, package: &str, display: Option<u32>) -> Request {
     }
 }
 
+/// The CLI accepts a `u32`, but the guest parses `display_id` as a Java `int`; rejecting values
+/// above `i32::MAX` as a usage error avoids a confusing refusal from the agent later.
+fn valid_display_id(display: Option<u32>) -> Result<Option<u32>, String> {
+    match display {
+        Some(id) if id > i32::MAX as u32 => {
+            Err("--display must be between 0 and 2147483647".to_owned())
+        }
+        other => Ok(other),
+    }
+}
+
 /// `stopApp` takes the same dual key as `launchApp`, for the same backward compatibility.
 pub fn stop_request(id: u64, package: &str) -> Request {
     Request {
@@ -227,8 +238,10 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
                     "--wait-ready is not implemented yet; drop it to launch without waiting",
                 ));
             }
+            let display = valid_display_id(*display)
+                .map_err(|message| Failure::new(AppError::Usage, message))?;
             let response =
-                call(&path, &launch_request(2, package, *display)).map_err(from_client)?;
+                call(&path, &launch_request(2, package, display)).map_err(from_client)?;
             payload(&response).map_err(Failure::general)?;
             if cli.json {
                 println!(
@@ -1159,6 +1172,13 @@ mod tests {
             Some("displays=[[mode=windowed[720,1280]]],backend=gfxstream")
         );
         assert_eq!(gpu_argument(GpuMode::None), None);
+    }
+
+    #[test]
+    fn a_display_id_above_i32_max_is_rejected() {
+        assert_eq!(valid_display_id(Some(2)), Ok(Some(2)));
+        assert_eq!(valid_display_id(None), Ok(None));
+        assert!(valid_display_id(Some(i32::MAX as u32 + 1)).is_err());
     }
 
     fn state_dir(name: &str) -> PathBuf {

@@ -46,6 +46,13 @@ public class M3Window
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+    public static bool EnableDpiAwareness()
+    {
+        try { return SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+        catch { return false; }
+    }
 
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 
@@ -108,7 +115,7 @@ public class M3Window
             using (var g = Graphics.FromImage(bmp))
             {
                 IntPtr hdc = g.GetHdc();
-                bool ok = PrintWindow(h, hdc, 2);
+                bool ok = PrintWindow(h, hdc, 3);
                 g.ReleaseHdc(hdc);
                 if (!ok) return -1;
             }
@@ -142,6 +149,7 @@ public class M3Window
 '@
 
 Add-Type -TypeDefinition $source -ReferencedAssemblies System.Drawing
+try { [void][M3Window]::EnableDpiAwareness() } catch { }
 
 $serapis = Join-Path $RepoDir 'target\release\serapis.exe'
 $supervisor = Join-Path $RepoDir 'target\release\serapis-supervisor.exe'
@@ -168,29 +176,44 @@ $result = [ordered]@{
     free_gb_after = $null
 }
 
-function Get-DescendantProcessIds {
-    param([int]$RootPid)
-    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId)
+function Get-TrackedProcessSnapshots {
+    if ($null -eq $supervisorProcess) { return @() }
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+        Select-Object ProcessId, ParentProcessId, CreationDate, Name)
+    $rootId = [int]$supervisorProcess.Id
+    $matched = @()
     $seen = New-Object System.Collections.Generic.HashSet[int]
-    $frontier = @($RootPid)
+    $rootProc = $all | Where-Object { [int]$_.ProcessId -eq $rootId } | Select-Object -First 1
+    if ($null -ne $rootProc) {
+        $matched += [pscustomobject]@{ ProcessId = $rootId; CreationDate = $rootProc.CreationDate; Name = $rootProc.Name }
+        [void]$seen.Add($rootId)
+    }
+    $frontier = @($rootId)
     while ($frontier.Count -gt 0) {
         $next = @()
         foreach ($parentPid in $frontier) {
             foreach ($proc in $all) {
-                $childPid = [int]$proc.ProcessId
-                if ($proc.ParentProcessId -eq $parentPid -and $seen.Add($childPid)) {
-                    $next += $childPid
+                $procId = [int]$proc.ProcessId
+                if ([int]$proc.ParentProcessId -eq $parentPid -and $seen.Add($procId)) {
+                    $matched += [pscustomobject]@{ ProcessId = $procId; CreationDate = $proc.CreationDate; Name = $proc.Name }
+                    $next += $procId
                 }
             }
         }
         $frontier = $next
     }
-    return @($seen)
+    return @($matched)
+}
+
+function Test-SnapshotAlive {
+    param($Snapshot)
+    $current = Get-CimInstance Win32_Process -Filter "ProcessId=$($Snapshot.ProcessId)" -ErrorAction SilentlyContinue
+    if ($null -eq $current) { return $false }
+    return ($current.CreationDate -eq $Snapshot.CreationDate)
 }
 
 function Get-TrackedProcessIds {
-    if ($null -eq $supervisorProcess) { return @() }
-    return @(@(Get-DescendantProcessIds -RootPid $supervisorProcess.Id) + @($supervisorProcess.Id))
+    return @(Get-TrackedProcessSnapshots | ForEach-Object { $_.ProcessId })
 }
 
 function Get-TrackedCrosvmPids {
@@ -245,17 +268,14 @@ function Describe-Windows {
 }
 
 try {
-    $result.free_gb_before = [math]::Round((Get-PSDrive C).Free / 1GB, 2)
-    if ($result.free_gb_before -lt 22) { throw "free space below the 22 GB floor" }
-
     $resolvedData = [System.IO.Path]::GetFullPath($DataDir)
     $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
     $outFull = [System.IO.Path]::GetFullPath($OutDir)
     $repoFull = [System.IO.Path]::GetFullPath($RepoDir)
     $sep = [System.IO.Path]::DirectorySeparatorChar
-    $inOut = $resolvedData.StartsWith($outFull.TrimEnd($sep) + $sep, [System.StringComparison]::OrdinalIgnoreCase)
-    $inTemp = $resolvedData.StartsWith($tempRoot, [System.StringComparison]::OrdinalIgnoreCase) -and
-        [System.IO.Path]::GetFileName($resolvedData).StartsWith('session-')
+    $leafIsSession = [System.IO.Path]::GetFileName($resolvedData).StartsWith('session-')
+    $inOut = $resolvedData.StartsWith($outFull.TrimEnd($sep) + $sep, [System.StringComparison]::OrdinalIgnoreCase) -and $leafIsSession
+    $inTemp = $resolvedData.StartsWith($tempRoot, [System.StringComparison]::OrdinalIgnoreCase) -and $leafIsSession
     $inRepo = $resolvedData.Equals($repoFull, [System.StringComparison]::OrdinalIgnoreCase) -or
         $resolvedData.StartsWith($repoFull.TrimEnd($sep) + $sep, [System.StringComparison]::OrdinalIgnoreCase)
     $outInsideData = $outFull.Equals($resolvedData, [System.StringComparison]::OrdinalIgnoreCase) -or
@@ -263,7 +283,14 @@ try {
     if ($inRepo -or $outInsideData -or -not ($inOut -or $inTemp)) {
         throw "DataDir must be a throwaway session- directory under the system temp root or under OutDir: $resolvedData"
     }
+    if ($PreLaunchPackage -and -not $LaunchPackage) {
+        throw "-PreLaunchPackage requires -LaunchPackage"
+    }
     $DataDir = $resolvedData
+
+    $dataDrive = New-Object System.IO.DriveInfo([System.IO.Path]::GetPathRoot($DataDir))
+    $result.free_gb_before = [math]::Round($dataDrive.AvailableFreeSpace / 1GB, 2)
+    if ($result.free_gb_before -lt 22) { throw "free space below the 22 GB floor" }
 
     if (Test-Path $DataDir) { Remove-Item -Recurse -Force $DataDir }
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
@@ -275,7 +302,7 @@ try {
 
     $diskHash = (Get-FileHash (Join-Path $DataDir 'gpt.raw') -Algorithm SHA256).Hash.ToLower()
     $result.disk_copy_sha256 = $diskHash
-    if ($PristineSha -and $diskHash -ne $PristineSha) { throw "disk copy hash mismatch" }
+    if ($PristineSha -and $diskHash -ne $PristineSha.ToLower()) { throw "disk copy hash mismatch" }
 
     $stateFile = Join-Path $DataDir 'state.json'
     if (Test-Path $stateFile) { Remove-Item $stateFile -Force }
@@ -292,7 +319,13 @@ try {
         '--sensors',
         '--gpu-argument', $GpuArgument
     )
-    $supervisorProcess = Start-Process -FilePath $supervisor -ArgumentList $supArgs -PassThru -WindowStyle Hidden
+    $supArgLine = ($supArgs | ForEach-Object {
+        if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+    }) -join ' '
+    $supervisorOut = Join-Path $OutDir 'supervisor.out.log'
+    $supervisorErr = Join-Path $OutDir 'supervisor.err.log'
+    $supervisorProcess = Start-Process -FilePath $supervisor -ArgumentList $supArgLine -PassThru `
+        -WindowStyle Hidden -RedirectStandardOutput $supervisorOut -RedirectStandardError $supervisorErr
     $sessionStarted = $true
     $started = Get-Date
 
@@ -301,10 +334,24 @@ try {
     $status = ''
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 2
+        if (-not (Get-Process -Id $supervisorProcess.Id -ErrorAction SilentlyContinue)) {
+            $tail = ''
+            try { $tail = (Get-Content $supervisorErr -Tail 5 -ErrorAction SilentlyContinue | Out-String).Trim() } catch { }
+            $exitCode = 'unknown'
+            try { if ($null -ne $supervisorProcess.ExitCode) { $exitCode = $supervisorProcess.ExitCode } } catch { }
+            throw "supervisor exited with code $exitCode before ready: $tail"
+        }
         try {
-            $status = (& $serapis --data-dir $DataDir status --json 2>&1 | Out-String).Trim()
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $out = (& $serapis --data-dir $DataDir status --json 2>&1 | Out-String).Trim()
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            $status = $out
         } catch {
-            $status = ''
+            $status = "$_"
         }
         if ($status -match '"state":"ready"') { $ready = $true; break }
         if ($status -match '"state":"failed"') { break }
@@ -346,11 +393,15 @@ try {
     if ($LaunchPackage) {
         if ($PreLaunchPackage) {
             $preOut = (& $serapis --data-dir $DataDir app launch $PreLaunchPackage --json 2>&1 | Out-String).Trim()
+            $preCode = $LASTEXITCODE
             $result.pre_launch = $preOut
+            if ($preCode -ne 0) { throw "pre-launch exited ${preCode}: $preOut" }
             Start-Sleep -Seconds 3
         }
         $launchOut = (& $serapis --data-dir $DataDir app launch $LaunchPackage --display $DisplayId --json 2>&1 | Out-String).Trim()
+        $launchCode = $LASTEXITCODE
         $result.launch = $launchOut
+        if ($launchCode -ne 0) { throw "app launch exited ${launchCode}: $launchOut" }
         Start-Sleep -Seconds $PostLaunchWaitSec
         $windowsAfter = @(Get-GuestWindows)
         $result.windows_after = @(Describe-Windows -Rows $windowsAfter -Tag 'after')
@@ -367,24 +418,21 @@ catch {
     Write-Host "ERROR: $($result.error)"
 }
 finally {
-    $tracked = @(Get-TrackedProcessIds)
+    $trackedSnapshots = @(Get-TrackedProcessSnapshots)
     if ($sessionStarted) {
         try { & $serapis --data-dir $DataDir session stop | Out-Null } catch { }
         $deadline = (Get-Date).AddSeconds(20)
         while ((Get-Date) -lt $deadline) {
-            $alive = @($tracked | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+            $alive = @($trackedSnapshots | Where-Object { Test-SnapshotAlive $_ })
             if ($alive.Count -eq 0) { break }
             Start-Sleep -Milliseconds 500
         }
     }
-    $tracked = @(@($tracked) + @(Get-TrackedProcessIds) | Sort-Object -Unique)
-    foreach ($trackedPid in $tracked) {
-        if (Get-Process -Id $trackedPid -ErrorAction SilentlyContinue) {
-            Stop-Process -Id $trackedPid -Force -ErrorAction SilentlyContinue
+    $trackedSnapshots = @($trackedSnapshots + @(Get-TrackedProcessSnapshots))
+    foreach ($snap in $trackedSnapshots) {
+        if (Test-SnapshotAlive $snap) {
+            Stop-Process -Id $snap.ProcessId -Force -ErrorAction SilentlyContinue
         }
-    }
-    if ($supervisorProcess -and -not $supervisorProcess.HasExited) {
-        Stop-Process -Id $supervisorProcess.Id -Force -ErrorAction SilentlyContinue
     }
     Start-Sleep -Seconds 2
     if ($dataDirPrepared) {
@@ -393,7 +441,7 @@ finally {
             if (Test-Path $hvc2Src) { Copy-Item $hvc2Src (Join-Path $OutDir 'hvc2.log') -Force }
         } catch { }
     }
-    $result.leftover_after_stop = @($tracked | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
+    $result.leftover_after_stop = @($trackedSnapshots | Where-Object { Test-SnapshotAlive $_ }).Count
     if ($dataDirPrepared) {
         for ($attempt = 0; $attempt -lt 10; $attempt++) {
             if (-not (Test-Path $DataDir)) { break }
@@ -404,9 +452,11 @@ finally {
     } else {
         $result.data_dir_exists = $false
     }
-    $result.free_gb_after = [math]::Round((Get-PSDrive C).Free / 1GB, 2)
+    $freePath = if ($dataDirPrepared) { $DataDir } else { $OutDir }
+    $freeDrive = New-Object System.IO.DriveInfo([System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($freePath)))
+    $result.free_gb_after = [math]::Round($freeDrive.AvailableFreeSpace / 1GB, 2)
     $json = $result | ConvertTo-Json -Depth 8
-    $json | Set-Content -Path (Join-Path $OutDir 'probe-result.json') -Encoding UTF8
+    [System.IO.File]::WriteAllText((Join-Path $OutDir 'probe-result.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
     Write-Host $json
 }
 if ($result.error) { exit 1 }
