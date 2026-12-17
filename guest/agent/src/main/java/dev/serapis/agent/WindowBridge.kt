@@ -5,6 +5,8 @@ import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
+import android.os.UserHandle
+import android.provider.Settings
 import android.util.Log
 
 /**
@@ -42,7 +44,7 @@ object WindowBridge {
     fun launch(context: Context, intent: Intent, displayId: Int) {
         val packageName = intent.component?.packageName ?: intent.`package` ?: ""
         if (displayId != 0) {
-            disableBuiltInMirroring(context)
+            logMirrorSetting(context)
         }
         logDisplays(context)
         if (displayId == 0) {
@@ -79,25 +81,30 @@ object WindowBridge {
                     "am", "start", "--display", displayId.toString(), "-n", resolved,
                 )
                 Log.i(TAG, "am_start_launch display=$displayId exit=$code output=${output.trim().take(200)}")
+                if (code == 0) {
+                    Log.i(TAG, "launched display=$displayId package=$packageName via am")
+                    return
+                }
             }
+            throw IllegalStateException("cannot launch $packageName on display $displayId", error)
         }
     }
 
     /**
-     * AOSP's SecondaryDisplayPolicy forces `mirror_built_in_display` on for a built-in secondary
-     * display, and a mirrored display marks itself `canHostTasks=false`. Clearing the setting asks
-     * DisplayManagerService to stop mirroring display 0 onto the secondary scanout, so a task can
-     * be launched there.
+     * AOSP's SecondaryDisplayPolicy forces the `Settings.Secure` key `mirror_built_in_display` on
+     * for a built-in secondary display when desktop mode is unsupported on the internal display,
+     * and a mirrored display marks itself `canHostTasks=false`. Reading the value is diagnostic
+     * only; this prototype does not mutate it.
      */
-    private fun disableBuiltInMirroring(context: Context) {
+    private fun logMirrorSetting(context: Context) {
         try {
-            val resolver = context.contentResolver
-            val key = "mirror_built_in_display"
-            val previous = android.provider.Settings.Global.getInt(resolver, key, -1)
-            val written = android.provider.Settings.Global.putInt(resolver, key, 0)
-            Thread.sleep(500)
-            val current = android.provider.Settings.Global.getInt(resolver, key, -1)
-            Log.i(TAG, "mirror_setting key=$key previous=$previous written=$written current=$current")
+            val value = Settings.Secure.getIntForUser(
+                context.contentResolver,
+                "mirror_built_in_display",
+                -1,
+                UserHandle.USER_ALL,
+            )
+            Log.i(TAG, "mirror_setting key=mirror_built_in_display secure_value=$value")
         } catch (error: Throwable) {
             Log.i(TAG, "mirror_setting_error=${error.javaClass.simpleName}: ${error.message}")
         }
@@ -132,7 +139,7 @@ object WindowBridge {
                 .map { it.name }
                 .distinct()
             Log.i(TAG, "handover_apis=${declared.joinToString(",")}")
-            for (name in listOf("moveTaskToDisplay", "moveTaskToRootTask", "moveTaskToStack")) {
+            for (name in listOf("moveTaskToDisplay")) {
                 val method = service.javaClass.methods.firstOrNull {
                     it.name == name && it.parameterTypes.size == 2 &&
                         it.parameterTypes[0] == Int::class.javaPrimitiveType &&

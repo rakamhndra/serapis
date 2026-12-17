@@ -138,12 +138,14 @@ A write to `Settings.Secure` was not attempted in the image because `SecondaryDi
 ## Failures and limits
 
 1. The vertical slice did not complete: no app can be launched on the second display on this phone image because the platform marks built-in secondary displays as mirrored and not able to host tasks.
-2. The blocker is Secure setting `mirror_built_in_display` forced by `SecondaryDisplayPolicy`; overriding it requires a guest desktop-mode supported configuration (resource `canInternalDisplayHostCanDesktop` or the debug property before boot), which is outside this prototype's approved image changes.
+2. The blocker is Secure setting `mirror_built_in_display` forced by `SecondaryDisplayPolicy`; overriding it requires a guest desktop-mode supported configuration (framework resource `canInternalDisplayHostDesktops` or the debug property before boot), which is outside this prototype's approved image changes.
 3. Adding `WRITE_SECURE_SETTINGS` to the agent manifest crashed system_server at boot with `Signature|privileged permissions not in privileged permission allowlist: {dev.serapis.agent (/system/priv-app/SerapisAgent): android.permission.WRITE_SECURE_SETTINGS}`; the permission was removed (the system uid can still write secure settings).
-4. The first built agent tried `Settings.Global` instead of `Settings.Secure`; it is kept in the built artifact for traceability and documented here.
+4. The first built agent tried `Settings.Global` instead of `Settings.Secure`; the run log records that write, and the built artifact is kept for traceability and documented here.
 5. `WRITE_SECURE_SETTINGS` is not declared in the final manifest; the image built with it was discarded.
-6. The built agent's Kotlin was not modified after the Secure finding because the fast-fail condition had already been reached.
-7. `cargo fmt --all --check` lists four pre-existing untouched files under stable rustfmt; all four patched files are clean.
+6. The built agent's Kotlin was not rebuilt after the Secure finding or after the review findings below because the fast-fail condition had already been reached.
+7. After the run, review findings were fixed in the source only: `WindowBridge` logs the `Settings.Secure` `mirror_built_in_display` value read-only instead of mutating `Settings.Global`, the hand-over probe is restricted to `moveTaskToDisplay`, and launch failures now propagate instead of returning `ok`; the probe also scopes process tracking and cleanup to its own supervisor process tree, validates `$DataDir` before deleting it, enforces `-MinWindows`, and uses unique PNG names. The hashes above identify the pre-review artifact that produced these measurements.
+8. `cargo fmt --all --check` lists four pre-existing untouched files under stable rustfmt; all four patched files are clean.
+9. The agent Gradle unit test `WindowBridgeTest` ran during the Codespace build with the pre-review source; the post-review Kotlin edit was not compiled locally because the host has no JDK 17 or Gradle.
 
 ## Cleanup
 
@@ -160,3 +162,4 @@ The binary staging directory and the throwaway disk copy under `<temp-dir>` were
 | Date | Change |
 |---|---|
 | 2026-12-17 | First entry. `0002` multi-display patch; two visible `CROSVM_1` windows at 720x1080 and 536x960; guest sees displays 0 and 2; launch on display 2 refused because `SecondaryDisplayPolicy` forces mirroring and marks it `canHostTasks=false`; §5 answers recorded; Task 1 fast-fail reached. |
+| 2026-12-17 | Review fixes applied to source only after fast-fail: read-only `Settings.Secure` diagnosis, `moveTaskToDisplay`-only hand-over probe, launch failures propagated, probe process scoping and `$DataDir` validation added; artifact not rebuilt. |

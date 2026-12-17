@@ -9,7 +9,7 @@ param(
     [string]$PristineSha = '',
     [string]$PreLaunchPackage = '',
     [string]$LaunchPackage = '',
-    [int]$DisplayId = 1,
+    [int]$DisplayId = 2,
     [int]$BootTimeoutSec = 180,
     [int]$PostLaunchWaitSec = 4,
     [int]$MemorySamples = 3,
@@ -148,6 +148,7 @@ $supervisor = Join-Path $RepoDir 'target\release\serapis-supervisor.exe'
 $crosvm = Join-Path $BinDir 'crosvm.exe'
 $supervisorProcess = $null
 $sessionStarted = $false
+$dataDirPrepared = $false
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $result = [ordered]@{
@@ -167,9 +168,42 @@ $result = [ordered]@{
     free_gb_after = $null
 }
 
+function Get-DescendantProcessIds {
+    param([int]$RootPid)
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId)
+    $seen = New-Object System.Collections.Generic.HashSet[int]
+    $frontier = @($RootPid)
+    while ($frontier.Count -gt 0) {
+        $next = @()
+        foreach ($parentPid in $frontier) {
+            foreach ($proc in $all) {
+                $childPid = [int]$proc.ProcessId
+                if ($proc.ParentProcessId -eq $parentPid -and $seen.Add($childPid)) {
+                    $next += $childPid
+                }
+            }
+        }
+        $frontier = $next
+    }
+    return @($seen)
+}
+
+function Get-TrackedProcessIds {
+    if ($null -eq $supervisorProcess) { return @() }
+    return @(@(Get-DescendantProcessIds -RootPid $supervisorProcess.Id) + @($supervisorProcess.Id))
+}
+
+function Get-TrackedCrosvmPids {
+    $ids = @(Get-TrackedProcessIds)
+    if ($ids.Count -eq 0) { return @() }
+    return @(Get-Process crosvm -ErrorAction SilentlyContinue |
+        Where-Object { $ids -contains $_.Id } |
+        ForEach-Object { $_.Id })
+}
+
 function Get-GuestWindows {
     $rows = @()
-    $pids = @(Get-Process crosvm -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $pids = @(Get-TrackedCrosvmPids)
     if ($pids.Count -eq 0) { return $rows }
     $all = [M3Window]::Find($pids)
     foreach ($r in $all) {
@@ -188,8 +222,9 @@ function Describe-Windows {
         $colors = 0
         $w = 0
         $h = 0
-        $png = Join-Path $OutDir ("{0}-{1}x{2}.png" -f $Tag, $r.ClientWidth, $r.ClientHeight)
+        $png = Join-Path $OutDir ("{0}-{1}-{2}-{3}x{4}.png" -f $Tag, $r.Pid, $r.Handle, $r.ClientWidth, $r.ClientHeight)
         $fraction = [M3Window]::Capture($r.Handle, $png, [ref]$colors, [ref]$w, [ref]$h)
+        $pngOut = if (Test-Path $png) { $png } else { $null }
         $out += [ordered]@{
             handle = $r.Handle
             pid = $r.Pid
@@ -203,7 +238,7 @@ function Describe-Windows {
             capture_height = $h
             non_black_fraction = [math]::Round($fraction, 4)
             distinct_colors = $colors
-            png = $png
+            png = $pngOut
         }
     }
     return $out
@@ -213,8 +248,26 @@ try {
     $result.free_gb_before = [math]::Round((Get-PSDrive C).Free / 1GB, 2)
     if ($result.free_gb_before -lt 22) { throw "free space below the 22 GB floor" }
 
+    $resolvedData = [System.IO.Path]::GetFullPath($DataDir)
+    $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
+    $outFull = [System.IO.Path]::GetFullPath($OutDir)
+    $repoFull = [System.IO.Path]::GetFullPath($RepoDir)
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $inOut = $resolvedData.StartsWith($outFull.TrimEnd($sep) + $sep, [System.StringComparison]::OrdinalIgnoreCase)
+    $inTemp = $resolvedData.StartsWith($tempRoot, [System.StringComparison]::OrdinalIgnoreCase) -and
+        [System.IO.Path]::GetFileName($resolvedData).StartsWith('session-')
+    $inRepo = $resolvedData.Equals($repoFull, [System.StringComparison]::OrdinalIgnoreCase) -or
+        $resolvedData.StartsWith($repoFull.TrimEnd($sep) + $sep, [System.StringComparison]::OrdinalIgnoreCase)
+    $outInsideData = $outFull.Equals($resolvedData, [System.StringComparison]::OrdinalIgnoreCase) -or
+        $outFull.StartsWith($resolvedData.TrimEnd($sep) + $sep, [System.StringComparison]::OrdinalIgnoreCase)
+    if ($inRepo -or $outInsideData -or -not ($inOut -or $inTemp)) {
+        throw "DataDir must be a throwaway session- directory under the system temp root or under OutDir: $resolvedData"
+    }
+    $DataDir = $resolvedData
+
     if (Test-Path $DataDir) { Remove-Item -Recurse -Force $DataDir }
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    $dataDirPrepared = $true
     Copy-Item (Join-Path $KernelSource 'kernel.bin') $DataDir -Force
     Copy-Item (Join-Path $KernelSource 'initramfs.img') $DataDir -Force
     Copy-Item (Join-Path $KernelSource 'bootconfig.txt') $DataDir -Force
@@ -267,6 +320,9 @@ try {
         if ($windows.Count -ge $MinWindows) { break }
         Start-Sleep -Milliseconds 500
     }
+    if ($windows.Count -lt $MinWindows) {
+        throw "found $($windows.Count) visible CROSVM windows, expected at least $MinWindows"
+    }
     $result.windows = @(Describe-Windows -Rows $windows -Tag 'before')
 
     if ($MemorySamples -gt 0) {
@@ -274,9 +330,12 @@ try {
         for ($i = 0; $i -lt $MemorySamples; $i++) {
             $ws = [long]0
             $priv = [long]0
-            foreach ($p in (Get-Process crosvm -ErrorAction SilentlyContinue)) {
-                $ws += $p.WorkingSet64
-                $priv += $p.PrivateMemorySize64
+            foreach ($trackedPid in @(Get-TrackedCrosvmPids)) {
+                $p = Get-Process -Id $trackedPid -ErrorAction SilentlyContinue
+                if ($p) {
+                    $ws += $p.WorkingSet64
+                    $priv += $p.PrivateMemorySize64
+                }
             }
             $samples += [ordered]@{ working_set = $ws; private_bytes = $priv }
             if ($i -lt $MemorySamples - 1) { Start-Sleep -Seconds 1 }
@@ -308,29 +367,43 @@ catch {
     Write-Host "ERROR: $($result.error)"
 }
 finally {
+    $tracked = @(Get-TrackedProcessIds)
     if ($sessionStarted) {
         try { & $serapis --data-dir $DataDir session stop | Out-Null } catch { }
         $deadline = (Get-Date).AddSeconds(20)
         while ((Get-Date) -lt $deadline) {
-            if (@(Get-Process crosvm, serapis-supervisor -ErrorAction SilentlyContinue).Count -eq 0) { break }
+            $alive = @($tracked | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+            if ($alive.Count -eq 0) { break }
             Start-Sleep -Milliseconds 500
         }
     }
-    if (@(Get-Process crosvm, serapis-supervisor -ErrorAction SilentlyContinue).Count -gt 0) {
-        Get-Process crosvm, serapis-supervisor -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    $tracked = @(@($tracked) + @(Get-TrackedProcessIds) | Sort-Object -Unique)
+    foreach ($trackedPid in $tracked) {
+        if (Get-Process -Id $trackedPid -ErrorAction SilentlyContinue) {
+            Stop-Process -Id $trackedPid -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($supervisorProcess -and -not $supervisorProcess.HasExited) {
+        Stop-Process -Id $supervisorProcess.Id -Force -ErrorAction SilentlyContinue
     }
     Start-Sleep -Seconds 2
-    try {
-        $hvc2Src = Join-Path $DataDir 'hvc2.log'
-        if (Test-Path $hvc2Src) { Copy-Item $hvc2Src (Join-Path $OutDir 'hvc2.log') -Force }
-    } catch { }
-    $result.leftover_after_stop = @(Get-Process crosvm, serapis-supervisor -ErrorAction SilentlyContinue).Count
-    for ($attempt = 0; $attempt -lt 10; $attempt++) {
-        if (-not (Test-Path $DataDir)) { break }
-        Remove-Item -Recurse -Force $DataDir -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 500
+    if ($dataDirPrepared) {
+        try {
+            $hvc2Src = Join-Path $DataDir 'hvc2.log'
+            if (Test-Path $hvc2Src) { Copy-Item $hvc2Src (Join-Path $OutDir 'hvc2.log') -Force }
+        } catch { }
     }
-    $result.data_dir_exists = Test-Path $DataDir
+    $result.leftover_after_stop = @($tracked | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
+    if ($dataDirPrepared) {
+        for ($attempt = 0; $attempt -lt 10; $attempt++) {
+            if (-not (Test-Path $DataDir)) { break }
+            Remove-Item -Recurse -Force $DataDir -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 500
+        }
+        $result.data_dir_exists = Test-Path $DataDir
+    } else {
+        $result.data_dir_exists = $false
+    }
     $result.free_gb_after = [math]::Round((Get-PSDrive C).Free / 1GB, 2)
     $json = $result | ConvertTo-Json -Depth 8
     $json | Set-Content -Path (Join-Path $OutDir 'probe-result.json') -Encoding UTF8
