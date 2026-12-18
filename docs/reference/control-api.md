@@ -84,7 +84,10 @@ This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreens
 `getScreenshot` is required from M1: it is the only way to verify results in CI without human
 eyes.
 
-[ADR-0017](../adr/0017-m3-host-task-windows.md) makes `launchApp` return an optional `task_id` for Task 2 while keeping legacy `"ok"` compatible. Task 2 registers only launches initiated by the shell; external CLI launches remain on crosvm's top-level windows. The fixed scanout pool is selected by `session start --displays <N>`, and secondary-display pointer input and focus are deferred to Task 3.
+[ADR-0017](../adr/0017-m3-host-task-windows.md) makes `launchApp` return an optional `task_id` for Task 2 while keeping legacy `"ok"` compatible.
+Task 2 registers only launches initiated by the shell; external CLI launches remain on crosvm's top-level windows.
+The fixed scanout pool is selected by `session start --displays <N>`.
+Secondary-display pointer input and focus are deferred to Task 3.
 
 ### Input
 

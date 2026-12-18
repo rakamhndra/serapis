@@ -43,7 +43,9 @@ not be asked to parse text meant for humans.
 Implementation status (2026-12-15): `app stop` exists end to end, from the CLI over `stopApp` to
 `am force-stop` in the guest. `app launch --wait-ready` and `app uninstall` remain stubs.
 Since 2026-12-17 `app launch` accepts `--display <id>` for the M3 Task 1 prototype
-([ADR-0016](../adr/0016-m3-window-bridge-prototype.md)). Since 2026-12-18 `session start` accepts `--displays <N>`, default 1, bounded to 16, and values above 1 require `--gpu guest` ([ADR-0017](../adr/0017-m3-host-task-windows.md)). Each extra display gets a distinct initial window size so the shell can map scanouts to tasks without another crosvm patch.
+([ADR-0016](../adr/0016-m3-window-bridge-prototype.md)).
+Since 2026-12-18 `session start` accepts `--displays <N>`, default 1, bounded to 16, and values above 1 require `--gpu guest` ([ADR-0017](../adr/0017-m3-host-task-windows.md)).
+Each extra display gets a distinct initial window size so the shell can map scanouts to tasks without another crosvm patch.
 
 ## 3. Global options
 

@@ -492,11 +492,11 @@ pub fn find_unique_by_title<'a>(
 }
 
 /// Finds the one window with the exact client size; duplicates fail closed.
-pub fn find_unique_by_client_size<'a>(
-    windows: &'a [WindowInfo],
+pub fn find_unique_by_client_size(
+    windows: &[WindowInfo],
     width: i32,
     height: i32,
-) -> io::Result<&'a WindowInfo> {
+) -> io::Result<&WindowInfo> {
     let mut matches = windows
         .iter()
         .filter(|window| window.client_width == width && window.client_height == height);
