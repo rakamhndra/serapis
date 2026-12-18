@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import org.json.JSONObject
 
 class WindowBridgeTest {
     @Test
@@ -22,6 +23,18 @@ class WindowBridgeTest {
         assertEquals(2, WindowBridge.parseDisplayId(2))
         assertEquals(2, WindowBridge.parseDisplayId("2"))
         assertNull(WindowBridge.parseDisplayId(null))
+    }
+
+    @Test
+    fun a_missing_task_id_keeps_the_legacy_ok_result() {
+        assertEquals("ok", WindowBridge.launchResult(null))
+        assertEquals("ok", WindowBridge.launchResult(0))
+    }
+
+    @Test
+    fun a_launch_result_carries_the_positive_task_id() {
+        val result = WindowBridge.launchResult(42)
+        assertEquals(42, JSONObject(result).getInt("task_id"))
     }
 
     @Test

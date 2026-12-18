@@ -15,7 +15,7 @@ serapis <group> <command> [options]
 |---|---|---|
 | `init` | `init` | prepare directories, download or verify the image, write configuration |
 | `status` | `status` | session state: stopped, booting, ready, doze, failed |
-| `session` | `start`, `stop` | VM and window lifecycle |
+| `session` | `start [--displays <N>]`, `stop` | VM and window lifecycle; `--displays` allocates 1-16 guest scanouts |
 | `container` | `start`, `stop`, `restart` | Android lifecycle inside the VM, without touching the window |
 | `app` | `list`, `install`, `uninstall`, `launch`, `stop`, `shot` | application operations |
 | `log` | `log` | stream `logcat` or the supervisor log |
@@ -43,7 +43,7 @@ not be asked to parse text meant for humans.
 Implementation status (2026-12-15): `app stop` exists end to end, from the CLI over `stopApp` to
 `am force-stop` in the guest. `app launch --wait-ready` and `app uninstall` remain stubs.
 Since 2026-12-17 `app launch` accepts `--display <id>` for the M3 Task 1 prototype
-([ADR-0016](../adr/0016-m3-window-bridge-prototype.md)).
+([ADR-0016](../adr/0016-m3-window-bridge-prototype.md)). Since 2026-12-18 `session start` accepts `--displays <N>`, default 1, bounded to 16, and values above 1 require `--gpu guest` ([ADR-0017](../adr/0017-m3-host-task-windows.md)). Each extra display gets a distinct initial window size so the shell can map scanouts to tasks without another crosvm patch.
 
 ## 3. Global options
 

@@ -1,5 +1,5 @@
 use clap::Parser;
-use serapis_cli::cli::{AppCommand, Cli, Command};
+use serapis_cli::cli::{AppCommand, Cli, Command, SessionCommand};
 use serapis_cli::exit::Exit;
 use serapis_core::error::AppError;
 
@@ -56,6 +56,33 @@ fn app_launch_accepts_a_display_target() {
         } => assert_eq!(display, None),
         _ => panic!("expected command: app launch"),
     }
+}
+
+#[test]
+fn session_start_defaults_to_one_display_and_accepts_a_count() {
+    let plain = Cli::try_parse_from(["serapis", "session", "start"]).unwrap();
+    match plain.command {
+        Command::Session {
+            command: SessionCommand::Start { displays },
+        } => assert_eq!(displays, 1),
+        _ => panic!("expected command: session start"),
+    }
+
+    let three = Cli::try_parse_from(["serapis", "session", "start", "--displays", "3"]).unwrap();
+    match three.command {
+        Command::Session {
+            command: SessionCommand::Start { displays },
+        } => assert_eq!(displays, 3),
+        _ => panic!("expected command: session start"),
+    }
+}
+
+#[test]
+fn session_start_rejects_zero_and_an_overflowing_display_count() {
+    assert!(Cli::try_parse_from(["serapis", "session", "start", "--displays", "0"]).is_err());
+    assert!(
+        Cli::try_parse_from(["serapis", "session", "start", "--displays", "999999999999"]).is_err()
+    );
 }
 
 #[test]

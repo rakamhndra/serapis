@@ -2812,6 +2812,7 @@ dependencies = [
  "serapis-agent-protocol",
  "serapis-cli",
  "serapis-core",
+ "serapis-vmm-control",
  "serde_json",
 ]
 

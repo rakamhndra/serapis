@@ -2,6 +2,8 @@
 
 pub mod clipboard;
 pub mod files;
+pub mod native;
+pub mod tasks;
 pub mod theme;
 pub mod window;
 

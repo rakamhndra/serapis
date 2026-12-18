@@ -166,6 +166,10 @@ pub struct WindowInfo {
     pub title: String,
     pub class_name: String,
     pub rect: Rect,
+    /// Client-area width in physical pixels.
+    pub client_width: i32,
+    /// Client-area height in physical pixels.
+    pub client_height: i32,
     pub dpi: u32,
     pub visible: bool,
 }
@@ -250,10 +254,34 @@ pub fn windows_for_process(process_id: u32) -> io::Result<Vec<WindowInfo>> {
 
     let mut collected: Vec<WindowInfo> = Vec::new();
     let mut context = CollectionContext {
-        process_id,
+        process_id: Some(process_id),
+        class_prefix: None,
         windows: &mut collected,
     };
-    let context_ptr: *mut CollectionContext<'_> = &mut context;
+    enumerate_windows(&mut context)?;
+    Ok(collected)
+}
+
+/// Enumerates top-level windows whose class name starts with `prefix`, across processes.
+pub fn windows_with_class_prefix(prefix: &str) -> io::Result<Vec<WindowInfo>> {
+    if prefix.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a class prefix must not be empty",
+        ));
+    }
+    let mut collected: Vec<WindowInfo> = Vec::new();
+    let mut context = CollectionContext {
+        process_id: None,
+        class_prefix: Some(prefix),
+        windows: &mut collected,
+    };
+    enumerate_windows(&mut context)?;
+    Ok(collected)
+}
+
+fn enumerate_windows(context: &mut CollectionContext<'_>) -> io::Result<()> {
+    let context_ptr: *mut CollectionContext<'_> = context;
     // SAFETY: the callback receives this pointer as its `lParam` and only pushes into the vector
     // for the duration of the `EnumWindows` call; the pointer outlives the call and is never
     // retained by the API.
@@ -271,11 +299,12 @@ pub fn windows_for_process(process_id: u32) -> io::Result<Vec<WindowInfo>> {
         }
         return Err(error);
     }
-    Ok(collected)
+    Ok(())
 }
 
 struct CollectionContext<'a> {
-    process_id: u32,
+    process_id: Option<u32>,
+    class_prefix: Option<&'a str>,
     windows: &'a mut Vec<WindowInfo>,
 }
 
@@ -295,15 +324,24 @@ extern "system" fn collect_window(window: Handle, lparam: Lparam) -> Bool {
     // SAFETY: `window` is a live handle supplied by the API, and `process_id` is a valid out
     // parameter. The call does not retain either.
     unsafe { GetWindowThreadProcessId(window, &mut process_id) };
-    if process_id != context.process_id {
+    if context
+        .process_id
+        .is_some_and(|expected| process_id != expected)
+    {
         return 1;
     }
 
     // SAFETY: `window` is a live handle supplied by the API.
-    let info = describe_window(window, process_id);
-    if let Some(info) = info {
-        context.windows.push(info);
+    let Some(info) = describe_window(window, process_id) else {
+        return 1;
+    };
+    if context
+        .class_prefix
+        .is_some_and(|prefix| !info.class_name.starts_with(prefix))
+    {
+        return 1;
     }
+    context.windows.push(info);
     1
 }
 
@@ -324,6 +362,13 @@ fn describe_window(window: Handle, process_id: u32) -> Option<WindowInfo> {
     // SAFETY: `rect` is a live, correctly sized out parameter.
     let rect_ok = unsafe { GetWindowRect(window, &mut rect) };
     if rect_ok == 0 {
+        return None;
+    }
+
+    let mut client = NativeRect::default();
+    // SAFETY: `client` is a live, correctly sized out parameter.
+    let client_ok = unsafe { GetClientRect(window, &mut client) };
+    if client_ok == 0 {
         return None;
     }
 
@@ -348,6 +393,8 @@ fn describe_window(window: Handle, process_id: u32) -> Option<WindowInfo> {
             right: rect.right,
             bottom: rect.bottom,
         },
+        client_width: client.right.saturating_sub(client.left).max(0),
+        client_height: client.bottom.saturating_sub(client.top).max(0),
         dpi,
         visible,
     })
@@ -388,6 +435,251 @@ pub fn pick_main_window(windows: &[WindowInfo]) -> Option<&WindowInfo> {
         .iter()
         .filter(|window| window.visible && window.rect.area() > 0)
         .max_by_key(|window| window.rect.area())
+}
+
+/// Orders the visible crosvm windows by distinct client area, largest scanout first.
+pub fn guest_windows_by_area(windows: &[WindowInfo]) -> io::Result<Vec<isize>> {
+    let mut visible: Vec<&WindowInfo> = windows
+        .iter()
+        .filter(|window| {
+            window.visible
+                && window.client_width > 0
+                && window.client_height > 0
+                && window.class_name.starts_with("CROSVM")
+        })
+        .collect();
+    if visible.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no visible crosvm windows were found",
+        ));
+    }
+    visible.sort_by_key(|window| {
+        std::cmp::Reverse(i64::from(window.client_width) * i64::from(window.client_height))
+    });
+    for pair in visible.windows(2) {
+        let first = i64::from(pair[0].client_width) * i64::from(pair[0].client_height);
+        let second = i64::from(pair[1].client_width) * i64::from(pair[1].client_height);
+        if first == second {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "two crosvm windows have the same client area",
+            ));
+        }
+    }
+    Ok(visible.into_iter().map(|window| window.handle).collect())
+}
+
+/// Finds the one window with `title`; zero matches is `NotFound`, several is `InvalidData`.
+pub fn find_unique_by_title<'a>(
+    windows: &'a [WindowInfo],
+    title: &str,
+) -> io::Result<&'a WindowInfo> {
+    let mut matches = windows.iter().filter(|window| window.title == title);
+    let Some(found) = matches.next() else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no window has that title",
+        ));
+    };
+    if matches.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "more than one window has that title",
+        ));
+    }
+    Ok(found)
+}
+
+/// Finds the one window with the exact client size; duplicates fail closed.
+pub fn find_unique_by_client_size<'a>(
+    windows: &'a [WindowInfo],
+    width: i32,
+    height: i32,
+) -> io::Result<&'a WindowInfo> {
+    let mut matches = windows
+        .iter()
+        .filter(|window| window.client_width == width && window.client_height == height);
+    let Some(found) = matches.next() else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no window has that client size",
+        ));
+    };
+    if matches.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "more than one window has that client size",
+        ));
+    }
+    Ok(found)
+}
+
+/// The style a reparented guest window keeps while hosted as a child.
+pub fn child_style(style: u32) -> u32 {
+    (style & !WS_POPUP) | WS_CHILD | WS_CLIPCHILDREN
+}
+
+/// A reparented guest window plus the state needed to detach it without destroying it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachedWindow {
+    child: isize,
+    original_parent: Option<isize>,
+    original_style: u32,
+    original_ex_style: u32,
+    original_rect: Rect,
+}
+
+impl AttachedWindow {
+    /// Restores the crosvm-owned window to its original top-level parent, style and geometry.
+    pub fn detach(self) -> io::Result<()> {
+        if !is_window(self.child) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the attached child is gone",
+            ));
+        }
+        let mut failures = Vec::new();
+        if let Err(error) = reparent(self.child, self.original_parent) {
+            failures.push(format!("reparent: {error}"));
+        }
+        if let Err(error) = set_style_bits(self.child, self.original_style, self.original_ex_style)
+        {
+            failures.push(format!("style: {error}"));
+        }
+        if let Err(error) = refresh_frame(self.child) {
+            failures.push(format!("frame refresh: {error}"));
+        }
+        let width = self.original_rect.width();
+        let height = self.original_rect.height();
+        if width > 0 && height > 0 {
+            if let Err(error) = move_window(
+                self.child,
+                self.original_rect.left,
+                self.original_rect.top,
+                width,
+                height,
+            ) {
+                failures.push(format!("geometry: {error}"));
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "detaching the guest window failed: {}",
+                failures.join("; ")
+            )))
+        }
+    }
+}
+
+/// Reparents a crosvm window into a shell host window and fits it to `bounds`.
+///
+/// The caller keeps ownership of the crosvm window; [`AttachedWindow::detach`] restores it before
+/// the host window is destroyed. Any failed step rolls the earlier steps back and reports the
+/// original error plus any rollback failure.
+pub fn attach_window(child: isize, parent: isize, bounds: Rect) -> io::Result<AttachedWindow> {
+    if !is_window(child) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the guest window is gone",
+        ));
+    }
+    if !is_window(parent) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the host window is gone",
+        ));
+    }
+    if bounds.width() <= 0 || bounds.height() <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the host bounds must have a positive size",
+        ));
+    }
+    let original_parent = parent_of(child);
+    let original_rect = window_rect(child)?;
+    let (original_style, original_ex_style) = style_bits(child)?;
+    let new_style = child_style(original_style);
+
+    reparent(child, Some(parent))?;
+    if let Err(error) = set_style_bits(child, new_style, original_ex_style) {
+        let rollback = reparent(child, original_parent).map(|_| ());
+        return Err(with_rollback(error, "reparent rollback", rollback));
+    }
+    if let Err(error) = refresh_frame(child) {
+        let rollback = restore_window(
+            child,
+            original_parent,
+            original_style,
+            original_ex_style,
+            original_rect,
+        );
+        return Err(with_rollback(error, "frame rollback", rollback));
+    }
+    if let Err(error) = move_window(
+        child,
+        bounds.left,
+        bounds.top,
+        bounds.width(),
+        bounds.height(),
+    ) {
+        let rollback = restore_window(
+            child,
+            original_parent,
+            original_style,
+            original_ex_style,
+            original_rect,
+        );
+        return Err(with_rollback(error, "geometry rollback", rollback));
+    }
+    Ok(AttachedWindow {
+        child,
+        original_parent,
+        original_style,
+        original_ex_style,
+        original_rect,
+    })
+}
+
+fn restore_window(
+    child: isize,
+    parent: Option<isize>,
+    style: u32,
+    ex_style: u32,
+    rect: Rect,
+) -> io::Result<()> {
+    let mut failures = Vec::new();
+    if let Err(error) = reparent(child, parent) {
+        failures.push(format!("reparent: {error}"));
+    }
+    if let Err(error) = set_style_bits(child, style, ex_style) {
+        failures.push(format!("style: {error}"));
+    }
+    if let Err(error) = refresh_frame(child) {
+        failures.push(format!("frame refresh: {error}"));
+    }
+    if rect.width() > 0 && rect.height() > 0 {
+        if let Err(error) = move_window(child, rect.left, rect.top, rect.width(), rect.height()) {
+            failures.push(format!("geometry: {error}"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(failures.join("; ")))
+    }
+}
+
+fn with_rollback(error: io::Error, what: &str, rollback: io::Result<()>) -> io::Error {
+    match rollback {
+        Ok(()) => error,
+        Err(rollback_error) => io::Error::new(
+            error.kind(),
+            format!("{error}; {what} failed: {rollback_error}"),
+        ),
+    }
 }
 
 /// The window's style and extended style bits.
@@ -660,9 +952,17 @@ mod tests {
                 right: width,
                 bottom: height,
             },
+            client_width: width,
+            client_height: height,
             dpi: 96,
             visible,
         }
+    }
+
+    fn titled(handle: isize, title: &str, width: i32, height: i32) -> WindowInfo {
+        let mut info = window(handle, true, width, height);
+        info.title = title.to_owned();
+        info
     }
 
     #[test]
@@ -680,6 +980,70 @@ mod tests {
         let windows = vec![window(1, false, 800, 600), window(2, true, 0, 0)];
         assert!(pick_main_window(&windows).is_none());
         assert!(pick_main_window(&[]).is_none());
+    }
+
+    #[test]
+    fn a_unique_title_and_client_size_select_the_intended_window() {
+        let windows = vec![
+            titled(1, "Serapis task 7", 536, 960),
+            titled(2, "Serapis task 8", 516, 920),
+        ];
+        assert_eq!(
+            find_unique_by_title(&windows, "Serapis task 8")
+                .unwrap()
+                .handle,
+            2
+        );
+        assert_eq!(
+            find_unique_by_client_size(&windows, 536, 960)
+                .unwrap()
+                .handle,
+            1
+        );
+    }
+
+    #[test]
+    fn visible_crosvm_windows_are_ordered_by_distinct_client_area() {
+        let mut small = titled(1, "", 500, 900);
+        small.class_name = "CROSVM_1".to_owned();
+        let mut large = titled(2, "", 700, 1200);
+        large.class_name = "CROSVM_1".to_owned();
+        let hidden = WindowInfo {
+            visible: false,
+            ..large.clone()
+        };
+        assert_eq!(
+            guest_windows_by_area(&[small.clone(), hidden, large]).unwrap(),
+            vec![2, 1]
+        );
+
+        let duplicate = small;
+        assert!(guest_windows_by_area(&[duplicate.clone(), duplicate]).is_err());
+    }
+
+    #[test]
+    fn duplicate_titles_and_client_sizes_fail_closed() {
+        let windows = vec![titled(1, "same", 536, 960), titled(2, "same", 536, 960)];
+        assert!(find_unique_by_title(&windows, "same").is_err());
+        assert!(find_unique_by_client_size(&windows, 536, 960).is_err());
+    }
+
+    #[test]
+    fn a_missing_window_and_invalid_attach_handles_are_explicit_errors() {
+        let windows = vec![titled(1, "only", 536, 960)];
+        assert!(find_unique_by_title(&windows, "missing").is_err());
+        assert!(find_unique_by_client_size(&windows, 1, 1).is_err());
+        assert!(attach_window(0, 1, Rect::default()).is_err());
+        assert!(attach_window(1, 0, Rect::default()).is_err());
+    }
+
+    #[test]
+    fn the_child_style_is_derived_without_losing_other_bits() {
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+        assert_eq!(
+            child_style(style),
+            WS_CAPTION | WS_SYSMENU | WS_CHILD | WS_CLIPCHILDREN
+        );
     }
 
     #[test]

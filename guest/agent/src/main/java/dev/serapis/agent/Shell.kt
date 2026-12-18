@@ -27,11 +27,11 @@ object Shell {
      * with the agent's own identity. A non-null [displayId] targets a secondary scanout through
      * [WindowBridge].
      */
-    fun launch(context: Context, packageName: String, displayId: Int? = null) {
+    fun launch(context: Context, packageName: String, displayId: Int? = null): Int? {
         val intent = context.packageManager.getLaunchIntentForPackage(packageName)
             ?: error("$packageName has no launcher activity")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        WindowBridge.launch(context, intent, WindowBridge.targetDisplay(displayId))
+        return WindowBridge.launch(context, intent, WindowBridge.targetDisplay(displayId))
     }
 
     /**

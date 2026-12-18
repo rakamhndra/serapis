@@ -33,17 +33,25 @@ pub fn map_pointer(
     Some((x, y))
 }
 
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use eframe::egui::{self, TextEdit};
-use serapis_agent_protocol::rpc::{Method, Request};
+use serapis_agent_protocol::rpc::{Method, Request, parse_launch_task_id};
 use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
 use serapis_core::state::State;
 
-/// The shell app: a Material You status and controls window beside crosvm's guest window.
-///
-/// crosvm owns and shows the guest surface (design W3 section 3), so this window never embeds it;
-/// it reports the session and drives the app actions over the control socket.
+use crate::native::Attachment;
+use crate::tasks::TaskRegistry;
+
+struct LaunchOutcome {
+    package: String,
+    display_id: u32,
+    result: Result<Option<u64>, String>,
+}
+
+/// The shell app: a management window plus one native viewport per shell-launched task.
 #[derive(Debug)]
 pub struct App {
     data_dir: PathBuf,
@@ -57,12 +65,23 @@ pub struct App {
     /// socket (`serapis_cli::client::call` can wait up to 40 s). While this is `Some`, one action
     /// is running and the buttons are disabled.
     pending: Option<std::sync::mpsc::Receiver<String>>,
+    registry: TaskRegistry,
+    launch_queue: VecDeque<String>,
+    launch_pending: Option<std::sync::mpsc::Receiver<LaunchOutcome>>,
+    attached: HashMap<u64, Attachment>,
+    attach_errors: HashMap<u64, String>,
 }
 
 impl Default for App {
     fn default() -> Self {
+        Self::with_launches(serapis_cli::commands::default_data_dir(), Vec::new())
+    }
+}
+
+impl App {
+    pub fn with_launches(data_dir: PathBuf, launches: Vec<String>) -> Self {
         Self {
-            data_dir: serapis_cli::commands::default_data_dir(),
+            data_dir,
             theme_applied: false,
             dark: false,
             state: None,
@@ -70,7 +89,18 @@ impl Default for App {
             package: String::new(),
             message: String::new(),
             pending: None,
+            registry: TaskRegistry::default(),
+            launch_queue: launches.into(),
+            launch_pending: None,
+            attached: HashMap::new(),
+            attach_errors: HashMap::new(),
         }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.cleanup_tasks();
     }
 }
 
@@ -107,6 +137,16 @@ impl App {
         self.profile = SessionConfig::read(&config_path(&dir))
             .ok()
             .map(|config| config.profile);
+        let inactive = match self.state.as_ref() {
+            None => true,
+            Some(record) => matches!(
+                record.state,
+                State::Unprovisioned | State::Cold | State::ShuttingDown | State::Failed
+            ),
+        };
+        if inactive && !self.attached.is_empty() {
+            self.cleanup_tasks();
+        }
     }
 
     fn control(&self) -> PathBuf {
@@ -114,22 +154,162 @@ impl App {
     }
 
     fn launch(&mut self, ctx: &egui::Context) {
-        let request = Request {
-            id: 2,
-            method: Method::LaunchApp,
-            params: serde_json::json!({ "package": self.package }).to_string(),
-            deadline_ms: 30_000,
+        if self.package.trim().is_empty() {
+            return;
+        }
+        self.launch_queue
+            .push_back(std::mem::take(&mut self.package));
+        self.message = "launch queued".to_owned();
+        ctx.request_repaint();
+    }
+
+    fn start_next_launch(&mut self, ctx: &egui::Context) {
+        if self.launch_pending.is_some() {
+            return;
+        }
+        let Some(package) = self.launch_queue.pop_front() else {
+            return;
+        };
+        let Some(slot) = self.registry.next_free_slot().cloned() else {
+            self.message = "no free display scanout remains in this session".to_owned();
+            return;
         };
         let control = self.control();
-        let package = self.package.clone();
-        self.message = "launching...".to_owned();
-        self.run_async(ctx, move || {
-            match serapis_cli::client::call(&control, &request) {
-                Ok(response) if response.ok => format!("launched {package}"),
-                Ok(response) => response.error.unwrap_or_else(|| "launch failed".to_owned()),
-                Err(error) => error.to_string(),
-            }
+        let display_id = slot.display_id;
+        let request = serapis_cli::commands::launch_request(1, &package, Some(display_id));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = match serapis_cli::client::call(&control, &request) {
+                Ok(response) if response.ok => parse_launch_task_id(response.result.as_deref()),
+                Ok(response) => Err(response.error.unwrap_or_else(|| "launch failed".to_owned())),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = sender.send(LaunchOutcome {
+                package,
+                display_id,
+                result,
+            });
+            worker_ctx.request_repaint();
         });
+        self.launch_pending = Some(receiver);
+        self.message = format!("launching on display {display_id}...");
+    }
+
+    fn poll_launch(&mut self) {
+        let outcome = match self
+            .launch_pending
+            .as_ref()
+            .map(|receiver| receiver.try_recv())
+        {
+            Some(Ok(outcome)) => outcome,
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => return,
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.launch_pending = None;
+                self.message = "the launch worker stopped before answering".to_owned();
+                return;
+            }
+        };
+        self.launch_pending = None;
+        match outcome.result {
+            Ok(Some(task_id)) => {
+                match self
+                    .registry
+                    .register(task_id, &outcome.package, outcome.display_id)
+                {
+                    Ok(_) => {
+                        self.message = format!(
+                            "launched {} as task {task_id} on display {}",
+                            outcome.package, outcome.display_id
+                        );
+                        self.attach_errors.remove(&task_id);
+                    }
+                    Err(error) => self.message = error.to_string(),
+                }
+            }
+            Ok(None) => {
+                self.message = format!(
+                    "{} launched without a task_id; a newer guest agent is required",
+                    outcome.package
+                );
+            }
+            Err(error) => self.message = error,
+        }
+    }
+
+    fn show_task_viewports(&self, ctx: &egui::Context) -> Vec<(u64, String, usize)> {
+        let mut pending = Vec::new();
+        for entry in self.registry.tasks() {
+            if entry.state == crate::tasks::WindowState::Detached {
+                continue;
+            }
+            pending.push((entry.task_id, entry.title.clone(), entry.scanout));
+            let viewport = egui::ViewportId::from_hash_of(("serapis-task", entry.task_id));
+            let title = entry.title.clone();
+            ctx.show_viewport_immediate(
+                viewport,
+                egui::ViewportBuilder::default()
+                    .with_title(title)
+                    .with_inner_size([536.0, 960.0])
+                    .with_min_inner_size([320.0, 480.0]),
+                |ctx, _class| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.allocate_space(ui.available_size());
+                    });
+                },
+            );
+        }
+        pending
+    }
+
+    fn try_attach_pending(&mut self, ctx: &egui::Context, tasks: &[(u64, String, usize)]) {
+        for (task_id, title, scanout) in tasks {
+            if self
+                .registry
+                .task(*task_id)
+                .is_some_and(|entry| entry.state != crate::tasks::WindowState::Pending)
+            {
+                continue;
+            }
+            match crate::native::attach(title, *scanout) {
+                Ok(attachment) => {
+                    if let Err(error) = self.registry.set_attached(
+                        *task_id,
+                        attachment.host_window,
+                        attachment.guest_window,
+                    ) {
+                        self.attach_errors.insert(*task_id, error.to_string());
+                        if let Err(detach) = attachment.detach() {
+                            self.attach_errors
+                                .insert(*task_id, format!("{error}; detach failed: {detach}"));
+                        }
+                    } else {
+                        self.attached.insert(*task_id, attachment);
+                        self.attach_errors.remove(task_id);
+                    }
+                }
+                Err(error) => {
+                    self.attach_errors.insert(*task_id, error.to_string());
+                }
+            }
+        }
+        if self
+            .registry
+            .tasks()
+            .any(|entry| entry.state == crate::tasks::WindowState::Pending)
+        {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    fn cleanup_tasks(&mut self) {
+        for (_, attachment) in self.attached.drain() {
+            if let Err(error) = attachment.detach() {
+                self.message = format!("task window detach failed: {error}");
+            }
+        }
+        self.registry.clear();
+        self.attach_errors.clear();
     }
 
     fn shot(&mut self, ctx: &egui::Context) {
@@ -190,6 +370,13 @@ impl eframe::App for App {
         }
         // Pick up a finished background action; the worker requested a repaint when it sent.
         poll_pending(&mut self.pending, &mut self.message);
+        self.poll_launch();
+        self.start_next_launch(ctx);
+        let tasks = self.show_task_viewports(ctx);
+        self.try_attach_pending(ctx, &tasks);
+        if self.launch_pending.is_some() || !self.launch_queue.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         let error = crate::theme::roles(self.dark).error;
         let failed = self
             .state

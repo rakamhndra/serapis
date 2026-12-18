@@ -1,4 +1,6 @@
-use serapis_agent_protocol::rpc::{Method, Request, Response, decode_request, encode_request};
+use serapis_agent_protocol::rpc::{
+    Method, Request, Response, decode_request, encode_request, parse_launch_task_id,
+};
 use serapis_agent_protocol::{Frame, Kind, encode};
 
 #[test]
@@ -59,6 +61,34 @@ fn a_consistent_success_response_decodes() {
         serapis_agent_protocol::rpc::decode_response(&bytes).unwrap(),
         response
     );
+}
+
+#[test]
+fn a_legacy_launch_result_is_still_accepted_without_a_task_id() {
+    assert_eq!(parse_launch_task_id(Some("\"ok\"")).unwrap(), None);
+    assert_eq!(parse_launch_task_id(Some("\"done\"")).unwrap(), None);
+}
+
+#[test]
+fn a_launch_result_carries_an_optional_task_id_in_either_json_shape() {
+    assert_eq!(
+        parse_launch_task_id(Some("\"{\\\"task_id\\\":42}\"")).unwrap(),
+        Some(42)
+    );
+    assert_eq!(
+        parse_launch_task_id(Some("{\"task_id\":42}")).unwrap(),
+        Some(42)
+    );
+    assert_eq!(
+        parse_launch_task_id(Some("\"{\\\"task_id\\\":0}\"")).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_malformed_launch_task_id_is_rejected() {
+    assert!(parse_launch_task_id(Some("\"{\\\"task_id\\\":-1}\"")).is_err());
+    assert!(parse_launch_task_id(Some("\"{\\\"task_id\\\":\\\"bad\\\"}\"")).is_err());
 }
 
 #[test]
