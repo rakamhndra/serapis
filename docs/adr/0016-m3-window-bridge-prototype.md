@@ -84,7 +84,21 @@ Consequently `config_isDesktopModeSupported` stayed false, `DesktopModeHelper.ca
 
 The display 0 blast-radius check passed in this run: both host windows showed non-black lock screen frames (0.5112 and 0.5211), no `com.android.systemui` crash occurred, and no display switched to freeform.
 
-The RRO mechanism is rejected for this image because the repacked partition cannot carry a scanned overlay; using product or system_ext would require repacking those partitions and their AVB descriptors too.
+The RRO mechanism is rejected for the system partition because it cannot carry a scanned overlay; the next attempt moves the overlay to the repacked `product_a` partition.
+
+Task 1 stays blocked.
+
+## Static desktop-mode RRO on product_a (2026-12-18)
+
+A fourth attempt kept the device restrictions at their default and repacked `product_a` with the same static RRO at `/product/overlay/SerapisDesktopMode/SerapisDesktopMode.apk`, re-signing its hashtree descriptor in `vbmeta_system.img` and writing `product_new.img` into the `product_a` extent of `super.raw` ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-product-rro.md)).
+
+`PackageManager` scanned `/product/overlay/SerapisDesktopMode`, `LogicalDisplay` kept `Set canHostTasks for display 2: true` with no later `false`, `SecondaryDisplayPolicy` never logged `Force enable mirroring`, and `ActivityTaskManager` started and displayed `com.android.settings/.Settings` on display 2 with no `Permission Denial`.
+
+The display 0 blast-radius check passed: `DesktopDisplayModeController` reported `isDefaultDisplayDesktopEligible=false`, `DesktopDisplayEventHandler` skipped desk creation for displays 0 and 2 as `desktop ineligible`, there were 0 `createDesk`/`createDeskRoot`/`Can't create root task` lines, 0 `com.android.systemui` deaths or `am_crash` lines, and display 0 never switched to freeform.
+
+The runtime mount alternative was rejected because `/product/overlay` is read-only and has no free target path, and an overlayfs upper on tmpfs before `OverlayManagerService` scan would rely on unverified kernel and init behaviour.
+
+The vertical slice still does not complete: `SystemUI` started a boot keyguard transition `OFF -> LOCKSCREEN` after the keyguard-hide callback, so Settings was paused 30 ms after resume and both host captures show the lock screen instead of Settings and launcher home.
 
 Task 1 stays blocked.
 
@@ -98,3 +112,4 @@ Task 1 stays blocked.
 - Task 1 completion evidence (one app in a separate window) is not met on the stock phone image; Task 2 stays blocked until the guest desktop-mode restriction is addressed (image resource, debug property before boot, or a different display type).
 - Task 1 remains blocked after 2026-12-18: `canHostTasks=true` and the display-targeted launch pass, but the freeform desk crash loop keeps the app out of window #1 ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-mode.md)).
 - Task 1 remains blocked after the static RRO attempt: `/system/overlay` is not a scanned overlay folder on Android 17, so `Force enable mirroring` still wins ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-policy.md)).
+- Task 1 remains blocked after the product_a RRO placement: the overlay, `canHostTasks=true`, the launch and the display 0 check pass, but the guest keyguard re-showed and occluded both windows ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-product-rro.md)).
