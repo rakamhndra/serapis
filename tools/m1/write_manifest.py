@@ -131,6 +131,12 @@ def main() -> int:
                         help="the SELinux file contexts used by mkfs.erofs")
     parser.add_argument("--overlay-apk", type=Path, default=None,
                         help="the static desktop-mode RRO APK injected into the image")
+    parser.add_argument("--product-image", type=Path, default=None,
+                        help="the repacked product_a image written into the super image")
+    parser.add_argument("--product-size", default=None,
+                        help="the product_a partition size in bytes")
+    parser.add_argument("--product-offset", default=None,
+                        help="the product_a extent start sector inside super")
     parser.add_argument("--build-id", default=None,
                         help="the AOSP CI build id the image set came from")
     parser.add_argument("--ci-branch", default=None,
@@ -145,6 +151,13 @@ def main() -> int:
         if not path.is_file():
             raise SystemExit(f"missing artifact: {path}")
         artifacts[name] = {"bytes": path.stat().st_size, "sha256": sha256(path)}
+    if args.product_image is not None:
+        if not args.product_image.is_file():
+            raise SystemExit(f"missing product image: {args.product_image}")
+        artifacts["product_new.img"] = {
+            "bytes": args.product_image.stat().st_size,
+            "sha256": sha256(args.product_image),
+        }
 
     super_img = args.vendor / "super.img"
     inputs = {}
@@ -172,6 +185,30 @@ def main() -> int:
 
     facts = build_facts(args.vendor, args.build_id, args.ci_branch, args.kernel_version)
 
+    determinism = {
+        # Reproducible flags passed to mkfs.erofs. A rebuild must use the same values.
+        "mkfs_erofs": {
+            "mtime": args.mtime,
+            "all_time": True,
+            "uuid": args.uuid,
+            "label": args.label,
+            "block_size": args.block_size,
+            "compression": args.compression,
+        },
+        # avbtool's salt defaults to /dev/urandom, so it has to be pinned here.
+        "avbtool": {"salt": args.salt, "rollback_index": args.rollback},
+        "partition": {
+            "name": "system_a",
+            "size_bytes": args.partition_size,
+            "offset_sector": args.partition_offset,
+        },
+    }
+    if args.product_image is not None:
+        determinism["product"] = {
+            "size_bytes": args.product_size,
+            "offset_sector": args.product_offset,
+        }
+
     manifest = {
         "schema": 1,
         "produced_by": {
@@ -190,24 +227,7 @@ def main() -> int:
         "inputs": inputs,
         "agent_payload": payload,
         "artifacts": artifacts,
-        "determinism": {
-            # Reproducible flags passed to mkfs.erofs. A rebuild must use the same values.
-            "mkfs_erofs": {
-                "mtime": args.mtime,
-                "all_time": True,
-                "uuid": args.uuid,
-                "label": args.label,
-                "block_size": args.block_size,
-                "compression": args.compression,
-            },
-            # avbtool's salt defaults to /dev/urandom, so it has to be pinned here.
-            "avbtool": {"salt": args.salt, "rollback_index": args.rollback},
-            "partition": {
-                "name": "system_a",
-                "size_bytes": args.partition_size,
-                "offset_sector": args.partition_offset,
-            },
-        },
+        "determinism": determinism,
         "caveats": [
             "vbmeta_system.img is signed; the RSA signature can differ between runs even when "
             "every input is identical, because the padding is randomised. Compare the descriptor "

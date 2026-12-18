@@ -142,6 +142,41 @@ class ProvenanceTests(unittest.TestCase):
             self.assertEqual(write_manifest.main(), 0)
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertNotIn("desktop_mode_overlay", manifest["agent_payload"])
+            self.assertNotIn("product_new.img", manifest["artifacts"])
+            self.assertNotIn("product", manifest["determinism"])
+
+    def test_the_manifest_records_the_product_image_and_geometry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            vendor = root / "vendor"
+            out.mkdir()
+            vendor.mkdir()
+            (vendor / "super.img").write_bytes(b"super")
+            for name in write_manifest.ARTIFACTS:
+                (out / name).write_bytes(name.encode())
+            product = out / "product_new.img"
+            product.write_bytes(b"product-image")
+
+            manifest_path = out / "artifacts.json"
+            sys.argv = [
+                "write_manifest.py",
+                "--out", str(manifest_path),
+                "--vendor", str(vendor),
+                "--out-dir", str(out),
+                "--product-image", str(product),
+                "--product-size", "292118528",
+                "--product-offset", "2048",
+            ]
+            self.assertEqual(write_manifest.main(), 0)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            recorded = manifest["artifacts"]["product_new.img"]
+            self.assertEqual(recorded["bytes"], len(b"product-image"))
+            self.assertEqual(len(recorded["sha256"]), 64)
+            self.assertEqual(
+                manifest["determinism"]["product"],
+                {"size_bytes": "292118528", "offset_sector": "2048"},
+            )
 
 
 if __name__ == "__main__":

@@ -62,6 +62,11 @@ file for the pinned set), not from the sparse file itself: the scratch volume al
 extracted partitions and the `cp -a` tree. The signed `vbmeta_system.img` is verified with
 `avbtool verify_image` before hand-off, and an image that outgrew its partition is refused.
 
+The script always repacks `product_a` into `product_new.img` from the extracted tree and `product_file_contexts`, and re-signs its hashtree descriptor in `vbmeta_system.img`.
+`--overlay-apk APK` installs the APK at `/product/overlay/SerapisDesktopMode/SerapisDesktopMode.apk` in that `product_a` tree before the repack.
+`assemble_agent_disk.py` writes `product_new.img` into the `product_a` extent of `super.raw` when the manifest lists it.
+Android 17 only scans overlay folders on vendor, odm, oem, product and system_ext, so the system partition cannot carry an overlay APK.
+
 `--file-contexts` is optional: when omitted, the contexts file inside the extracted `system_a` is
 copied into `--out` as `plat_file_contexts`, so the hash recorded in the manifest still matches a
 file that survives the run.

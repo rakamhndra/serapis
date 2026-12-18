@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Installed at /system/overlay by tools/m1/build-agent-image.sh; that folder is not scanned on Android 17 (see docs/evidence/2026-12-18-m3-window-bridge-desktop-policy.md). -->
+    <!-- Installed at /product/overlay by tools/m1/build-agent-image.sh; Android 17 only scans overlay folders on vendor, odm, oem, product and system_ext (see docs/evidence/2026-12-18-m3-window-bridge-desktop-policy.md). -->
     <bool name="config_isDesktopModeSupported">true</bool>
 </resources>
