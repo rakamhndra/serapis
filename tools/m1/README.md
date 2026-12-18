@@ -195,3 +195,4 @@ The pipeline below expects that signed file.
 | a virtio-console port is a tty | the agent holds its fds open in raw mode (`stty raw`) |
 | `avbtool` salts with `/dev/urandom` | always pass `--salt <hex>` for a reproducible image |
 | the LP metadata offset changes with the image set | read it, never hard-code it |
+| a privileged permission stops `system_server` at boot | install a `privapp-permissions` allowlist entry for it (`tools/m1/privapp-permissions-serapis.xml`) |

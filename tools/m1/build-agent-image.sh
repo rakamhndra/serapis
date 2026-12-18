@@ -128,7 +128,8 @@ fi
 
 # The script's own helpers: a partial checkout should fail here, not on an arbitrary later step.
 for helper in "$LP_TOOL" "$REPO_ROOT/tools/m1/expand_super.py" \
-              "$REPO_ROOT/tools/m1/write_manifest.py" "$REPO_ROOT/tools/m1/serapis-hvc.rc"; do
+              "$REPO_ROOT/tools/m1/write_manifest.py" "$REPO_ROOT/tools/m1/serapis-hvc.rc" \
+              "$REPO_ROOT/tools/m1/privapp-permissions-serapis.xml"; do
     [ -f "$helper" ] || die "missing helper: $helper"
 done
 
@@ -317,6 +318,10 @@ chmod 0755 "$WORK/system_root/system/priv-app/SerapisAgent" "$WORK/system_root/s
 install -D -m 0644 "$APK" "$WORK/system_root/system/priv-app/SerapisAgent/serapis-agent.apk"
 install -D -m 0644 "$REPO_ROOT/tools/m1/serapis-hvc.rc" \
     "$WORK/system_root/system/etc/init/serapis-hvc.rc"
+install -d -m 0755 "$WORK/system_root/system/etc/permissions"
+chmod 0755 "$WORK/system_root/system/etc/permissions"
+install -D -m 0644 "$REPO_ROOT/tools/m1/privapp-permissions-serapis.xml" \
+    "$WORK/system_root/system/etc/permissions/privapp-permissions-serapis.xml"
 
 if [ -n "$OVERLAY_APK" ]; then
     # Android 17 only scans the vendor, odm, oem, product and system_ext overlay folders, so the
@@ -458,6 +463,7 @@ python3 "$REPO_ROOT/tools/m1/write_manifest.py" \
     --compression "$COMPRESSION" \
     --apk "$APK" \
     --file-contexts "$SELINUX_CONTEXTS" \
+    --privapp-allowlist "$REPO_ROOT/tools/m1/privapp-permissions-serapis.xml" \
     --product-image "$OUT/product_new.img" \
     --product-size "$PRODUCT_SIZE" \
     --product-offset "$PRODUCT_SECTOR" \

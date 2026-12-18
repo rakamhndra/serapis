@@ -18,10 +18,72 @@ import android.util.Log
  */
 object WindowBridge {
     const val TAG = "WINDOWBRIDGE"
+    const val MIN_RESIZE_SIZE = 160
+    const val MAX_RESIZE_SIZE = 4096
+    const val MIN_RESIZE_DPI = 120
+    const val MAX_RESIZE_DPI = 640
+    private const val USER_SYSTEM = 0
     private const val DESKTOP_MODE_RESTRICTION_PROPERTY =
         "persist.wm.debug.desktop_mode_enforce_device_restrictions"
+    private val appliedResizes = java.util.concurrent.ConcurrentHashMap<Int, ResizeInfo>()
 
     data class FocusInfo(val taskId: Int, val displayId: Int)
+
+    /**
+     * The resize result echoed by the agent after both WindowManager calls succeed.
+     * Android applies the display configuration asynchronously, so this is the accepted target,
+     * not a post-layout display readback.
+     */
+    data class ResizeInfo(
+        val taskId: Int,
+        val displayId: Int,
+        val width: Int,
+        val height: Int,
+        val dpi: Int,
+    )
+
+    /** The resize result string returned by the agent. */
+    fun resizeResult(info: ResizeInfo): String =
+        "{\"task_id\":${info.taskId},\"display_id\":${info.displayId}," +
+            "\"width\":${info.width},\"height\":${info.height},\"dpi\":${info.dpi}}"
+
+    /** Parses a required positive `Int` field, rejecting zero, negatives and overflow. */
+    fun parsePositiveInt(name: String, value: Any?): Int {
+        val parsed = when (value) {
+            null -> throw IllegalArgumentException("$name must be a positive integer")
+            is Number -> {
+                val asDouble = value.toDouble()
+                if (!asDouble.isFinite() || asDouble != kotlin.math.floor(asDouble)) {
+                    throw IllegalArgumentException("$name must be a positive integer")
+                }
+                value.toLong()
+            }
+            is String -> value.trim().toLongOrNull()
+                ?: throw IllegalArgumentException("$name must be a positive integer")
+            else -> throw IllegalArgumentException("$name must be a positive integer")
+        }
+        if (parsed <= 0 || parsed > Int.MAX_VALUE) {
+            throw IllegalArgumentException("$name must be a positive integer")
+        }
+        return parsed.toInt()
+    }
+
+    /** Enforces the same display bounds as the shell policy at the guest trust boundary. */
+    fun validateResizeDimensions(width: Int, height: Int, dpi: Int) {
+        if (width !in MIN_RESIZE_SIZE..MAX_RESIZE_SIZE) {
+            throw IllegalArgumentException(
+                "width must be between $MIN_RESIZE_SIZE and $MAX_RESIZE_SIZE",
+            )
+        }
+        if (height !in MIN_RESIZE_SIZE..MAX_RESIZE_SIZE) {
+            throw IllegalArgumentException(
+                "height must be between $MIN_RESIZE_SIZE and $MAX_RESIZE_SIZE",
+            )
+        }
+        if (dpi !in MIN_RESIZE_DPI..MAX_RESIZE_DPI) {
+            throw IllegalArgumentException("dpi must be between $MIN_RESIZE_DPI and $MAX_RESIZE_DPI")
+        }
+    }
 
     /** The focus result string returned by the agent. */
     fun focusResult(taskId: Int, displayId: Int): String =
@@ -85,7 +147,8 @@ object WindowBridge {
         return null
     }
 
-    private fun intProperty(target: Any, name: String): Int? {
+    private fun intProperty(target: Any?, name: String): Int? {
+        if (target == null) return null
         val getter = "get${name.replaceFirstChar { it.uppercase() }}"
         for (methodName in listOf(getter, name)) {
             try {
@@ -112,6 +175,202 @@ object WindowBridge {
     private fun activityTaskManagerService(): Any =
         Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
             ?: throw IllegalStateException("ActivityTaskManager service is unavailable")
+
+    private fun serviceInterface(serviceName: String, stubClassName: String): Any {
+        val binder = Class.forName("android.os.ServiceManager")
+            .getMethod("getService", String::class.java)
+            .invoke(null, serviceName)
+            ?: throw IllegalStateException("$serviceName service is unavailable")
+        val stub = Class.forName(stubClassName)
+        return stub.getMethod("asInterface", android.os.IBinder::class.java)
+            .invoke(null, binder)
+            ?: throw IllegalStateException("$stubClassName interface is unavailable")
+    }
+
+    private fun windowManagerService(): Any =
+        serviceInterface("window", "android.view.IWindowManager\$Stub")
+
+    private fun currentUserId(): Int = try {
+        Class.forName("android.os.UserHandle").getMethod("myUserId").invoke(null) as? Int
+            ?: USER_SYSTEM
+    } catch (_: Throwable) {
+        USER_SYSTEM
+    }
+
+    private fun setForcedDisplaySize(window: Any, displayId: Int, width: Int, height: Int) {
+        val intClass = Int::class.javaPrimitiveType!!
+        val setSize = window.javaClass.getMethod(
+            "setForcedDisplaySize",
+            intClass,
+            intClass,
+            intClass,
+        )
+        setSize.invoke(window, displayId, width, height)
+    }
+
+    private fun setForcedDisplayDensity(window: Any, displayId: Int, dpi: Int, user: Int) {
+        val intClass = Int::class.javaPrimitiveType!!
+        val setDensity = window.javaClass.getMethod(
+            "setForcedDisplayDensityForUser",
+            intClass,
+            intClass,
+            intClass,
+        )
+        setDensity.invoke(window, displayId, dpi, user)
+    }
+
+    private fun applyForcedDisplay(
+        window: Any,
+        displayId: Int,
+        width: Int,
+        height: Int,
+        dpi: Int,
+        user: Int,
+    ) {
+        setForcedDisplaySize(window, displayId, width, height)
+        setForcedDisplayDensity(window, displayId, dpi, user)
+    }
+
+    /** Resolves the display that hosts [taskId] from ActivityTaskManager's root task list. */
+    private fun taskDisplayId(service: Any, taskId: Int): Int? {
+        for (name in listOf("getAllRootTaskInfos", "getRootTaskInfos")) {
+            val method = service.javaClass.methods.firstOrNull {
+                it.name == name && it.parameterTypes.isEmpty()
+            } ?: continue
+            try {
+                val list = method.invoke(service) as? List<*> ?: continue
+                for (info in list) {
+                    val id = intProperty(info, "taskId")
+                        ?: intProperty(info, "rootTaskId")
+                        ?: intProperty(info, "id")
+                    if (id != taskId) continue
+                    val displayId = intProperty(info, "displayId")
+                    if (displayId != null && displayId >= 0) return displayId
+                }
+            } catch (error: Throwable) {
+                Log.i(TAG, "task_query_error=${method.name}:${error.cause ?: error}")
+            }
+        }
+        val getTasks = service.javaClass.methods.firstOrNull {
+            it.name == "getTasks" && it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType
+        }
+        if (getTasks != null) {
+            try {
+                val list = getTasks.invoke(service, 1024) as? List<*> ?: emptyList<Any>()
+                for (info in list) {
+                    val id = intProperty(info, "taskId") ?: intProperty(info, "id")
+                    if (id != taskId) continue
+                    val displayId = intProperty(info, "displayId")
+                    if (displayId != null && displayId >= 0) return displayId
+                }
+            } catch (error: Throwable) {
+                Log.i(TAG, "task_query_error=getTasks:${error.cause ?: error}")
+            }
+        }
+        val current = focused(service)
+        return if (current?.taskId == taskId) current.displayId else null
+    }
+
+    /**
+     * Resizes the display that hosts [taskId] through `IWindowManager`.
+     * The agent owns the forced-size/density call; the shell owns the policy.
+     * The returned [ResizeInfo] is the accepted target echoed after both calls succeed.
+     */
+    fun resize(context: Context, taskId: Int, width: Int, height: Int, dpi: Int): ResizeInfo {
+        require(taskId > 0) { "task_id must be positive" }
+        validateResizeDimensions(width, height, dpi)
+        val displayId = taskDisplayId(activityTaskManagerService(), taskId)
+            ?: throw IllegalStateException("task $taskId is not on a display")
+        val granted = context.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        Log.i(TAG, "resize_permission task=$taskId write_secure_settings=$granted")
+        if (!granted) {
+            throw IllegalStateException(
+                "resize task $taskId requires WRITE_SECURE_SETTINGS (privapp allowlist)",
+            )
+        }
+        val window = windowManagerService()
+        val user = currentUserId()
+        val previous = appliedResizes[displayId]
+        var sizeApplied = false
+        try {
+            setForcedDisplaySize(window, displayId, width, height)
+            sizeApplied = true
+            setForcedDisplayDensity(window, displayId, dpi, user)
+        } catch (error: Throwable) {
+            var rollbackNote = ""
+            if (sizeApplied) {
+                try {
+                    if (previous != null) {
+                        applyForcedDisplay(
+                            window,
+                            displayId,
+                            previous.width,
+                            previous.height,
+                            previous.dpi,
+                            user,
+                        )
+                    } else if (!clearResize(displayId)) {
+                        rollbackNote = "; rollback clear was partial or failed"
+                    }
+                } catch (rollbackError: Throwable) {
+                    rollbackNote = "; rollback failed: ${rollbackError.cause ?: rollbackError}"
+                }
+            }
+            val cause = error.cause ?: error
+            throw IllegalStateException(
+                "resize task $taskId on display $displayId failed: " +
+                    "${cause.javaClass.simpleName}: ${cause.message}$rollbackNote",
+                cause,
+            )
+        }
+        Log.i(
+            TAG,
+            "resize_task task=$taskId display=$displayId width=$width height=$height dpi=$dpi",
+        )
+        val info = ResizeInfo(taskId, displayId, width, height, dpi)
+        appliedResizes[displayId] = info
+        return info
+    }
+
+    /** Rolls back forced size and density for [displayId]; task-close cleanup is deferred to Task 5. */
+    fun clearResize(displayId: Int): Boolean {
+        if (displayId < 0) return false
+        val window = windowManagerService()
+        val user = currentUserId()
+        var sizeCleared = false
+        var densityCleared = false
+        try {
+            val clearSize = window.javaClass.getMethod(
+                "clearForcedDisplaySize",
+                Int::class.javaPrimitiveType!!,
+            )
+            clearSize.invoke(window, displayId)
+            sizeCleared = true
+        } catch (error: Throwable) {
+            Log.i(TAG, "resize_clear_error=clearForcedDisplaySize:${error.cause ?: error}")
+        }
+        try {
+            val clearDensity = window.javaClass.getMethod(
+                "clearForcedDisplayDensityForUser",
+                Int::class.javaPrimitiveType!!,
+                Int::class.javaPrimitiveType!!,
+            )
+            clearDensity.invoke(window, displayId, user)
+            densityCleared = true
+        } catch (error: Throwable) {
+            Log.i(TAG, "resize_clear_error=clearForcedDisplayDensityForUser:${error.cause ?: error}")
+        }
+        appliedResizes.remove(displayId)
+        val cleared = sizeCleared && densityCleared
+        Log.i(
+            TAG,
+            "resize_clear display=$displayId size_cleared=$sizeCleared " +
+                "density_cleared=$densityCleared cleared=$cleared",
+        )
+        return cleared
+    }
 
     /**
      * Associates each crosvm touchscreen device with the matching guest display by descriptor.
@@ -153,16 +412,8 @@ object WindowBridge {
         return bound
     }
 
-    private fun inputBinder(): Any {
-        val binder = Class.forName("android.os.ServiceManager")
-            .getMethod("getService", String::class.java)
-            .invoke(null, "input")
-            ?: throw IllegalStateException("input service is unavailable")
-        val stub = Class.forName("android.hardware.input.IInputManager\$Stub")
-        return stub.getMethod("asInterface", android.os.IBinder::class.java)
-            .invoke(null, binder)
-            ?: throw IllegalStateException("IInputManager is unavailable")
-    }
+    private fun inputBinder(): Any =
+        serviceInterface("input", "android.hardware.input.IInputManager\$Stub")
 
     private fun stringProperty(target: Any, name: String): String? {
         val getter = "get${name.replaceFirstChar { it.uppercase() }}"

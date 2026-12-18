@@ -29,3 +29,4 @@ The platform exposes permission-gated `addUniqueIdAssociationByDescriptor` on th
 - The agent APK and system image need rebuilding for focus RPC and touchscreen association.
 - crosvm requires `0001`, `0002`, and `0003`.
 - Secondary touch and keyboard focus are verified on displays 0, 2, and 3; focus changes only from guest UI not caused by a registered task remain polled, not event-streamed.
+- Per-window resize and DPI policy reuse the same display host and focus target through [ADR-0019](0019-m3-resize-and-per-window-dpi.md).

@@ -44,6 +44,44 @@ class WindowBridgeTest {
     }
 
     @Test
+    fun a_resize_result_carries_the_task_display_size_and_density() {
+        assertEquals(
+            "{\"task_id\":14,\"display_id\":2,\"width\":335,\"height\":1200,\"dpi\":160}",
+            WindowBridge.resizeResult(WindowBridge.ResizeInfo(14, 2, 335, 1200, 160)),
+        )
+    }
+
+    @Test
+    fun positive_resize_fields_are_validated() {
+        assertEquals(335, WindowBridge.parsePositiveInt("width", 335))
+        assertEquals(1200, WindowBridge.parsePositiveInt("height", "1200"))
+        for (bad in listOf<Any?>(null, 0, -1, "0", "two", 1024.5, Double.NaN, 4294967296L, 2147483648L)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                WindowBridge.parsePositiveInt("dpi", bad)
+            }
+        }
+    }
+
+    @Test
+    fun resize_dimensions_are_clamped_by_guest_bounds() {
+        WindowBridge.validateResizeDimensions(335, 1200, 160)
+        WindowBridge.validateResizeDimensions(160, 4096, 120)
+        WindowBridge.validateResizeDimensions(4096, 160, 640)
+        for (bad in listOf(
+            Triple(159, 1200, 320),
+            Triple(4097, 1200, 320),
+            Triple(335, 159, 320),
+            Triple(335, 4097, 320),
+            Triple(335, 1200, 119),
+            Triple(335, 1200, 641),
+        )) {
+            assertThrows(IllegalArgumentException::class.java) {
+                WindowBridge.validateResizeDimensions(bad.first, bad.second, bad.third)
+            }
+        }
+    }
+
+    @Test
     fun an_invalid_display_id_is_rejected() {
         assertThrows(IllegalArgumentException::class.java) { WindowBridge.parseDisplayId(-1) }
         assertThrows(IllegalArgumentException::class.java) { WindowBridge.parseDisplayId("two") }

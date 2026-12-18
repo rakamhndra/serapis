@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <!-- The agent runs as a privileged system app; without this allowlist entry system_server aborts at boot. -->
+    <privapp-permissions package="dev.serapis.agent">
+        <permission name="android.permission.WRITE_SECURE_SETTINGS" />
+    </privapp-permissions>
+</permissions>

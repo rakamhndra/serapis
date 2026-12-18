@@ -126,6 +126,161 @@ impl FocusCoordinator {
     }
 }
 
+/// Base Android density matching the pinned image's `androidboot.lcd_density=320`.
+pub const BASE_DPI: u32 = 320;
+/// Smallest guest display dimension the resize policy sends.
+pub const MIN_RESIZE_SIZE: u32 = 160;
+/// Largest guest display dimension the resize policy sends.
+pub const MAX_RESIZE_SIZE: u32 = 4096;
+/// Lowest guest density the resize policy sends.
+pub const MIN_RESIZE_DPI: u32 = 120;
+/// Highest guest density the resize policy sends.
+pub const MAX_RESIZE_DPI: u32 = 640;
+/// How long a host size change settles before `resizeTask` is dispatched.
+pub const RESIZE_DEBOUNCE_MS: u64 = 150;
+
+/// One guest display size and density computed by the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResizeTarget {
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+}
+
+/// Clamps a host client size and scales density proportionally to keep dp width constant.
+pub fn compute_resize_target(
+    base_width: u32,
+    base_dpi: u32,
+    width: u32,
+    height: u32,
+) -> ResizeTarget {
+    let width = width.clamp(MIN_RESIZE_SIZE, MAX_RESIZE_SIZE);
+    let height = height.clamp(MIN_RESIZE_SIZE, MAX_RESIZE_SIZE);
+    let dpi = if base_width == 0 {
+        base_dpi
+    } else {
+        let base_width = u64::from(base_width);
+        let scaled = (u64::from(base_dpi) * u64::from(width) + base_width / 2) / base_width;
+        u32::try_from(scaled).unwrap_or(u32::MAX)
+    };
+    ResizeTarget {
+        width,
+        height,
+        dpi: dpi.clamp(MIN_RESIZE_DPI, MAX_RESIZE_DPI),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TaskResizeState {
+    base: ResizeTarget,
+    desired: ResizeTarget,
+    last_sent: Option<ResizeTarget>,
+    changed_at_ms: u64,
+}
+
+/// Per-task resize policy with debounce and coalescing to the latest desired size.
+#[derive(Debug, Clone, Default)]
+pub struct ResizeTracker {
+    tasks: BTreeMap<u64, TaskResizeState>,
+}
+
+impl ResizeTracker {
+    pub fn register(
+        &mut self,
+        task_id: u64,
+        base_width: u32,
+        base_height: u32,
+        base_dpi: u32,
+        now_ms: u64,
+    ) -> Option<ResizeTarget> {
+        if task_id == 0 || base_width == 0 || base_height == 0 {
+            return None;
+        }
+        let base = compute_resize_target(base_width, base_dpi, base_width, base_height);
+        self.tasks.insert(
+            task_id,
+            TaskResizeState {
+                base,
+                desired: base,
+                last_sent: None,
+                changed_at_ms: now_ms,
+            },
+        );
+        Some(base)
+    }
+
+    pub fn remove(&mut self, task_id: u64) {
+        self.tasks.remove(&task_id);
+    }
+
+    pub fn clear(&mut self) {
+        self.tasks.clear();
+    }
+
+    pub fn desired(&self, task_id: u64) -> Option<ResizeTarget> {
+        self.tasks.get(&task_id).map(|state| state.desired)
+    }
+
+    /// Records a host client size and returns the clamped target when it changed.
+    pub fn observe(
+        &mut self,
+        task_id: u64,
+        width: u32,
+        height: u32,
+        now_ms: u64,
+    ) -> Option<ResizeTarget> {
+        let state = self.tasks.get_mut(&task_id)?;
+        let target = compute_resize_target(state.base.width, state.base.dpi, width, height);
+        if target != state.desired {
+            state.desired = target;
+            state.changed_at_ms = now_ms;
+        }
+        Some(target)
+    }
+
+    /// Resets a task to its attached baseline target.
+    pub fn restore(&mut self, task_id: u64, now_ms: u64) -> Option<ResizeTarget> {
+        let state = self.tasks.get_mut(&task_id)?;
+        if state.desired != state.base {
+            state.desired = state.base;
+            state.changed_at_ms = now_ms;
+        }
+        Some(state.base)
+    }
+
+    /// Returns the tasks whose latest desired target is no longer staged as sent.
+    pub fn due(&self, now_ms: u64) -> Vec<(u64, ResizeTarget)> {
+        self.tasks
+            .iter()
+            .filter(|(_, state)| {
+                state.last_sent != Some(state.desired)
+                    && now_ms.saturating_sub(state.changed_at_ms) >= RESIZE_DEBOUNCE_MS
+            })
+            .map(|(task_id, state)| (*task_id, state.desired))
+            .collect()
+    }
+
+    pub fn mark_sent(&mut self, task_id: u64, target: ResizeTarget) {
+        if let Some(state) = self.tasks.get_mut(&task_id) {
+            state.last_sent = Some(target);
+        }
+    }
+
+    /// Makes the task's current target due again after a dead worker dropped its job.
+    pub fn requeue(&mut self, task_id: u64, now_ms: u64) {
+        if let Some(state) = self.tasks.get_mut(&task_id) {
+            state.last_sent = None;
+            state.changed_at_ms = now_ms;
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.tasks
+            .values()
+            .any(|state| state.last_sent != Some(state.desired))
+    }
+}
+
 /// In-memory task-to-window map; it never destroys a crosvm-owned window by itself.
 #[derive(Debug, Clone)]
 pub struct TaskRegistry {
@@ -405,5 +560,119 @@ mod tests {
             registry.set_attached(10, 100, 100),
             Err(RegistryError::SameHandle)
         );
+    }
+
+    #[test]
+    fn resize_scales_density_to_keep_dp_width_constant() {
+        let mut tracker = ResizeTracker::default();
+        let base = tracker.register(14, 670, 1200, BASE_DPI, 0).unwrap();
+        assert_eq!(
+            base,
+            ResizeTarget {
+                width: 670,
+                height: 1200,
+                dpi: BASE_DPI,
+            }
+        );
+        let half = tracker.observe(14, 335, 1200, 10).unwrap();
+        assert_eq!(
+            half,
+            ResizeTarget {
+                width: 335,
+                height: 1200,
+                dpi: 160,
+            }
+        );
+        let base_dp_width = 670.0 * 160.0 / 320.0;
+        let half_dp_width = f64::from(half.width) * 160.0 / f64::from(half.dpi);
+        assert!((base_dp_width - half_dp_width).abs() < 0.001);
+        let wider = tracker.observe(14, 900, 1200, 20).unwrap();
+        assert_eq!(wider.dpi, 430);
+    }
+
+    #[test]
+    fn resize_clamps_size_and_density_to_safe_bounds() {
+        let mut tracker = ResizeTracker::default();
+        tracker.register(14, 670, 1200, BASE_DPI, 0).unwrap();
+        let tiny = tracker.observe(14, 10, 10, 10).unwrap();
+        assert_eq!(
+            tiny,
+            ResizeTarget {
+                width: MIN_RESIZE_SIZE,
+                height: MIN_RESIZE_SIZE,
+                dpi: MIN_RESIZE_DPI,
+            }
+        );
+        let huge = tracker.observe(14, 100_000, 100_000, 20).unwrap();
+        assert_eq!(
+            huge,
+            ResizeTarget {
+                width: MAX_RESIZE_SIZE,
+                height: MAX_RESIZE_SIZE,
+                dpi: MAX_RESIZE_DPI,
+            }
+        );
+    }
+
+    #[test]
+    fn restore_returns_a_task_to_its_baseline_target() {
+        let mut tracker = ResizeTracker::default();
+        let base = tracker.register(14, 670, 1200, BASE_DPI, 0).unwrap();
+        tracker.observe(14, 335, 1200, 10).unwrap();
+        assert_eq!(
+            tracker.desired(14),
+            Some(ResizeTarget {
+                width: 335,
+                height: 1200,
+                dpi: 160,
+            })
+        );
+        assert_eq!(tracker.restore(14, 20), Some(base));
+        assert_eq!(tracker.desired(14), Some(base));
+        assert_eq!(tracker.restore(99, 20), None);
+    }
+
+    #[test]
+    fn resize_state_is_independent_for_each_task() {
+        let mut tracker = ResizeTracker::default();
+        let base = tracker.register(14, 670, 1200, BASE_DPI, 0).unwrap();
+        tracker.register(15, 670, 1200, BASE_DPI, 0).unwrap();
+        let half = tracker.observe(14, 335, 1200, 10).unwrap();
+        assert_ne!(half, base);
+        assert_eq!(tracker.desired(14), Some(half));
+        assert_eq!(tracker.desired(15), Some(base));
+        tracker.remove(14);
+        assert_eq!(tracker.desired(14), None);
+        assert_eq!(tracker.desired(15), Some(base));
+    }
+
+    #[test]
+    fn a_requeued_resize_becomes_due_again() {
+        let mut tracker = ResizeTracker::default();
+        let base = tracker.register(14, 670, 1200, BASE_DPI, 0).unwrap();
+        assert_eq!(tracker.due(RESIZE_DEBOUNCE_MS), vec![(14, base)]);
+        tracker.mark_sent(14, base);
+        assert!(tracker.due(RESIZE_DEBOUNCE_MS * 2).is_empty());
+        tracker.requeue(14, RESIZE_DEBOUNCE_MS * 2);
+        assert!(tracker.due(RESIZE_DEBOUNCE_MS * 3 - 1).is_empty());
+        assert_eq!(tracker.due(RESIZE_DEBOUNCE_MS * 3), vec![(14, base)]);
+    }
+
+    #[test]
+    fn resize_debounce_coalesces_to_the_latest_desired_size() {
+        let mut tracker = ResizeTracker::default();
+        let base = tracker.register(14, 670, 1200, BASE_DPI, 0).unwrap();
+        assert!(tracker.due(RESIZE_DEBOUNCE_MS - 1).is_empty());
+        assert_eq!(tracker.due(RESIZE_DEBOUNCE_MS), vec![(14, base)]);
+        tracker.mark_sent(14, base);
+
+        tracker.observe(14, 600, 1200, 200);
+        tracker.observe(14, 500, 1200, 250);
+        let latest = tracker.observe(14, 335, 1200, 300).unwrap();
+        assert!(tracker.due(300 + RESIZE_DEBOUNCE_MS - 1).is_empty());
+        assert_eq!(tracker.due(300 + RESIZE_DEBOUNCE_MS), vec![(14, latest)]);
+        tracker.mark_sent(14, latest);
+        assert!(tracker.due(10_000).is_empty());
+        assert!(!tracker.pending());
     }
 }
