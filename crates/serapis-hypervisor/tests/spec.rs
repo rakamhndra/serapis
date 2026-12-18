@@ -587,7 +587,7 @@ fn display_input_emits_the_window_capture_flags() {
         "capture is opt-in"
     );
 
-    spec.display_input = true;
+    spec.display_inputs = 3;
     let argv = spec.argv_display();
     assert!(
         argv.iter().any(|arg| arg == "--display-window-keyboard"),
@@ -597,11 +597,20 @@ fn display_input_emits_the_window_capture_flags() {
         argv.iter().any(|arg| arg == "--display-window-mouse"),
         "{argv:?}"
     );
-    let input = argv
+    let inputs: Vec<&str> = argv
         .windows(2)
-        .find(|pair| pair[0] == "--input")
-        .map(|pair| pair[1].as_str());
-    assert_eq!(input, Some("multi-touch[path=display]"), "{argv:?}");
+        .filter(|pair| pair[0] == "--input")
+        .map(|pair| pair[1].as_str())
+        .collect();
+    assert_eq!(
+        inputs,
+        vec![
+            "multi-touch[path=display]",
+            "multi-touch[path=display]",
+            "multi-touch[path=display]"
+        ],
+        "{argv:?}"
+    );
 }
 
 #[test]

@@ -36,6 +36,14 @@ class WindowBridgeTest {
     }
 
     @Test
+    fun a_focus_result_carries_the_task_and_display() {
+        assertEquals(
+            "{\"task_id\":42,\"display_id\":2}",
+            WindowBridge.focusResult(42, 2),
+        )
+    }
+
+    @Test
     fun an_invalid_display_id_is_rejected() {
         assertThrows(IllegalArgumentException::class.java) { WindowBridge.parseDisplayId(-1) }
         assertThrows(IllegalArgumentException::class.java) { WindowBridge.parseDisplayId("two") }

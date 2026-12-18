@@ -122,6 +122,9 @@ pub enum AppCommand {
         #[arg(long)]
         wait_ready: bool,
     },
+    Focus {
+        task_id: Option<u64>,
+    },
     Stop {
         package: String,
     },

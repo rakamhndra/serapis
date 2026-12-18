@@ -69,6 +69,7 @@ This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreens
 | `uninstallPackage` | `package_name` | `ok` |
 | `launchApp` | `package_name`, `activity?`, `display_id?` | `task_id?`; omitted or legacy `"ok"` when no task id is available |
 | `stopApp` | `package_name` | `ok` |
+| `focusTask` | `task_id?` | `task_id`, `display_id`; omitted `task_id` queries current focus |
 | `listTasks` | none | list of `task_id`, `package_name`, `surface_id`, `state` |
 | `resizeTask` | `task_id`, `width`, `height`, `dpi` | `surface_id` |
 
@@ -87,7 +88,7 @@ eyes.
 [ADR-0017](../adr/0017-m3-host-task-windows.md) makes `launchApp` return an optional `task_id` for Task 2 while keeping legacy `"ok"` compatible.
 Task 2 registers only launches initiated by the shell; external CLI launches remain on crosvm's top-level windows.
 The fixed scanout pool is selected by `session start --displays <N>`.
-Secondary-display pointer input and focus are deferred to Task 3.
+Secondary-display pointer input and focus are resolved by Task 3 through [ADR-0018](../adr/0018-m3-focus-and-display-input.md): `focusTask` and `app focus` synchronize focus, and the agent binds each crosvm touchscreen to its display by descriptor.
 
 ### Input
 
@@ -137,6 +138,7 @@ the rest are stubs.
 | `serapis app install <apk>` | `installPackage` |
 | `serapis app launch <pkg>` | `launchApp` |
 | `serapis app stop <pkg>` | `stopApp` |
+| `serapis app focus [task_id]` | `focusTask` |
 | `serapis app shot <pkg> -o out.png` | `getScreenshot` |
 | `serapis log` | `streamLogcat` |
 | `serapis prop` | `getProperties` |

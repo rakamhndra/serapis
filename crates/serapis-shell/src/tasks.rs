@@ -68,6 +68,64 @@ impl std::fmt::Display for RegistryError {
 
 impl std::error::Error for RegistryError {}
 
+/// A shell action produced by focus synchronization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusAction {
+    SendFocus(u64),
+    ActivateHost(u64),
+}
+
+/// Tracks the host and guest focus so activation and polling do not echo forever.
+#[derive(Debug, Clone, Default)]
+pub struct FocusCoordinator {
+    host_task: Option<u64>,
+    guest_task: Option<u64>,
+}
+
+impl FocusCoordinator {
+    pub fn host_task(&self) -> Option<u64> {
+        self.host_task
+    }
+
+    pub fn guest_task(&self) -> Option<u64> {
+        self.guest_task
+    }
+
+    /// A Win32 foreground change requests one guest focus only when it names a different task.
+    pub fn foreground_changed(&mut self, task: u64) -> Option<FocusAction> {
+        if self.host_task == Some(task) {
+            return None;
+        }
+        self.host_task = Some(task);
+        Some(FocusAction::SendFocus(task))
+    }
+
+    /// A confirmed focus response activates the host window if the guest chose another task.
+    pub fn focus_confirmed(&mut self, task: u64) -> Option<FocusAction> {
+        self.guest_task = Some(task);
+        if self.host_task == Some(task) {
+            None
+        } else {
+            self.host_task = Some(task);
+            Some(FocusAction::ActivateHost(task))
+        }
+    }
+
+    /// A polled guest focus change activates its host window without sending focus back.
+    pub fn guest_reported(&mut self, task: u64, host_changed: bool) -> Option<FocusAction> {
+        if self.guest_task == Some(task) {
+            return None;
+        }
+        self.guest_task = Some(task);
+        if host_changed {
+            self.host_task = Some(task);
+            Some(FocusAction::ActivateHost(task))
+        } else {
+            None
+        }
+    }
+}
+
 /// In-memory task-to-window map; it never destroys a crosvm-owned window by itself.
 #[derive(Debug, Clone)]
 pub struct TaskRegistry {
@@ -251,6 +309,34 @@ mod tests {
         assert_ne!(first.title, second.title);
         assert!(registry.next_free_slot().is_some());
         assert_eq!(registry.tasks().count(), 3);
+    }
+
+    #[test]
+    fn focus_sync_does_not_echo_the_same_task() {
+        let mut focus = FocusCoordinator::default();
+        assert_eq!(
+            focus.foreground_changed(10),
+            Some(FocusAction::SendFocus(10))
+        );
+        assert_eq!(focus.foreground_changed(10), None);
+        assert_eq!(focus.focus_confirmed(10), None);
+        assert_eq!(focus.guest_reported(10, true), None);
+        assert_eq!(
+            focus.guest_reported(11, true),
+            Some(FocusAction::ActivateHost(11))
+        );
+    }
+
+    #[test]
+    fn a_guest_focus_change_activates_without_a_host_echo() {
+        let mut focus = FocusCoordinator::default();
+        focus.foreground_changed(10);
+        focus.focus_confirmed(10);
+        assert_eq!(
+            focus.focus_confirmed(12),
+            Some(FocusAction::ActivateHost(12))
+        );
+        assert_eq!(focus.guest_reported(12, true), None);
     }
 
     #[test]

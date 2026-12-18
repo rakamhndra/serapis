@@ -31,6 +31,7 @@ class Commands(private val context: Context) {
                         .toString(),
                 )
                 "launch_app" -> launch(request)
+                "focus_task" -> focusTask(request)
                 "stop_app" -> stop(request)
                 "get_screenshot" -> screenshot(request)
                 "list_packages" -> listPackages(request)
@@ -66,6 +67,26 @@ class Commands(private val context: Context) {
         }
         val taskId = Shell.launch(context, name, displayId)
         return Json.result(request.id, WindowBridge.launchResult(taskId))
+    }
+
+    private fun focusTask(request: Json.Request): ByteArray {
+        val raw = if (request.params.isNull("task_id")) null else request.params.opt("task_id")
+        val info = try {
+            val taskId = WindowBridge.parseDisplayId(raw)
+            if (taskId == null) {
+                WindowBridge.focused(context)
+                    ?: return Json.error(request.id, "no focused task is available")
+            } else {
+                WindowBridge.focus(context, taskId)
+            }
+        } catch (error: Throwable) {
+            val cause = error.cause ?: error
+            return Json.error(request.id, cause.message ?: "focus failed")
+        }
+        return Json.result(
+            request.id,
+            WindowBridge.focusResult(info.taskId, info.displayId),
+        )
     }
 
     /** Stops the app; the package stays installed, so `app list` still reports it. */

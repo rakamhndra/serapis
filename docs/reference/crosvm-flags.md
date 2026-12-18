@@ -70,7 +70,7 @@ belong here so the "only permission" rule above stays true.
 | virtio-console `console` | `...,console=true` | marks hvc0 as the kernel console |
 | `--display-window-keyboard` | `--display-window-keyboard` | captures the keyboard from crosvm's display window (Windows display input) |
 | `--display-window-mouse` | `--display-window-mouse` | captures mouse drags from crosvm's display window; they reach the guest as touch events only with a multi-touch device |
-| `--input` multi-touch | `--input multi-touch[path=display]` | adds the `Crosvm Virtio Multitouch Touchscreen 0` device at the GPU display size; the `path` value is unused on Windows ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-product-rro-unlocked.md)) |
+| `--input` multi-touch | repeated `--input multi-touch[path=display]` | adds one `Crosvm Virtio Multitouch Touchscreen N` per display; patch `0003` derives each device's axis size from its scanout display, and the agent associates each device with its display ([ADR-0018](../adr/0018-m3-focus-and-display-input.md)) |
 
 ## 3. Flags that must not be used
 

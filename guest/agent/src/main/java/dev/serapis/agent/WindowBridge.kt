@@ -21,6 +21,177 @@ object WindowBridge {
     private const val DESKTOP_MODE_RESTRICTION_PROPERTY =
         "persist.wm.debug.desktop_mode_enforce_device_restrictions"
 
+    data class FocusInfo(val taskId: Int, val displayId: Int)
+
+    /** The focus result string returned by the agent. */
+    fun focusResult(taskId: Int, displayId: Int): String =
+        "{\"task_id\":$taskId,\"display_id\":$displayId}"
+
+    /** Focus [taskId], then wait briefly for ActivityTaskManager to report it focused. */
+    fun focus(context: Context, taskId: Int): FocusInfo {
+        require(taskId > 0) { "task_id must be positive" }
+        val service = activityTaskManagerService()
+        var invoked = false
+        for (name in listOf("setFocusedTask", "moveTaskToFront")) {
+            val method = service.javaClass.methods.firstOrNull { candidate ->
+                candidate.name == name &&
+                    candidate.parameterTypes.isNotEmpty() &&
+                    candidate.parameterTypes[0] == Int::class.javaPrimitiveType
+            } ?: continue
+            try {
+                when (method.parameterTypes.size) {
+                    1 -> method.invoke(service, taskId)
+                    3 -> method.invoke(
+                        service,
+                        taskId,
+                        0,
+                        if (method.parameterTypes[2] == android.os.Bundle::class.java) {
+                            android.os.Bundle()
+                        } else {
+                            null
+                        },
+                    )
+                    else -> continue
+                }
+                invoked = true
+                Log.i(TAG, "focus_api=${method.name} task=$taskId")
+                break
+            } catch (error: Throwable) {
+                Log.i(TAG, "focus_error=${method.name}:${error.cause ?: error}")
+            }
+        }
+        if (!invoked) {
+            throw IllegalStateException("focus task $taskId is not supported by this platform")
+        }
+        repeat(20) {
+            val focused = focused(service)
+            if (focused != null && focused.taskId == taskId) {
+                Log.i(TAG, "focused task=${focused.taskId} display=${focused.displayId}")
+                return focused
+            }
+            Thread.sleep(100)
+        }
+        val current = focused(service)
+        Log.i(TAG, "focus_confirm_failed task=$taskId current=${current ?: "none"}")
+        throw IllegalStateException("task $taskId did not become the focused task (current: $current)")
+    }
+
+    /** Query the guest's currently focused task and display. */
+    fun focused(context: Context): FocusInfo? = focused(activityTaskManagerService())
+
+    private fun focused(service: Any): FocusInfo? {
+        for (name in listOf("getFocusedRootTaskInfo", "getFocusedTaskInfo")) {
+            val method = service.javaClass.methods.firstOrNull {
+                it.name == name && it.parameterTypes.isEmpty()
+            } ?: continue
+            try {
+                val info = method.invoke(service) ?: continue
+                val taskId = intProperty(info, "taskId") ?: intProperty(info, "rootTaskId")
+                val displayId = intProperty(info, "displayId")
+                if (taskId != null && taskId > 0 && displayId != null && displayId >= 0) {
+                    return FocusInfo(taskId, displayId)
+                }
+            } catch (error: Throwable) {
+                Log.i(TAG, "focus_query_error=${method.name}:${error.cause ?: error}")
+            }
+        }
+        return null
+    }
+
+    private fun intProperty(target: Any, name: String): Int? {
+        val getter = "get${name.replaceFirstChar { it.uppercase() }}"
+        for (methodName in listOf(getter, name)) {
+            try {
+                val method = target.javaClass.methods.firstOrNull {
+                    it.name == methodName && it.parameterTypes.isEmpty()
+                }
+                if (method != null) {
+                    val value = method.invoke(target)
+                    if (value is Number) return value.toInt()
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                val field = target.javaClass.getDeclaredField(name)
+                field.isAccessible = true
+                val value = field.get(target)
+                if (value is Number) return value.toInt()
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    private fun activityTaskManagerService(): Any =
+        Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
+            ?: throw IllegalStateException("ActivityTaskManager service is unavailable")
+
+    /**
+     * Associates each crosvm touchscreen device with the matching guest display by descriptor.
+     * The platform does not infer this for multi-display virtio touchscreens; without it every
+     * device binds to the default display.
+     */
+    fun bindTouchscreens(context: Context): Int {
+        val inputManager = context.getSystemService(Context.INPUT_SERVICE) ?: return 0
+        val deviceIds = inputManager.javaClass.methods
+            .firstOrNull { it.name == "getInputDeviceIds" && it.parameterTypes.isEmpty() }
+            ?.invoke(inputManager) as? IntArray ?: return 0
+        val getDevice = inputManager.javaClass.methods.firstOrNull {
+            it.name == "getInputDevice" && it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType
+        } ?: return 0
+        val displays = (context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
+            .displays.sortedBy { it.displayId }
+        val service = inputBinder()
+        var bound = 0
+        for (id in deviceIds) {
+            val device = getDevice.invoke(inputManager, id) ?: continue
+            val name = device.javaClass.methods.firstOrNull {
+                it.name == "getName" && it.parameterTypes.isEmpty()
+            }?.invoke(device) as? String ?: continue
+            if (!name.startsWith("Crosvm Virtio Multitouch Touchscreen ")) continue
+            val index = name.substringAfterLast(' ').toIntOrNull() ?: continue
+            val display = displays.getOrNull(index) ?: continue
+            val descriptor = stringProperty(device, "descriptor") ?: continue
+            val uniqueId = stringProperty(display, "uniqueId") ?: continue
+            service.javaClass.getMethod(
+                "addUniqueIdAssociationByDescriptor",
+                String::class.java,
+                String::class.java,
+            ).invoke(service, descriptor, uniqueId)
+            bound++
+            Log.i(TAG, "touch_bind device=$name index=$index display=${display.displayId} uniqueId=$uniqueId descriptor=$descriptor")
+        }
+        Log.i(TAG, "touch_bind_count=$bound devices=${deviceIds.size} displays=${displays.map { it.displayId }}")
+        return bound
+    }
+
+    private fun inputBinder(): Any {
+        val binder = Class.forName("android.os.ServiceManager")
+            .getMethod("getService", String::class.java)
+            .invoke(null, "input")
+            ?: throw IllegalStateException("input service is unavailable")
+        val stub = Class.forName("android.hardware.input.IInputManager\$Stub")
+        return stub.getMethod("asInterface", android.os.IBinder::class.java)
+            .invoke(null, binder)
+            ?: throw IllegalStateException("IInputManager is unavailable")
+    }
+
+    private fun stringProperty(target: Any, name: String): String? {
+        val getter = "get${name.replaceFirstChar { it.uppercase() }}"
+        for (methodName in listOf(getter, name)) {
+            try {
+                val method = target.javaClass.methods.firstOrNull {
+                    it.name == methodName && it.parameterTypes.isEmpty()
+                }
+                val value = method?.invoke(target)
+                if (value is String) return value
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
     /** The display id a launch targets; an omitted value means the default display. */
     fun targetDisplay(requested: Int?): Int = requested ?: 0
 

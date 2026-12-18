@@ -123,12 +123,15 @@ unsafe extern "system" {
     ) -> Bool;
     fn GetDpiForWindow(window: Handle) -> Uint;
     fn ClientToScreen(window: Handle, point: *mut Point) -> Bool;
+    fn AttachThreadInput(attach: Dword, attach_to: Dword, do_attach: Bool) -> Bool;
+    fn SetFocus(window: Handle) -> Handle;
 }
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetLastError() -> Dword;
     fn SetLastError(error: Dword);
+    fn GetCurrentThreadId() -> Dword;
 }
 
 /// A window rectangle in physical pixels.
@@ -912,6 +915,101 @@ pub fn set_foreground(handle: isize) -> io::Result<bool> {
     Ok(raised != 0)
 }
 
+/// Gives keyboard focus to `child`, attaching this thread to the child's input queue.
+///
+/// `SetFocus` only changes focus for windows in the calling thread's input queue. The crosvm
+/// child window is owned by another process, so the shell thread attaches, sets focus, and
+/// detaches again. A failed detach is reported because leaving the queues attached would leak
+/// input state into unrelated windows.
+pub fn focus_child(child: isize) -> io::Result<()> {
+    require_window(child)?;
+    let mut owner: Dword = 0;
+    // SAFETY: `child` names a live window and `owner` is a valid out parameter.
+    let target_thread = unsafe { GetWindowThreadProcessId(child as Handle, &mut owner) };
+    if target_thread == 0 {
+        return Err(win32_failure("GetWindowThreadProcessId"));
+    }
+    // SAFETY: reads the current thread's identifier.
+    let current_thread = unsafe { GetCurrentThreadId() };
+    let attached = if target_thread != current_thread {
+        // SAFETY: both ids are live thread ids and the call only changes this thread's queue.
+        if unsafe { AttachThreadInput(current_thread, target_thread, 1) } == 0 {
+            return Err(win32_failure("AttachThreadInput(attach)"));
+        }
+        true
+    } else {
+        false
+    };
+    // SAFETY: `child` is live; resetting last error distinguishes a null previous focus from a
+    // failed call as documented for SetFocus.
+    let previous = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        SetFocus(child as Handle)
+    };
+    // SAFETY: reads the thread-local error set by SetFocus.
+    let focus_error = if previous.is_null() {
+        let error = io::Error::last_os_error();
+        Some(if error.raw_os_error() == Some(0) {
+            io::Error::other("SetFocus returned no window and reported no error")
+        } else {
+            error
+        })
+    } else {
+        None
+    };
+    let detach_error = if attached {
+        // SAFETY: reverses the successful attach above.
+        if unsafe { AttachThreadInput(current_thread, target_thread, 0) } == 0 {
+            Some(win32_failure("AttachThreadInput(detach)"))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    match (focus_error, detach_error) {
+        (None, None) => Ok(()),
+        (Some(error), None) => Err(error),
+        (None, Some(error)) => Err(error),
+        (Some(focus), Some(detach)) => Err(io::Error::new(
+            focus.kind(),
+            format!("focus failed ({focus}) and input-queue detach failed ({detach})"),
+        )),
+    }
+}
+
+/// Brings `host` to the foreground and gives its crosvm `child` keyboard focus.
+///
+/// On failure after changing the foreground window, the previous foreground window is restored;
+/// a failed restoration is included in the returned error instead of being swallowed.
+pub fn activate_window(host: isize, child: isize) -> io::Result<()> {
+    require_window(host)?;
+    require_window(child)?;
+    let previous = foreground_window();
+    // SAFETY: `host` is live and the call only requests a foreground change.
+    let raised = unsafe { SetForegroundWindow(host as Handle) };
+    if raised == 0 {
+        return Err(win32_failure("SetForegroundWindow"));
+    }
+    if let Err(error) = focus_child(child) {
+        if let Some(previous) = previous {
+            if previous != host {
+                // SAFETY: the previous foreground window may have disappeared; failure is only
+                // used as restore detail.
+                let restored = unsafe { SetForegroundWindow(previous as Handle) } != 0;
+                if !restored {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!("{error}; restoring the previous focus window failed"),
+                    ));
+                }
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// The current foreground window, if any.
 pub fn foreground_window() -> Option<isize> {
     // SAFETY: the call only reads the thread's foreground window.
@@ -1026,6 +1124,13 @@ mod tests {
         let windows = vec![titled(1, "same", 536, 960), titled(2, "same", 536, 960)];
         assert!(find_unique_by_title(&windows, "same").is_err());
         assert!(find_unique_by_client_size(&windows, 536, 960).is_err());
+    }
+
+    #[test]
+    fn focus_helpers_reject_stale_handles() {
+        assert!(focus_child(0).is_err());
+        assert!(activate_window(0, 0).is_err());
+        assert!(activate_window(1, 0).is_err());
     }
 
     #[test]
