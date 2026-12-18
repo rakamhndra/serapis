@@ -7,7 +7,6 @@ import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.provider.Settings
 import android.util.Log
-import org.json.JSONObject
 
 /**
  * M3 Task 1 WindowBridge prototype.
@@ -67,7 +66,7 @@ object WindowBridge {
         if (taskId == null || taskId <= 0) {
             return "ok"
         }
-        return JSONObject().put("task_id", taskId).toString()
+        return "{\"task_id\":$taskId}"
     }
 
     /** Launch [intent] on [displayId]; display 0 uses the agent's original default path. */

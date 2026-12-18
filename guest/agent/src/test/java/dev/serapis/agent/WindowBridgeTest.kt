@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
-import org.json.JSONObject
 
 class WindowBridgeTest {
     @Test
@@ -33,8 +32,7 @@ class WindowBridgeTest {
 
     @Test
     fun a_launch_result_carries_the_positive_task_id() {
-        val result = WindowBridge.launchResult(42)
-        assertEquals(42, JSONObject(result).getInt("task_id"))
+        assertEquals("{\"task_id\":42}", WindowBridge.launchResult(42))
     }
 
     @Test
