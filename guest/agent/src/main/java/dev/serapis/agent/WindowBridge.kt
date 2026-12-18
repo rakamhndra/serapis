@@ -18,6 +18,8 @@ import android.util.Log
  */
 object WindowBridge {
     const val TAG = "WINDOWBRIDGE"
+    private const val DESKTOP_MODE_RESTRICTION_PROPERTY =
+        "persist.wm.debug.desktop_mode_enforce_device_restrictions"
 
     /** The display id a launch targets; an omitted value means the default display. */
     fun targetDisplay(requested: Int?): Int = requested ?: 0
@@ -64,6 +66,7 @@ object WindowBridge {
         val packageName = intent.component?.packageName ?: intent.`package` ?: ""
         if (displayId != 0) {
             logMirrorSetting(context)
+            logDesktopModeRestriction()
         }
         logDisplays(context)
         if (displayId == 0) {
@@ -128,6 +131,23 @@ object WindowBridge {
             Log.i(TAG, "mirror_setting key=mirror_built_in_display secure_value=$value")
         } catch (error: Throwable) {
             Log.i(TAG, "mirror_setting_error=${error.javaClass.simpleName}: ${error.message}")
+        }
+    }
+
+    /**
+     * Reads the desktop-mode device restriction property with `getprop`. The probe has no guest
+     * shell, so this line makes the property visible in the host's logcat capture.
+     */
+    private fun logDesktopModeRestriction() {
+        try {
+            val (code, output) = Shell.run("getprop", DESKTOP_MODE_RESTRICTION_PROPERTY)
+            val value = output.trim().ifEmpty { "<unset>" }
+            Log.i(
+                TAG,
+                "prop key=$DESKTOP_MODE_RESTRICTION_PROPERTY exit=$code value=$value",
+            )
+        } catch (error: Throwable) {
+            Log.i(TAG, "prop_error=${error.javaClass.simpleName}: ${error.message}")
         }
     }
 
