@@ -55,6 +55,7 @@ struct Args {
     handshake_attempts: u32,
     boot_timeout: u64,
     gpu_argument: Option<String>,
+    display_inputs: u32,
     x_display: Option<String>,
     disable_sandbox: bool,
     sensors: bool,
@@ -85,6 +86,7 @@ impl Args {
         let mut handshake_attempts: u32 = 3;
         let mut boot_timeout: u64 = 90;
         let mut gpu_argument = None;
+        let mut display_inputs = u32::from(cfg!(windows));
         let mut x_display = None;
         let mut disable_sandbox = false;
         let mut sensors = false;
@@ -130,6 +132,11 @@ impl Args {
                         .map_err(|_| "--boot-timeout needs seconds".to_owned())?;
                 }
                 "--gpu-argument" => gpu_argument = Some(value()?),
+                "--display-inputs" => {
+                    display_inputs = value()?
+                        .parse()
+                        .map_err(|_| "--display-inputs needs a number".to_owned())?;
+                }
                 "--x-display" => x_display = Some(value()?),
                 "--disable-sandbox" => disable_sandbox = true,
                 "--sensors" => sensors = true,
@@ -192,6 +199,7 @@ impl Args {
             handshake_attempts,
             boot_timeout,
             gpu_argument,
+            display_inputs,
             x_display,
             disable_sandbox,
             sensors,
@@ -351,9 +359,9 @@ async fn run_once(
         shared_dir: args.shared_dir.clone(),
         net: NetMode::Slirp,
         audio: args.audio,
-        // crosvm's Windows display window captures the keyboard and mouse, so the alpha needs no
-        // host-side input path.
-        display_input: cfg!(windows),
+        // crosvm's Windows display window captures the keyboard and mouse, and each guest scanout
+        // gets its own touchscreen so pointer events reach the matching display.
+        display_inputs: args.display_inputs,
     };
 
     if args.print_argv {

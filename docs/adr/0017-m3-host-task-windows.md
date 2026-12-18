@@ -28,8 +28,8 @@ The Task 2 contract therefore uses distinct initial window sizes to order the sc
    External CLI launches are not adopted in Task 2 and remain on the crosvm top-level windows until task reconciliation lands.
 8. The multi-touch device remains bound to display 0.
    Task 2 makes no claim about pointer input or focus on secondary displays; focus belongs to Task 3.
-9. `serapis-agent-protocol::window` and `WindowCommand` are deferred to the tasks that own resize, focus and close behaviour.
-   Task 2 adds only optional task-id parsing in the existing RPC envelope.
+9. `serapis-agent-protocol::window` and `WindowCommand` add `focusTask`/`WindowCommand::Focus` in Task 3; resize and close remain deferred to Tasks 4 and 5.
+   Task 2 added only optional task-id parsing in the existing RPC envelope.
 10. `WindowBridge` remains inside `guest/agent`.
     Extracting `guest/window-bridge` is deferred until a task needs a separate system app and its IPC path.
 
@@ -46,6 +46,6 @@ Extracting a second guest app was rejected because it adds signing, image and IP
 - `docs/reference/control-api.md` records the optional `task_id` and the shell-only launch limit.
 - `profiles/`, `LaunchSpec`, supervisor arguments and crosvm patches are unchanged.
 - The guest agent APK and system image must be rebuilt for the optional task id.
-- Task 3 must resolve secondary-display input routing.
+- Task 3 resolves secondary-display input routing and focus through [ADR-0018](0018-m3-focus-and-display-input.md).
 - Task 4 must replace the initial-size mapping with explicit resize ownership.
 - Task 5 must detach the host window and call `stopApp` rather than destroying the crosvm window.

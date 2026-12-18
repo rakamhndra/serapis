@@ -35,21 +35,25 @@ pub fn map_pointer(
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, TextEdit};
 use serapis_agent_protocol::rpc::{Method, Request, parse_launch_task_id};
+use serapis_agent_protocol::window::{FocusState, parse_focus_state};
 use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
 use serapis_core::state::State;
 
 use crate::native::Attachment;
-use crate::tasks::TaskRegistry;
+use crate::tasks::{FocusAction, FocusCoordinator, TaskRegistry};
 
 struct LaunchOutcome {
     package: String,
     display_id: u32,
     result: Result<Option<u64>, String>,
 }
+
+type FocusResult = Result<FocusState, String>;
+type PendingFocus = (Option<u64>, std::sync::mpsc::Receiver<FocusResult>);
 
 /// The shell app: a management window plus one native viewport per shell-launched task.
 #[derive(Debug)]
@@ -71,6 +75,10 @@ pub struct App {
     attached: HashMap<u64, Attachment>,
     attach_errors: HashMap<u64, String>,
     guest_windows: Option<Vec<isize>>,
+    focus: FocusCoordinator,
+    focus_pending: Option<PendingFocus>,
+    last_focus_poll: Instant,
+    last_foreground: Option<isize>,
 }
 
 impl Default for App {
@@ -96,6 +104,10 @@ impl App {
             attached: HashMap::new(),
             attach_errors: HashMap::new(),
             guest_windows: None,
+            focus: FocusCoordinator::default(),
+            focus_pending: None,
+            last_focus_poll: Instant::now(),
+            last_foreground: None,
         }
     }
 }
@@ -373,6 +385,144 @@ impl App {
         }
     }
 
+    fn dispatch_focus(&mut self, ctx: &egui::Context, task_id: Option<u64>) {
+        if self.focus_pending.is_some() {
+            return;
+        }
+        let control = self.control();
+        let request = serapis_cli::commands::focus_request(7, task_id);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = match serapis_cli::client::call(&control, &request) {
+                Ok(response) if response.ok => parse_focus_state(response.result.as_deref()),
+                Ok(response) => Err(response.error.unwrap_or_else(|| "focus failed".to_owned())),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = sender.send(result);
+            worker_ctx.request_repaint();
+        });
+        self.focus_pending = Some((task_id, receiver));
+    }
+
+    fn activate_task(&mut self, task_id: u64) {
+        let Some((host, guest)) = self
+            .registry
+            .task(task_id)
+            .and_then(|entry| entry.host_window.zip(entry.guest_window))
+        else {
+            return;
+        };
+        if let Err(error) = crate::native::activate_window(host, guest) {
+            let message = format!("cannot activate task {task_id}: {error}");
+            if self.message != message {
+                eprintln!("{message}");
+                self.message = message;
+            }
+        }
+    }
+
+    fn poll_focus(&mut self, ctx: &egui::Context) {
+        let outcome = match self
+            .focus_pending
+            .as_ref()
+            .map(|(_, receiver)| receiver.try_recv())
+        {
+            Some(Ok(outcome)) => outcome,
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => return,
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.focus_pending = None;
+                self.message = "the focus worker stopped before answering".to_owned();
+                return;
+            }
+        };
+        let (requested, _) = self.focus_pending.take().unwrap_or((None, {
+            let (_, receiver) = std::sync::mpsc::channel();
+            receiver
+        }));
+        match outcome {
+            Ok(state) => {
+                if let Some(task_id) = requested {
+                    if let Some(FocusAction::ActivateHost(task)) =
+                        self.focus.focus_confirmed(state.task_id)
+                    {
+                        self.activate_task(task);
+                    }
+                    if let Some(guest) = self
+                        .registry
+                        .task(task_id)
+                        .and_then(|entry| entry.guest_window)
+                    {
+                        if let Err(error) = crate::native::focus_child(guest) {
+                            eprintln!("keyboard focus handoff failed for task {task_id}: {error}");
+                        }
+                    }
+                } else {
+                    let host_changed = self.focus.host_task() != Some(state.task_id);
+                    if let Some(FocusAction::ActivateHost(task)) =
+                        self.focus.guest_reported(state.task_id, host_changed)
+                    {
+                        self.activate_task(task);
+                    }
+                }
+            }
+            Err(error) => {
+                let message = format!("focus sync failed: {error}");
+                if self.message != message {
+                    eprintln!("{message}");
+                    self.message = message;
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn sync_focus(&mut self, ctx: &egui::Context) {
+        self.poll_focus(ctx);
+        let foreground = crate::native::foreground_window();
+        if foreground != self.last_foreground && self.focus_pending.is_none() {
+            self.last_foreground = foreground;
+            if let Some(handle) = foreground {
+                let task = self
+                    .registry
+                    .tasks()
+                    .find(|entry| entry.host_window == Some(handle))
+                    .map(|entry| entry.task_id);
+                if let Some(task_id) = task {
+                    if let Some(FocusAction::SendFocus(target)) =
+                        self.focus.foreground_changed(task_id)
+                    {
+                        if let Some(guest) = self
+                            .registry
+                            .task(task_id)
+                            .and_then(|entry| entry.guest_window)
+                        {
+                            if let Err(error) = crate::native::focus_child(guest) {
+                                eprintln!(
+                                    "keyboard focus handoff failed for task {task_id}: {error}"
+                                );
+                            }
+                        }
+                        self.dispatch_focus(ctx, Some(target));
+                    }
+                }
+            }
+        }
+        let has_attached = self
+            .registry
+            .tasks()
+            .any(|entry| entry.state == crate::tasks::WindowState::Attached);
+        if has_attached {
+            if self.focus_pending.is_none()
+                && self.last_focus_poll.elapsed() >= Duration::from_millis(700)
+            {
+                self.last_focus_poll = Instant::now();
+                self.dispatch_focus(ctx, None);
+            }
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
     fn cleanup_tasks(&mut self) {
         for (_, attachment) in self.attached.drain() {
             if let Err(error) = attachment.detach() {
@@ -382,6 +532,9 @@ impl App {
         self.registry.clear();
         self.attach_errors.clear();
         self.guest_windows = None;
+        self.focus = FocusCoordinator::default();
+        self.focus_pending = None;
+        self.last_foreground = None;
     }
 
     fn shot(&mut self, ctx: &egui::Context) {
@@ -446,6 +599,7 @@ impl eframe::App for App {
         self.start_next_launch(ctx);
         let tasks = self.show_task_viewports(ctx);
         self.try_attach_pending(ctx, &tasks);
+        self.sync_focus(ctx);
         if self.launch_pending.is_some() || !self.launch_queue.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }

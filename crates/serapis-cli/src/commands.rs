@@ -102,6 +102,19 @@ fn valid_display_id(display: Option<u32>) -> Result<Option<u32>, String> {
     }
 }
 
+/// `focusTask` focuses a task, or queries the current focus when `task_id` is omitted.
+pub fn focus_request(id: u64, task_id: Option<u64>) -> Request {
+    let params = serapis_agent_protocol::window::WindowCommand::Focus { task_id }
+        .params()
+        .unwrap_or_else(|_| "{}".to_owned());
+    Request {
+        id,
+        method: Method::FocusTask,
+        params,
+        deadline_ms: TIMEOUT_MS,
+    }
+}
+
 /// `stopApp` takes the same dual key as `launchApp`, for the same backward compatibility.
 pub fn stop_request(id: u64, package: &str) -> Request {
     Request {
@@ -251,6 +264,18 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
                 );
             } else {
                 println!("launched {package}");
+            }
+            Ok(())
+        }
+        Command::App {
+            command: AppCommand::Focus { task_id },
+        } => {
+            let response = call(&path, &focus_request(6, *task_id)).map_err(from_client)?;
+            let result = payload(&response).map_err(Failure::general)?;
+            if cli.json {
+                println!("{result}");
+            } else {
+                println!("focus: {result}");
             }
             Ok(())
         }
@@ -885,6 +910,7 @@ fn run_session_start(cli: &Cli, displays: u32) -> Result<(), Failure> {
     if let Some(gpu) = gpu_argument(config.gpu_mode, displays) {
         command.arg("--gpu-argument").arg(gpu);
     }
+    command.arg("--display-inputs").arg(displays.to_string());
     let child = spawn_detached(&mut command).map_err(|error| {
         Failure::general(format!("cannot start {}: {error}", supervisor.display()))
     })?;

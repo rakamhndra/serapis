@@ -17,6 +17,7 @@ pub enum Method {
     InstallPackage,
     LaunchApp,
     StopApp,
+    FocusTask,
     GetScreenshot,
     SendTouch,
     SendKey,

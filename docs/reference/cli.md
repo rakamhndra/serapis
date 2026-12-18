@@ -17,7 +17,7 @@ serapis <group> <command> [options]
 | `status` | `status` | session state: stopped, booting, ready, doze, failed |
 | `session` | `start [--displays <N>]`, `stop` | VM and window lifecycle; `--displays` allocates 1-16 guest scanouts |
 | `container` | `start`, `stop`, `restart` | Android lifecycle inside the VM, without touching the window |
-| `app` | `list`, `install`, `uninstall`, `launch`, `stop`, `shot` | application operations |
+| `app` | `list`, `install`, `uninstall`, `launch`, `focus`, `stop`, `shot` | application operations |
 | `log` | `log` | stream `logcat` or the supervisor log |
 | `prop` | `prop` | read the active `androidboot.serapis_*` properties |
 | `image` | `list`, `verify`, `prune` | manage local images |
@@ -32,6 +32,7 @@ must be finished in M1, not M3.
 | `serapis app install <apk> --reinstall` | reinstall without rebooting the guest |
 | `serapis app shot <pkg> -o file.png` | capture the screen of a specific app |
 | `serapis app launch <pkg> [--display <id>] --wait-ready` | launch the app, optionally on a display id (default 0); `--wait-ready` is still a stub |
+| `serapis app focus [task_id]` | focus a task, or query the current focused task when the id is omitted |
 | `serapis app stop <pkg>` | stop the app's task and processes, leaving the package installed |
 | `serapis log --follow --level warn` | stream logs without opening the UI |
 | `serapis status --json` | machine output, for scripts |

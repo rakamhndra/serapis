@@ -15,6 +15,18 @@ class AgentService : Service() {
         val hvc4 = File("/dev/hvc4")
         makeRaw(hvc3)
         makeRaw(hvc4)
+        thread(name = "serapis-input-bind", isDaemon = true) {
+            repeat(60) {
+                val bound = try {
+                    WindowBridge.bindTouchscreens(applicationContext)
+                } catch (error: Throwable) {
+                    Log.i(WindowBridge.TAG, "touch_bind_error=${error.javaClass.simpleName}: ${error.message}")
+                    0
+                }
+                if (bound > 0) return@thread
+                Thread.sleep(1000)
+            }
+        }
         thread(name = "serapis-hvc3", isDaemon = true) {
             HvcServer(hvc3, Commands(applicationContext)).run()
         }

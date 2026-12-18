@@ -47,6 +47,19 @@ without editing `0001`.
 
 It applies on top of the `0001` tree and not on the pristine pin.
 
+## `0003-windows-per-scanout-touch-device.patch`
+
+| Item | Value |
+|---|---|
+| crosvm pin | `80376d9fc557e3d6a43de84f43a93e49e535d5dd` |
+| base patch | `0002-windows-multi-display.patch` |
+| size | 1,682 B |
+| diff stat | 1 file, `+10/-12` |
+| license | BSD-3-Clause, matching crosvm |
+| decision | [ADR-0018](../../docs/adr/0018-m3-focus-and-display-input.md) |
+
+This delta applies after `0002`. For every multi-touch device index it derives missing width and height from the matching GPU display parameters instead of using 1280x1024 for indices above 0.
+
 ## Apply
 
 ```text
@@ -55,6 +68,8 @@ git -C <crosvm-dir> apply --check <repo>/tools/crosvm/0001-windows-2d-presenter-
 git -C <crosvm-dir> apply <repo>/tools/crosvm/0001-windows-2d-presenter-followup.patch
 git -C <crosvm-dir> apply --check <repo>/tools/crosvm/0002-windows-multi-display.patch
 git -C <crosvm-dir> apply <repo>/tools/crosvm/0002-windows-multi-display.patch
+git -C <crosvm-dir> apply --check <repo>/tools/crosvm/0003-windows-per-scanout-touch-device.patch
+git -C <crosvm-dir> apply <repo>/tools/crosvm/0003-windows-per-scanout-touch-device.patch
 ```
 
 `0001` touches `gpu_display/src/gpu_display_win/mod.rs` and `gpu_display/src/gpu_display_win/surface.rs`.
