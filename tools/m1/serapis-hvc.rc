@@ -5,13 +5,6 @@
 # evidence for this rule is docs/evidence/2026-12-08-track-a-guest-agent.md.
 #
 # Installed as /system/etc/init/serapis-hvc.rc by tools/m1/build-agent-image.sh.
-# DesktopModeHelper.ENFORCE_DEVICE_RESTRICTIONS is a static final read from this property when the class loads in system_server.
-# Setting it in on post-fs-data lands before zygote starts, and after /data is mounted so the persist write sticks.
-# With device restrictions off, SecondaryDisplayPolicy stops forcing mirror_built_in_display and display 2 can host tasks.
-# Evidence: docs/evidence/2026-12-18-m3-window-bridge-desktop-mode.md.
-
-on post-fs-data
-    setprop persist.wm.debug.desktop_mode_enforce_device_restrictions 0
 
 on boot
     chmod 0666 /dev/hvc3

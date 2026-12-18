@@ -47,7 +47,7 @@ Single-monitor and IME are not established, and one run degraded to 60-100 ms pe
 
 The Task 1 prototype ran on 2026-12-17 and hit the guest fast-fail: two `CROSVM_1` windows appear (720x1080 and 536x960) and the guest sees displays 0 and 2, but `SecondaryDisplayPolicy` forces `mirror_built_in_display` on for built-in secondary displays when desktop mode is unsupported on the internal display, so display 2 is a mirror with `canHostTasks=false` and `ActivityTaskManager` refuses `launchDisplayId=2` ([evidence](../evidence/2026-12-17-m3-window-bridge.md)).
 On 2026-12-18 the `persist.wm.debug.desktop_mode_enforce_device_restrictions=0` attempt made `LogicalDisplay 2` report `canHostTasks=true` and `ActivityTaskManager` accepted and displayed `com.android.settings` on display 2, but WMShell's `DesksController.createDesk` then asked for a freeform root task (`windowingMode=5`) on display 0, which the image rejects, so `com.android.systemui` crash-looped and the windows showed neither Settings nor home ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-mode.md)).
-Task 1 is not complete; the next step needs a guest configuration that can host the freeform desk desktop mode creates, or keeps the desktop-mode shell path off the internal display, recorded in [ADR-0016](../adr/0016-m3-window-bridge-prototype.md).
+Task 1 is not complete. The property change was reverted after this result, so the image keeps its safe stock mirroring behaviour; the next attempt needs a guest configuration that can host the freeform desk desktop mode creates, or keeps the desktop-mode shell path off the internal display, recorded in [ADR-0016](../adr/0016-m3-window-bridge-prototype.md).
 
 ## 2. What gets built
 

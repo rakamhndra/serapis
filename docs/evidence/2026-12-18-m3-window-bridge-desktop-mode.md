@@ -233,3 +233,4 @@ The `<crosvm-dir>` tree was reset to `80376d9` with a clean status and its `targ
 | Date | Change |
 |---|---|
 | 2026-12-18 | First entry. `on post-fs-data` sets `persist.wm.debug.desktop_mode_enforce_device_restrictions=0`; display 2 gets `canHostTasks=true` and Settings launches on display 2, but WMShell's freeform desk creation on display 0 crashes SystemUI in a loop and the windows do not show Settings or home; fast-fail at the next layer. |
+| 2026-12-18 | The property block was reverted from `tools/m1/serapis-hvc.rc`; the property remains a rejected mechanism because of the display 0 crash loop. |

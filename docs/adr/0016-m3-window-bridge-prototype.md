@@ -70,6 +70,8 @@ Rejected alternatives:
 
 Task 1 stays blocked: lifting the guest mirror policy is necessary but not sufficient until the image can host the freeform desk that desktop mode creates, or the desktop-mode shell path is kept off the internal display.
 
+The rc change was reverted after this result, so the property stays a rejected mechanism.
+
 ## Consequences
 
 - `docs/reference/control-api.md` records `display_id?` on `launchApp`, and `docs/reference/cli.md` records `--display <id>` on `app launch`.
