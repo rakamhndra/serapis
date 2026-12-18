@@ -129,6 +129,8 @@ def main() -> int:
                         help="the injected agent APK; its hash identifies the agent build")
     parser.add_argument("--file-contexts", type=Path, default=None,
                         help="the SELinux file contexts used by mkfs.erofs")
+    parser.add_argument("--overlay-apk", type=Path, default=None,
+                        help="the static desktop-mode RRO APK injected into the image")
     parser.add_argument("--build-id", default=None,
                         help="the AOSP CI build id the image set came from")
     parser.add_argument("--ci-branch", default=None,
@@ -154,7 +156,11 @@ def main() -> int:
     # The agent payload and the SELinux contexts end up inside system_new.img, so an auditor has
     # to be able to name them without trusting the build log.
     payload = {}
-    for label, path in (("agent_apk", args.apk), ("file_contexts", args.file_contexts)):
+    for label, path in (
+        ("agent_apk", args.apk),
+        ("file_contexts", args.file_contexts),
+        ("desktop_mode_overlay", args.overlay_apk),
+    ):
         if path is not None:
             if not path.is_file():
                 raise SystemExit(f"missing {label}: {path}")
