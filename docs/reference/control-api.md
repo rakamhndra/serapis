@@ -67,7 +67,7 @@ This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreens
 | `listPackages` | `include_system: bool` | list of `package_name`, `label`, `version_name`, `icon_png` |
 | `installPackage` | stream `apk`, `replace: bool` (M1 uses `begin`, `chunk`, `commit`) | `package_name`, `success`, `failure_reason` (M1 returns `success`, `output`) |
 | `uninstallPackage` | `package_name` | `ok` |
-| `launchApp` | `package_name`, `activity?`, `display_id?` | `task_id`, `surface_id` (M1 returns `ok`) |
+| `launchApp` | `package_name`, `activity?`, `display_id?` | `task_id?`; omitted or legacy `"ok"` when no task id is available |
 | `stopApp` | `package_name` | `ok` |
 | `listTasks` | none | list of `task_id`, `package_name`, `surface_id`, `state` |
 | `resizeTask` | `task_id`, `width`, `height`, `dpi` | `surface_id` |
@@ -83,6 +83,11 @@ This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreens
 
 `getScreenshot` is required from M1: it is the only way to verify results in CI without human
 eyes.
+
+[ADR-0017](../adr/0017-m3-host-task-windows.md) makes `launchApp` return an optional `task_id` for Task 2 while keeping legacy `"ok"` compatible.
+Task 2 registers only launches initiated by the shell; external CLI launches remain on crosvm's top-level windows.
+The fixed scanout pool is selected by `session start --displays <N>`.
+Secondary-display pointer input and focus are deferred to Task 3.
 
 ### Input
 

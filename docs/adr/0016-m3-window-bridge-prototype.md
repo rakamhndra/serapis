@@ -21,7 +21,7 @@ The guest agent is already a platform-signed system app (`sharedUserId="android.
 1. **Scanout N is host window N.** The guest treats each virtio-gpu scanout as a display, and scanout 0 stays the Android default display.
 2. **`launchApp` gains an optional `display_id`.** The parameter defaults to 0, so an absent `display_id` leaves the request identical to the legacy shape.
 3. **`serapis app launch <pkg> --display <id>`** is the CLI counterpart; the flag is omitted for the default display.
-4. **The WindowBridge prototype lives inside `guest/agent` as `WindowBridge.kt`.** The class stays separable so Task 2 can extract it into `guest/window-bridge` when `WindowCommand` lands.
+4. **The WindowBridge prototype lives inside `guest/agent` as `WindowBridge.kt`.** The class stays separable so Task 2 can extract it into `guest/window-bridge` when `WindowCommand` lands. [ADR-0017](0017-m3-host-task-windows.md) keeps it inside `guest/agent` for Task 2 and defers extraction with `WindowCommand`.
 5. **The prototype logs its display and surface experiments** under the logcat tag `WINDOWBRIDGE`; the hand-over and mirror probes are diagnostic only and change no app-visible state.
 6. **A multi-display session for the prototype is started through the existing external-supervisor pattern.** The supervisor's `--gpu-argument` carries the two-display value and the documented `--control` path is used, so no `session start` option and no `LaunchSpec` change are made.
 
@@ -118,7 +118,7 @@ The Task 1 vertical slice (one app in a separate window) is met.
 
 - `docs/reference/control-api.md` records `display_id?` on `launchApp`, and `docs/reference/cli.md` records `--display <id>` on `app launch`.
 - `serapis-cli::launch_request` carries `display_id` only when asked, so existing agents and tests keep the old parameter shape.
-- `WindowCommand` in `serapis-agent-protocol::window`, the `TaskRegistry`, dynamic eframe windows and the product-level multi-display configuration are deferred to Task 2.
+- `WindowCommand` in `serapis-agent-protocol::window`, the `TaskRegistry`, dynamic eframe windows and the product-level multi-display configuration are deferred to Task 2; [ADR-0017](0017-m3-host-task-windows.md) records the Task 2 decisions and defers `WindowCommand` to the tasks that own resize, focus and close.
 - The crosvm multi-display change is archived out of tree as `tools/crosvm/0002-windows-multi-display.patch` in addition to `0001`, and goes upstream under design decision L8 (`b/332910955`).
 - `getScreenshot` stays on the default display; the scanout-1 content is checked from the host window capture.
 - Task 1 completion evidence (one app in a separate window) was not met on the stock phone image; the product_a RRO plus the host-side swipe unlock closed it on 2026-12-18, with Task 2 no longer blocked on the guest desktop-mode restriction.

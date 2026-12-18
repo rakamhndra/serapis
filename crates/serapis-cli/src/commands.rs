@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::cli::MAX_DISPLAYS;
 use base64::Engine;
 use serapis_agent_protocol::rpc::{Method, Request, Response};
 use serapis_core::error::AppError;
@@ -178,19 +179,19 @@ const CONTROL_FILE: &str = "control.sock";
 #[cfg(windows)]
 const CONTROL_FILE: &str = serapis_core::control::CONTROL_ENDPOINT_FILE;
 
+/// The control endpoint inside one data dir.
+pub fn control_path_for_data_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(CONTROL_FILE)
+}
+
 pub fn control_path(cli: &Cli) -> PathBuf {
     if let Some(path) = &cli.control {
         return path.clone();
     }
     if let Some(data) = &cli.data_dir {
-        return data.join(CONTROL_FILE);
+        return control_path_for_data_dir(data);
     }
-    default_data_dir().join(CONTROL_FILE)
-}
-
-/// The default control endpoint under the default data dir (the shell has no CLI to parse).
-pub fn default_control_path() -> PathBuf {
-    default_data_dir().join(CONTROL_FILE)
+    control_path_for_data_dir(&default_data_dir())
 }
 
 /// The default data dir for this OS.
@@ -220,8 +221,8 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
     match &cli.command {
         Command::Status => run_status(cli),
         Command::Session {
-            command: SessionCommand::Start,
-        } => run_session_start(cli),
+            command: SessionCommand::Start { displays },
+        } => run_session_start(cli, *displays),
         Command::Session {
             command: SessionCommand::Stop,
         } => run_session_stop(cli, &path),
@@ -817,7 +818,7 @@ pub fn spawn_detached(command: &mut ProcessCommand) -> std::io::Result<std::proc
 }
 
 /// `session start`: read the config, spawn the supervisor detached, and wait for the VM to be up.
-fn run_session_start(cli: &Cli) -> Result<(), Failure> {
+fn run_session_start(cli: &Cli, displays: u32) -> Result<(), Failure> {
     let dir = data_dir(cli);
     let config_file = config_path(&dir);
     let config = SessionConfig::read(&config_file).map_err(|error| {
@@ -829,6 +830,8 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
             ),
         )
     })?;
+    validate_displays(config.gpu_mode, displays)
+        .map_err(|reason| Failure::new(AppError::Incompatible, reason))?;
 
     let supervisor = supervisor_binary()?;
     let crosvm = resolve_binary("SERAPIS_CROSVM", "crosvm.exe", "crosvm")?;
@@ -879,7 +882,7 @@ fn run_session_start(cli: &Cli) -> Result<(), Failure> {
     #[cfg(unix)]
     command.arg("--sensors-host").arg(&sensors_host);
 
-    if let Some(gpu) = gpu_argument(config.gpu_mode) {
+    if let Some(gpu) = gpu_argument(config.gpu_mode, displays) {
         command.arg("--gpu-argument").arg(gpu);
     }
     let child = spawn_detached(&mut command).map_err(|error| {
@@ -1140,13 +1143,45 @@ fn sibling_binary(name: &str) -> Result<PathBuf, Failure> {
     Ok(dir.join(name))
 }
 
-/// The `--gpu` value for a mode; `None` means no `--gpu-argument`.
-fn gpu_argument(mode: GpuMode) -> Option<String> {
-    match mode {
-        GpuMode::Host => Some("displays=[[mode=windowed[720,1280]]],backend=gfxstream".to_owned()),
-        GpuMode::None => None,
-        GpuMode::Guest => Some("displays=[[mode=windowed[720,1280]]],backend=2d".to_owned()),
+/// Reject a display pool the chosen GPU mode cannot host before the supervisor starts.
+fn validate_displays(mode: GpuMode, displays: u32) -> Result<(), String> {
+    if displays == 0 || displays > MAX_DISPLAYS {
+        return Err(format!("--displays must be between 1 and {MAX_DISPLAYS}"));
     }
+    if displays > 1 && mode != GpuMode::Guest {
+        let current = match mode {
+            GpuMode::Host => "host",
+            GpuMode::Guest => "guest",
+            GpuMode::None => "none",
+        };
+        return Err(format!(
+            "--displays above 1 requires gpu_mode = \"guest\" in the session config (current: {current})"
+        ));
+    }
+    Ok(())
+}
+
+/// The `--gpu` value for a mode; `None` means no `--gpu-argument`.
+fn gpu_argument(mode: GpuMode, displays: u32) -> Option<String> {
+    let backend = match mode {
+        GpuMode::Host => "gfxstream",
+        GpuMode::Guest => "2d",
+        GpuMode::None => return None,
+    };
+    // This ordering is a cross-crate contract with `guest_windows_by_area` in
+    // `serapis-vmm-control`: scanout 0 is the largest client area and each later scanout is
+    // strictly smaller, so the shell's descending-area list indexes the same scanout number.
+    let count = usize::try_from(displays).unwrap_or(1).max(1);
+    let mut windows = Vec::with_capacity(count);
+    for index in 0..count {
+        let width = 720_i32 - i32::try_from(index).unwrap_or(0).saturating_mul(20);
+        let height = 1280_i32 - i32::try_from(index).unwrap_or(0).saturating_mul(40);
+        windows.push(format!("[mode=windowed[{width},{height}]]"));
+    }
+    Some(format!(
+        "displays=[{}],backend={backend}",
+        windows.join(",")
+    ))
 }
 
 /// `getScreenshot` returns the base64 PNG in the response `result` string.
@@ -1164,14 +1199,43 @@ mod tests {
     #[test]
     fn the_gpu_argument_matches_the_mode() {
         assert_eq!(
-            gpu_argument(GpuMode::Guest).as_deref(),
+            gpu_argument(GpuMode::Guest, 1).as_deref(),
             Some("displays=[[mode=windowed[720,1280]]],backend=2d")
         );
         assert_eq!(
-            gpu_argument(GpuMode::Host).as_deref(),
+            gpu_argument(GpuMode::Host, 1).as_deref(),
             Some("displays=[[mode=windowed[720,1280]]],backend=gfxstream")
         );
-        assert_eq!(gpu_argument(GpuMode::None), None);
+        assert_eq!(gpu_argument(GpuMode::None, 1), None);
+    }
+
+    #[test]
+    fn multiple_guest_displays_have_distinct_initial_sizes() {
+        let argument = gpu_argument(GpuMode::Guest, 3).expect("three guest displays");
+        assert_eq!(
+            argument,
+            "displays=[[mode=windowed[720,1280]],[mode=windowed[700,1240]],[mode=windowed[680,1200]]],backend=2d"
+        );
+    }
+
+    #[test]
+    fn a_display_pool_above_the_crosvm_limit_is_rejected() {
+        assert!(validate_displays(GpuMode::Guest, 1).is_ok());
+        assert!(validate_displays(GpuMode::Guest, 16).is_ok());
+        assert!(validate_displays(GpuMode::Guest, 0).is_err());
+        assert!(validate_displays(GpuMode::Guest, 17).is_err());
+        assert!(validate_displays(GpuMode::Host, 1).is_ok());
+        assert!(validate_displays(GpuMode::None, 1).is_ok());
+        assert!(validate_displays(GpuMode::Host, 2).is_err());
+        assert!(validate_displays(GpuMode::None, 2).is_err());
+    }
+
+    #[test]
+    fn the_control_path_follows_the_shell_data_dir() {
+        use clap::Parser;
+        let dir = PathBuf::from("custom-data");
+        let cli = Cli::try_parse_from(["serapis", "--data-dir", "custom-data", "status"]).unwrap();
+        assert_eq!(control_path(&cli), control_path_for_data_dir(&dir));
     }
 
     #[test]

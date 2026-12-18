@@ -49,6 +49,40 @@ pub struct Response {
     pub result: Option<String>,
 }
 
+/// Reads the optional `task_id` returned by `launchApp`.
+///
+/// The guest returns `result` as a JSON string that may contain either the legacy `ok` value or a
+/// JSON object with `task_id`; the supervisor path may also expose that object directly. A legacy
+/// value maps to `None`, while a malformed numeric field is an error so callers do not silently
+/// lose a task identity.
+pub fn parse_launch_task_id(result: Option<&str>) -> Result<Option<u64>, String> {
+    let Some(raw) = result else {
+        return Ok(None);
+    };
+    let outer: serde_json::Value =
+        serde_json::from_str(raw).map_err(|error| format!("invalid launch result: {error}"))?;
+    let object = match outer {
+        serde_json::Value::Object(map) => Some(map),
+        serde_json::Value::String(inner) => match serde_json::from_str::<serde_json::Value>(&inner)
+        {
+            Ok(serde_json::Value::Object(map)) => Some(map),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(map) = object else {
+        return Ok(None);
+    };
+    match map.get("task_id") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => match value.as_u64() {
+            Some(0) => Ok(None),
+            Some(task_id) => Ok(Some(task_id)),
+            None => Err("launch result task_id must be a positive integer".to_owned()),
+        },
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {
     #[error("invalid frame: {0}")]

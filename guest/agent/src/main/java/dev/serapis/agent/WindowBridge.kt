@@ -61,8 +61,16 @@ object WindowBridge {
         }
     }
 
+    /** The launch result string; a missing task id keeps the legacy `ok` value. */
+    fun launchResult(taskId: Int?): String {
+        if (taskId == null || taskId <= 0) {
+            return "ok"
+        }
+        return "{\"task_id\":$taskId}"
+    }
+
     /** Launch [intent] on [displayId]; display 0 uses the agent's original default path. */
-    fun launch(context: Context, intent: Intent, displayId: Int) {
+    fun launch(context: Context, intent: Intent, displayId: Int): Int? {
         val packageName = intent.component?.packageName ?: intent.`package` ?: ""
         if (displayId != 0) {
             logMirrorSetting(context)
@@ -71,8 +79,9 @@ object WindowBridge {
         logDisplays(context)
         if (displayId == 0) {
             context.startActivity(intent)
-            Log.i(TAG, "launched display=0 package=$packageName")
-            return
+            val taskId = awaitRunningTaskId(context, packageName)
+            Log.i(TAG, "launched display=0 package=$packageName task=${taskId ?: "none"}")
+            return taskId
         }
         val taskId = runningTaskId(context, packageName)
         Log.i(TAG, "launch display=$displayId package=$packageName existing_task=${taskId ?: "none"}")
@@ -81,7 +90,7 @@ object WindowBridge {
             val moved = tryHandover(taskId, displayId)
             Log.i(TAG, "handover_result moved=$moved")
             if (moved) {
-                return
+                return taskId
             }
             Log.i(TAG, "mirror_attempt source=0 target=$displayId")
             val mirrored = tryMirror(displayId)
@@ -92,7 +101,9 @@ object WindowBridge {
             val options = ActivityOptions.makeBasic()
             options.setLaunchDisplayId(displayId)
             context.startActivity(intent, options.toBundle())
-            Log.i(TAG, "launched display=$displayId package=$packageName")
+            val launched = awaitRunningTaskId(context, packageName)
+            Log.i(TAG, "launched display=$displayId package=$packageName task=${launched ?: "none"}")
+            return launched
         } catch (error: Throwable) {
             Log.i(TAG, "launch_error display=$displayId ${error.javaClass.simpleName}: ${error.message}")
             // `am start --display` is the fallback path when the framework call is refused.
@@ -107,12 +118,25 @@ object WindowBridge {
                 if (code == 0 && !output.contains("Error", ignoreCase = true) &&
                     !output.contains("Exception", ignoreCase = true)
                 ) {
-                    Log.i(TAG, "launched display=$displayId package=$packageName via am")
-                    return
+                    val launched = awaitRunningTaskId(context, packageName)
+                    Log.i(TAG, "launched display=$displayId package=$packageName task=${launched ?: "none"} via am")
+                    return launched
                 }
             }
             throw IllegalStateException("cannot launch $packageName on display $displayId", error)
         }
+    }
+
+    /** Android creates the task asynchronously, so allow a short bounded settle before answering. */
+    private fun awaitRunningTaskId(context: Context, packageName: String): Int? {
+        repeat(10) {
+            val taskId = runningTaskId(context, packageName)
+            if (taskId != null) {
+                return taskId
+            }
+            Thread.sleep(100)
+        }
+        return null
     }
 
     /**

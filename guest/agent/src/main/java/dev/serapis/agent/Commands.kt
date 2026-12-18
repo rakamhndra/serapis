@@ -64,8 +64,8 @@ class Commands(private val context: Context) {
         } else {
             null
         }
-        Shell.launch(context, name, displayId)
-        return Json.result(request.id, "ok")
+        val taskId = Shell.launch(context, name, displayId)
+        return Json.result(request.id, WindowBridge.launchResult(taskId))
     }
 
     /** Stops the app; the package stays installed, so `app list` still reports it. */

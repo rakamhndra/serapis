@@ -25,6 +25,17 @@ class WindowBridgeTest {
     }
 
     @Test
+    fun a_missing_task_id_keeps_the_legacy_ok_result() {
+        assertEquals("ok", WindowBridge.launchResult(null))
+        assertEquals("ok", WindowBridge.launchResult(0))
+    }
+
+    @Test
+    fun a_launch_result_carries_the_positive_task_id() {
+        assertEquals("{\"task_id\":42}", WindowBridge.launchResult(42))
+    }
+
+    @Test
     fun an_invalid_display_id_is_rejected() {
         assertThrows(IllegalArgumentException::class.java) { WindowBridge.parseDisplayId(-1) }
         assertThrows(IllegalArgumentException::class.java) { WindowBridge.parseDisplayId("two") }
