@@ -22,7 +22,10 @@
 #                       size of super.img, so point it at the roomiest volume
 #   --keep-work         keep the scratch tree for inspection instead of deleting it
 #   --overlay-apk APK   static framework RRO APK installed at
-#                       /system/overlay/SerapisDesktopMode/SerapisDesktopMode.apk
+#                       /product/overlay/SerapisDesktopMode/SerapisDesktopMode.apk
+#
+# The script always repacks product_a into product_new.img from the extracted tree and its
+# product_file_contexts; --overlay-apk installs the RRO APK into that tree before the repack.
 #   --file-contexts F   SELinux plat_file_contexts; defaults to the one inside the extracted
 #                       system_a and is copied into --out so its hash stays verifiable
 #   --build-id ID       AOSP CI build id, recorded in artifacts.json
@@ -233,15 +236,17 @@ for pair in "scratch:$WORK_ROOT:$SCRATCH_KB" "output:$OUT:$OUTPUT_KB"; do
 done
 WORK="$(mktemp -d "$WORK_ROOT/serapis-agent.XXXXXX")"
 cleanup() {
-    if mountpoint -q "$WORK/orig" 2>/dev/null; then
-        # Deleting a tree under a live loop mount walks the mounted filesystem and leaves the
-        # loop device attached, so an unmount failure stops the removal instead.
-        if ! umount "$WORK/orig"; then
-            printf 'warning: could not unmount %s; keeping the work dir\n' "$WORK/orig" >&2
-            printf '         resolve it, then remove %s by hand\n' "$WORK" >&2
-            return
+    for mnt in "$WORK/orig" "$WORK/product_orig"; do
+        if mountpoint -q "$mnt" 2>/dev/null; then
+            # Deleting a tree under a live loop mount walks the mounted filesystem and leaves the
+            # loop device attached, so an unmount failure stops the removal instead.
+            if ! umount "$mnt"; then
+                printf 'warning: could not unmount %s; keeping the work dir\n' "$mnt" >&2
+                printf '         resolve it, then remove %s by hand\n' "$WORK" >&2
+                return
+            fi
         fi
-    fi
+    done
     if [ "$KEEP_WORK" -eq 1 ]; then
         info "work dir kept: $WORK"
     else
@@ -269,19 +274,34 @@ case "$SYSTEM_LINE" in
     *) die "system_a is not a single linear extent: $SYSTEM_LINE" ;;
 esac
 
-# `system_ext_a` and `product_a` are only read in step 6 for their AVB descriptors. Checking the
-# list here turns a missing partition into a seconds-long failure instead of a wasted build.
-for part in system_ext_a product_a; do
-    grep -Eq "^${part}[[:space:]]" "$WORK/lp-list.txt" ||
-        die "$part not found in the LP metadata; this image set cannot be used"
-done
+PRODUCT_LINE="$(grep -E '^product_a[[:space:]]' "$WORK/lp-list.txt" || true)"
+[ -n "$PRODUCT_LINE" ] || die "product_a not found in the LP metadata"
+info "   $PRODUCT_LINE"
+PRODUCT_SIZE="$(awk '{print $2}' <<<"$PRODUCT_LINE")"
+PRODUCT_SECTOR="$(sed -n 's/.*first=(type=[0-9]*, sector=\([0-9]*\).*/\1/p' <<<"$PRODUCT_LINE")"
+[ -n "$PRODUCT_SIZE" ] && [ -n "$PRODUCT_SECTOR" ] || die "cannot parse product_a geometry"
+# The repacked product image replaces the whole partition, so product_a must be one linear extent.
+case "$PRODUCT_LINE" in
+    *"extents=1 "*"type=0,"*) : ;;
+    *) die "product_a is not a single linear extent: $PRODUCT_LINE" ;;
+esac
 
-info "== 3/6 extract system_a and copy the tree"
+# `system_ext_a` is only read in step 6 for its AVB descriptor. Checking the list here turns a
+# missing partition into a seconds-long failure instead of a wasted build.
+grep -Eq '^system_ext_a[[:space:]]' "$WORK/lp-list.txt" ||
+    die "system_ext_a not found in the LP metadata; this image set cannot be used"
+
+info "== 3/6 extract system_a and product_a and copy the trees"
 python3 "$LP_TOOL" "$WORK/super.raw" --extract system_a --out "$WORK/system_a.img"
 mkdir -p "$WORK/orig" "$WORK/system_root"
 mount -o loop,ro "$WORK/system_a.img" "$WORK/orig"
 cp -a "$WORK/orig/." "$WORK/system_root/"
 umount "$WORK/orig"
+python3 "$LP_TOOL" "$WORK/super.raw" --extract product_a --out "$WORK/product_a.img"
+mkdir -p "$WORK/product_orig" "$WORK/product_root"
+mount -o loop,ro "$WORK/product_a.img" "$WORK/product_orig"
+cp -a "$WORK/product_orig/." "$WORK/product_root/"
+umount "$WORK/product_orig"
 
 info "== 4/6 inject the agent and its device rule"
 # Create the target directories explicitly. `install -D` derives a new directory's mode from the
@@ -299,12 +319,13 @@ install -D -m 0644 "$REPO_ROOT/tools/m1/serapis-hvc.rc" \
     "$WORK/system_root/system/etc/init/serapis-hvc.rc"
 
 if [ -n "$OVERLAY_APK" ]; then
-    # The static RRO lives in /system/overlay; both modes are pinned so the overlay manager can
-    # traverse the directory and read the APK regardless of the build host umask.
-    info "   warning: /system/overlay is not scanned on Android 17 (containsOverlay=false); this overlay is a no-op (see docs/adr/0016-m3-window-bridge-prototype.md)"
-    install -d -m 0755 "$WORK/system_root/system/overlay/SerapisDesktopMode"
-    chmod 0755 "$WORK/system_root/system/overlay/SerapisDesktopMode"
-    install -D -m 0644 "$OVERLAY_APK" "$WORK/system_root/system/overlay/SerapisDesktopMode/SerapisDesktopMode.apk"
+    # Android 17 only scans the vendor, odm, oem, product and system_ext overlay folders, so the
+    # static RRO goes on product_a. Both modes are pinned so the overlay manager can traverse the
+    # directory and read the APK regardless of the build host umask.
+    install -d -m 0755 "$WORK/product_root/overlay"
+    install -d -m 0755 "$WORK/product_root/overlay/SerapisDesktopMode"
+    chmod 0755 "$WORK/product_root/overlay" "$WORK/product_root/overlay/SerapisDesktopMode"
+    install -D -m 0644 "$OVERLAY_APK" "$WORK/product_root/overlay/SerapisDesktopMode/SerapisDesktopMode.apk"
 fi
 
 if [ -z "$SELINUX_CONTEXTS" ]; then
@@ -336,7 +357,21 @@ info "   system_new.img is $CUR_SIZE bytes, partition holds $PARTITION_SIZE"
 [ "$CUR_SIZE" -le "$PARTITION_SIZE" ] ||
     die "system_new.img is $CUR_SIZE bytes and does not fit the $PARTITION_SIZE-byte partition"
 
-info "== 6/6 add the AVB hashtree and re-sign vbmeta_system"
+# Stock product_a carries its own file contexts and an empty erofs volume name, so the product
+# repack uses the extracted contexts and runs mkfs.erofs without -L.
+PRODUCT_CONTEXTS="$WORK/product_root/etc/selinux/product_file_contexts"
+[ -f "$PRODUCT_CONTEXTS" ] ||
+    die "no product_file_contexts inside the extracted product_a"
+mkfs.erofs -b "$BLOCK_SIZE" -z "$COMPRESSION" \
+    -T "$FIXED_MTIME" --all-time -U clear \
+    --file-contexts="$PRODUCT_CONTEXTS" \
+    "$OUT/product_new.img" "$WORK/product_root"
+PRODUCT_CUR_SIZE="$(stat -c %s "$OUT/product_new.img")"
+info "   product_new.img is $PRODUCT_CUR_SIZE bytes, partition holds $PRODUCT_SIZE"
+[ "$PRODUCT_CUR_SIZE" -le "$PRODUCT_SIZE" ] ||
+    die "product_new.img is $PRODUCT_CUR_SIZE bytes and does not fit the $PRODUCT_SIZE-byte partition"
+
+info "== 6/6 add the AVB hashtrees and re-sign vbmeta_system"
 # --salt is mandatory here: avbtool's default is /dev/urandom (see `--salt` help and the
 # `add_hashtree_footer` branch in avbtool.py), which would change the image every run.
 avbtool add_hashtree_footer \
@@ -349,9 +384,17 @@ avbtool add_hashtree_footer \
     --rollback_index "$ROLLBACK" \
     --do_not_generate_fec
 
-for f in system_ext_a product_a; do
-    python3 "$LP_TOOL" "$WORK/super.raw" --extract "$f" --out "$WORK/$f.img" >/dev/null
-done
+avbtool add_hashtree_footer \
+    --image "$OUT/product_new.img" \
+    --partition_name product \
+    --partition_size "$PRODUCT_SIZE" \
+    --hash_algorithm sha256 \
+    --salt "$SALT" \
+    --block_size "$BLOCK_SIZE" \
+    --rollback_index "$ROLLBACK" \
+    --do_not_generate_fec
+
+python3 "$LP_TOOL" "$WORK/super.raw" --extract system_ext_a --out "$WORK/system_ext_a.img" >/dev/null
 
 avbtool make_vbmeta_image \
     --output "$OUT/vbmeta_system.img" \
@@ -361,7 +404,7 @@ avbtool make_vbmeta_image \
     --flags 0 \
     --include_descriptors_from_image "$WORK/system_ext_a.img" \
     --include_descriptors_from_image "$OUT/system_new.img" \
-    --include_descriptors_from_image "$WORK/product_a.img"
+    --include_descriptors_from_image "$OUT/product_new.img"
 
 # The GPT partition maps the whole 64 KiB slot; a short file makes reads fail. `truncate` would
 # also silently cut a longer file, dropping descriptors or the signature, so refuse that first.
@@ -372,8 +415,14 @@ truncate -s 65536 "$OUT/vbmeta_system.img"
 
 # Verify before hand-off: the Codespace is deleted by the README checklist, so a wrong key or a
 # rollback index that disagrees with the stock image would only surface as a guest that will not
-# boot, with nothing left to debug. Both checks are cheap.
-avbtool verify_image --image "$OUT/vbmeta_system.img" >/dev/null ||
+# boot, with nothing left to debug. Both checks are cheap. `avbtool verify_image` resolves the
+# sibling partition images beside the vbmeta file, so stage aliases for the three descriptors.
+mkdir -p "$WORK/verify"
+ln -sf "$OUT/system_new.img" "$WORK/verify/system.img"
+ln -sf "$OUT/product_new.img" "$WORK/verify/product.img"
+ln -sf "$WORK/system_ext_a.img" "$WORK/verify/system_ext.img"
+cp "$OUT/vbmeta_system.img" "$WORK/verify/vbmeta_system.img"
+avbtool verify_image --image "$WORK/verify/vbmeta_system.img" >/dev/null ||
     die "avbtool verify_image rejected the new vbmeta_system.img"
 STOCK_ROLLBACK="$(avbtool info_image --image "$VENDOR/vbmeta_system.img" 2>/dev/null |
     sed -n 's/^ *Rollback Index: *\([0-9]*\).*/\1/p' | head -n 1)"
@@ -409,6 +458,9 @@ python3 "$REPO_ROOT/tools/m1/write_manifest.py" \
     --compression "$COMPRESSION" \
     --apk "$APK" \
     --file-contexts "$SELINUX_CONTEXTS" \
+    --product-image "$OUT/product_new.img" \
+    --product-size "$PRODUCT_SIZE" \
+    --product-offset "$PRODUCT_SECTOR" \
     --mtime "$FIXED_MTIME" \
     --uuid "$FIXED_UUID" \
     "${PROVENANCE[@]}" \

@@ -340,8 +340,9 @@ pub struct LaunchSpec {
     /// `--virtio-snd` when set. `Null` is the CI sink; `Default` is the Linux backend.
     pub audio: Option<AudioMode>,
     /// Capture the keyboard and the mouse from crosvm's display window
-    /// (`--display-window-keyboard`, `--display-window-mouse`). Windows uses this for the guest
-    /// window, so the alpha needs no host-side input path.
+    /// (`--display-window-keyboard`, `--display-window-mouse`), plus the multi-touch device that
+    /// delivers those window drags to the guest. Windows uses this for the guest window, so the
+    /// alpha needs no host-side input path.
     pub display_input: bool,
 }
 
@@ -574,10 +575,13 @@ impl LaunchSpec {
             args.push("--disable-sandbox".into());
         }
         // The display window captures the keyboard and mouse itself, so the alpha needs no
-        // host-side input path.
+        // host-side input path. The multi-touch device is what the window's mouse drags reach;
+        // without it crosvm drops touch events.
         if self.display_input {
             args.push("--display-window-keyboard".into());
             args.push("--display-window-mouse".into());
+            args.push("--input".into());
+            args.push("multi-touch[path=display]".into());
         }
         if let Some(mode) = self.audio {
             args.push("--virtio-snd".into());

@@ -84,9 +84,35 @@ Consequently `config_isDesktopModeSupported` stayed false, `DesktopModeHelper.ca
 
 The display 0 blast-radius check passed in this run: both host windows showed non-black lock screen frames (0.5112 and 0.5211), no `com.android.systemui` crash occurred, and no display switched to freeform.
 
-The RRO mechanism is rejected for this image because the repacked partition cannot carry a scanned overlay; using product or system_ext would require repacking those partitions and their AVB descriptors too.
+The RRO mechanism is rejected for the system partition because it cannot carry a scanned overlay; the next attempt moves the overlay to the repacked `product_a` partition.
 
 Task 1 stays blocked.
+
+## Static desktop-mode RRO on product_a (2026-12-18)
+
+A fourth attempt kept the device restrictions at their default and repacked `product_a` with the same static RRO at `/product/overlay/SerapisDesktopMode/SerapisDesktopMode.apk`, re-signing its hashtree descriptor in `vbmeta_system.img` and writing `product_new.img` into the `product_a` extent of `super.raw` ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-product-rro.md)).
+
+`PackageManager` scanned `/product/overlay/SerapisDesktopMode`, `LogicalDisplay` kept `Set canHostTasks for display 2: true` with no later `false`, `SecondaryDisplayPolicy` never logged `Force enable mirroring`, and `ActivityTaskManager` started and displayed `com.android.settings/.Settings` on display 2 with no `Permission Denial`.
+
+The display 0 blast-radius check passed: `DesktopDisplayModeController` reported `isDefaultDisplayDesktopEligible=false`, `DesktopDisplayEventHandler` skipped desk creation for displays 0 and 2 as `desktop ineligible`, there were 0 `createDesk`/`createDeskRoot`/`Can't create root task` lines, 0 `com.android.systemui` deaths or `am_crash` lines, and display 0 never switched to freeform.
+
+The runtime mount alternative was rejected because `/product/overlay` is read-only and has no free target path, and an overlayfs upper on tmpfs before `OverlayManagerService` scan would rely on unverified kernel and init behaviour.
+
+The vertical slice still does not complete: `SystemUI` started a boot keyguard transition `OFF -> LOCKSCREEN` after the keyguard-hide callback, so Settings was paused 30 ms after resume and both host captures show the lock screen instead of Settings and launcher home.
+
+Task 1 stays blocked.
+
+## Host-side swipe unlock on product_a (2026-12-18)
+
+A fifth run kept the same image and APK artifacts and changed only the host: the probe posts a left-button drag on window #0 (crosvm forwards it as touch events) and the hypervisor's `display_input` argv adds `--input multi-touch[path=display]`, because the Windows crosvm backend creates a touchscreen only for a multi-touch `virtio_input` entry ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-product-rro-unlocked.md)).
+
+The guest adds `Crosvm Virtio Multitouch Touchscreen 0` (`sources=TOUCHSCREEN`, 720x1080, `mode DIRECT`, display id 0), the swipe drives `KeyguardTransitionRepository` `LOCKSCREEN -> GONE` with `keyguardShowing=false`, and `ActivityTaskManager` displays `com.android.settings/.Settings` without a later pause or stop.
+
+Both host captures pass: window #1 (guest display 2, 536x960) shows the Settings main page and window #0 (guest display 0, 720x1080) shows the Android launcher home. `canHostTasks` stays true, `Force enable mirroring` is absent, `createDesk` is skipped as desktop ineligible, display 0 never switches to freeform, and `com.android.systemui` has 0 deaths.
+
+One `am_crash` line for `com.android.bluetooth` (native crash) appears in this run and in the earlier pre-touch run, so it is guest-image noise rather than a SystemUI or desktop-mode failure. The multi-touch device is bound to display 0, so pointer input on display 2 is not established by this run.
+
+The Task 1 vertical slice (one app in a separate window) is met.
 
 ## Consequences
 
@@ -95,6 +121,8 @@ Task 1 stays blocked.
 - `WindowCommand` in `serapis-agent-protocol::window`, the `TaskRegistry`, dynamic eframe windows and the product-level multi-display configuration are deferred to Task 2.
 - The crosvm multi-display change is archived out of tree as `tools/crosvm/0002-windows-multi-display.patch` in addition to `0001`, and goes upstream under design decision L8 (`b/332910955`).
 - `getScreenshot` stays on the default display; the scanout-1 content is checked from the host window capture.
-- Task 1 completion evidence (one app in a separate window) is not met on the stock phone image; Task 2 stays blocked until the guest desktop-mode restriction is addressed (image resource, debug property before boot, or a different display type).
+- Task 1 completion evidence (one app in a separate window) was not met on the stock phone image; the product_a RRO plus the host-side swipe unlock closed it on 2026-12-18, with Task 2 no longer blocked on the guest desktop-mode restriction.
 - Task 1 remains blocked after 2026-12-18: `canHostTasks=true` and the display-targeted launch pass, but the freeform desk crash loop keeps the app out of window #1 ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-mode.md)).
 - Task 1 remains blocked after the static RRO attempt: `/system/overlay` is not a scanned overlay folder on Android 17, so `Force enable mirroring` still wins ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-policy.md)).
+- Task 1 remains blocked after the product_a RRO placement: the overlay, `canHostTasks=true`, the launch and the display 0 check pass, but the guest keyguard re-showed and occluded both windows ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-product-rro.md)).
+- Task 1 passes after the host-side swipe unlock: `--input multi-touch[path=display]` gives the guest a touchscreen, the swipe moves the keyguard `LOCKSCREEN -> GONE`, Settings is visible in window #1 and launcher home in window #0; the pre-existing `com.android.bluetooth` crash and display-0-only touch routing remain recorded limits ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-product-rro-unlocked.md)).

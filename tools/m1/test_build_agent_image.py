@@ -152,7 +152,7 @@ class BuildAgentImagePermissions(unittest.TestCase):
         self.assertTrue(parents)
 
     def test_the_desktop_mode_overlay_lands_below_an_explicitly_created_directory(self):
-        target = "$WORK/system_root/system/overlay/SerapisDesktopMode/SerapisDesktopMode.apk"
+        target = "$WORK/product_root/overlay/SerapisDesktopMode/SerapisDesktopMode.apk"
         created = explicit_directory_creations(self.lines)
         self.assertIn(posixpath.dirname(target), created)
         self.assertIn("--overlay-apk", self.text)

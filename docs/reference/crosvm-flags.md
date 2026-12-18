@@ -68,6 +68,9 @@ belong here so the "only permission" rule above stays true.
 | `--serial` sink | `...,type=sink` | holds a port number without a path |
 | raw serial `earlycon` | `hardware=serial,type=file,path=PATH,earlycon=true` | early kernel output |
 | virtio-console `console` | `...,console=true` | marks hvc0 as the kernel console |
+| `--display-window-keyboard` | `--display-window-keyboard` | captures the keyboard from crosvm's display window (Windows display input) |
+| `--display-window-mouse` | `--display-window-mouse` | captures mouse drags from crosvm's display window; they reach the guest as touch events only with a multi-touch device |
+| `--input` multi-touch | `--input multi-touch[path=display]` | adds the `Crosvm Virtio Multitouch Touchscreen 0` device at the GPU display size; the `path` value is unused on Windows ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-product-rro-unlocked.md)) |
 
 ## 3. Flags that must not be used
 

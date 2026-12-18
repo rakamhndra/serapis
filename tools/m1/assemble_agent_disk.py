@@ -44,6 +44,10 @@ SECTOR = 512
 TARGET_LINEAR = 0
 # The artifacts the Windows half cannot work without, regardless of what the manifest lists.
 REQUIRED_ARTIFACTS = ("system_new.img", "vbmeta_system.img")
+# The repacked product_a image is present only in manifests from builds that repack product.
+PRODUCT_ARTIFACT_NAME = "product_new.img"
+OPTIONAL_ARTIFACTS = (PRODUCT_ARTIFACT_NAME,)
+PRODUCT_PARTITION = "product_a"
 
 
 def sha256(path: Path) -> str:
@@ -89,7 +93,10 @@ def verify(artifacts_dir: Path, manifest: dict) -> None:
             f"artifacts.json has no entry for {', '.join(missing)}; "
             "the manifest is incomplete or from an older build"
         )
-    for name in REQUIRED_ARTIFACTS:
+    checked = list(REQUIRED_ARTIFACTS) + [
+        name for name in OPTIONAL_ARTIFACTS if name in recorded
+    ]
+    for name in checked:
         expected = recorded[name]
         # The manifest is copied out of the Codespace, so it is untrusted input: a hand-edited or
         # truncated entry must produce the module's own message, not a KeyError traceback.
@@ -188,38 +195,44 @@ def refuse_out_collision(work: Path, out: Path, artifacts: Path | None = None) -
             )
 
 
-def system_a_extent(super_raw: Path) -> tuple[int, int]:
-    """Return ``(offset_bytes, size_bytes)`` of ``system_a``, read from the LP metadata."""
+def partition_extent(super_raw: Path, partition_name: str) -> tuple[int, int]:
+    """Return ``(offset_bytes, size_bytes)`` of a partition, read from the LP metadata."""
     with super_raw.open("rb") as fh:
         geometry = lp_tool.parse_geometry(fh)
         meta = lp_tool.parse_metadata(fh, geometry)
         parts = lp_tool.read_partitions(fh, meta)
         extents = lp_tool.read_extents(fh, meta)
 
-    part = next((p for p in parts if p["name"] == "system_a"), None)
+    part = next((p for p in parts if p["name"] == partition_name), None)
     if part is None:
-        raise SystemExit("system_a not found in the LP metadata")
+        raise SystemExit(f"{partition_name} not found in the LP metadata")
     if part["num_extents"] != 1:
         raise SystemExit(
-            f"system_a has {part['num_extents']} extents; this tool expects one linear extent"
+            f"{partition_name} has {part['num_extents']} extents; "
+            "this tool expects one linear extent"
         )
     # The index comes straight from the on-disk metadata; a foreign or corrupt super.raw can
     # point past the extent table, and a bare IndexError would be the wrong failure mode here.
     index = part["first_extent_index"]
     if not 0 <= index < len(extents):
         raise SystemExit(
-            f"system_a points at extent {index}, but the table holds {len(extents)}; "
+            f"{partition_name} points at extent {index}, but the table holds {len(extents)}; "
             "the super image is corrupt or not the one this tool expects"
         )
     extent = extents[index]
     if extent["target_type"] != TARGET_LINEAR:
         raise SystemExit(
-            f"system_a extent type is {extent['target_type']}, not linear"
+            f"{partition_name} extent type is {extent['target_type']}, not linear"
         )
     offset = extent["target_data"] * SECTOR
     size = extent["num_sectors"] * SECTOR
-    print(f"system_a: offset {offset} (sector {extent['target_data']}), size {size}")
+    print(f"{partition_name}: offset {offset} (sector {extent['target_data']}), size {size}")
     return offset, size
+
+
+def system_a_extent(super_raw: Path) -> tuple[int, int]:
+    """Return ``(offset_bytes, size_bytes)`` of ``system_a``, read from the LP metadata."""
+    return partition_extent(super_raw, "system_a")
 
 
 def super_image_path(vendor: Path) -> Path:
@@ -243,8 +256,14 @@ def super_image_path(vendor: Path) -> Path:
     raise SystemExit(f"no super.img or super.raw in {vendor}")
 
 
-def write_system_partition(super_raw: Path, system_img: Path, offset: int, size: int) -> None:
-    """Copy ``system_img`` into ``super_raw`` at ``offset``, refusing a bad fit."""
+def write_system_partition(
+    super_raw: Path,
+    system_img: Path,
+    offset: int,
+    size: int,
+    partition_name: str = "system_a",
+) -> None:
+    """Copy a partition image into ``super_raw`` at ``offset``, refusing a bad fit."""
     source_size = system_img.stat().st_size
     if source_size != size:
         # The AVB footer pads to the partition size in the Linux step, so an exact fit is the
@@ -259,7 +278,7 @@ def write_system_partition(super_raw: Path, system_img: Path, offset: int, size:
     available = super_raw.stat().st_size
     if offset + size > available:
         raise SystemExit(
-            f"{super_raw} is {available} bytes; system_a needs {offset + size}. "
+            f"{super_raw} is {available} bytes; {partition_name} needs {offset + size}. "
             "The raw image is truncated or came from another image set."
         )
     with super_raw.open("r+b") as dst:
@@ -387,7 +406,33 @@ def main() -> int:
                 f"recorded {expected}; the artifact was built from a different image set"
             )
 
-    write_system_partition(super_raw, args.artifacts / "system_new.img", offset, size)
+    write_system_partition(
+        super_raw, args.artifacts / "system_new.img", offset, size, "system_a"
+    )
+    if PRODUCT_ARTIFACT_NAME in (manifest.get("artifacts") or {}):
+        product_offset, product_size = partition_extent(super_raw, PRODUCT_PARTITION)
+        recorded_product = (manifest.get("determinism") or {}).get("product") or {}
+        if recorded_product.get("offset_sector") not in (None, ""):
+            try:
+                expected_product = int(recorded_product["offset_sector"])
+            except (TypeError, ValueError):
+                raise SystemExit(
+                    "determinism.product.offset_sector is not an integer: "
+                    f"{recorded_product['offset_sector']!r}"
+                )
+            if expected_product != product_offset // SECTOR:
+                raise SystemExit(
+                    f"{PRODUCT_PARTITION} moved: metadata says sector "
+                    f"{product_offset // SECTOR}, the Linux build recorded {expected_product}; "
+                    "the artifact was built from a different image set"
+                )
+        write_system_partition(
+            super_raw,
+            args.artifacts / PRODUCT_ARTIFACT_NAME,
+            product_offset,
+            product_size,
+            PRODUCT_PARTITION,
+        )
     overlay = make_overlay(args.vendor, args.work)
     write_vbmeta(overlay, args.artifacts / "vbmeta_system.img")
     build_disk(overlay, super_raw, args.out)

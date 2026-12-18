@@ -597,6 +597,11 @@ fn display_input_emits_the_window_capture_flags() {
         argv.iter().any(|arg| arg == "--display-window-mouse"),
         "{argv:?}"
     );
+    let input = argv
+        .windows(2)
+        .find(|pair| pair[0] == "--input")
+        .map(|pair| pair[1].as_str());
+    assert_eq!(input, Some("multi-touch[path=display]"), "{argv:?}");
 }
 
 #[test]

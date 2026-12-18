@@ -99,6 +99,43 @@ class VerifyTests(unittest.TestCase):
                 assemble.verify(root, manifest)
             self.assertIn("corrupt", str(raised.exception))
 
+    def test_a_listed_product_artifact_must_match_its_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            system = b"system"
+            vbmeta = b"vb"
+            product = b"product"
+            (root / "system_new.img").write_bytes(system)
+            (root / "vbmeta_system.img").write_bytes(vbmeta)
+            (root / "product_new.img").write_bytes(product)
+            manifest = {
+                "artifacts": {
+                    "system_new.img": {"bytes": len(system), "sha256": digest(system)},
+                    "vbmeta_system.img": {"bytes": len(vbmeta), "sha256": digest(vbmeta)},
+                    "product_new.img": {"bytes": len(product), "sha256": digest(product)},
+                }
+            }
+            assemble.verify(root, manifest)  # must not raise
+
+            manifest["artifacts"]["product_new.img"]["sha256"] = digest(b"other")
+            with self.assertRaises(SystemExit):
+                assemble.verify(root, manifest)
+
+    def test_a_listed_product_artifact_that_is_missing_stops_the_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "system_new.img").write_bytes(b"system")
+            (root / "vbmeta_system.img").write_bytes(b"vb")
+            manifest = {
+                "artifacts": {
+                    "system_new.img": {"bytes": 6, "sha256": digest(b"system")},
+                    "vbmeta_system.img": {"bytes": 2, "sha256": digest(b"vb")},
+                    "product_new.img": {"bytes": 7, "sha256": "00"},
+                }
+            }
+            with self.assertRaises(SystemExit):
+                assemble.verify(root, manifest)
+
 
 class LoadManifestTests(unittest.TestCase):
     def test_a_valid_manifest_is_returned(self):
@@ -246,6 +283,61 @@ class WriteSystemTests(unittest.TestCase):
             data = raw.read_bytes()
             self.assertEqual(data[4096:8192], b"A" * 4096)
             self.assertEqual(data[:4096], b"\0" * 4096)
+
+    def test_a_truncated_super_error_names_the_partition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = root / "super.raw"
+            raw.write_bytes(b"\0" * 8192)
+            image = root / "product_new.img"
+            image.write_bytes(b"A" * 4096)
+            with self.assertRaises(SystemExit) as raised:
+                assemble.write_system_partition(raw, image, 6144, 4096, "product_a")
+            self.assertIn("product_a needs", str(raised.exception))
+
+
+def write_minimal_super(path: Path, partitions: dict[str, tuple[int, int]]) -> None:
+    """Write a tiny LP super image with one linear extent per named partition."""
+    import struct
+
+    data = bytearray(1 << 20)
+    reserved = 4096
+    metadata_max = 65536
+    base = reserved + 4096 * 2
+    struct.pack_into("<II", data, reserved, 0x616C4467, 52)
+    struct.pack_into("<III", data, reserved + 40, metadata_max, 3, 4096)
+    struct.pack_into("<IHHI", data, base, 0x414C5030, 10, 2, 256)
+    struct.pack_into("<I", data, base + 44, 88)
+    tables_base = base + 256
+    names = list(partitions.items())
+    struct.pack_into("<III", data, base + 80, 0, len(names), 64)
+    ext_off = 64 * len(names)
+    struct.pack_into("<III", data, base + 92, ext_off, len(names), 24)
+    for index, (name, (sector, sectors)) in enumerate(names):
+        entry = tables_base + index * 64
+        encoded = name.encode("ascii")
+        data[entry:entry + len(encoded)] = encoded
+        struct.pack_into("<IIII", data, entry + 36, 1, index, 1, 0)
+        extent = tables_base + ext_off + index * 24
+        struct.pack_into("<QIQI", data, extent, sectors, 0, sector, 0)
+    path.write_bytes(bytes(data))
+
+
+class PartitionExtentTests(unittest.TestCase):
+    def test_partition_extent_reads_one_linear_extent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "super.raw"
+            write_minimal_super(raw, {"product_a": (16, 8), "system_a": (32, 16)})
+            self.assertEqual(assemble.partition_extent(raw, "product_a"), (16 * 512, 8 * 512))
+            self.assertEqual(assemble.partition_extent(raw, "system_a"), (32 * 512, 16 * 512))
+
+    def test_a_missing_partition_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "super.raw"
+            write_minimal_super(raw, {"system_a": (32, 16)})
+            with self.assertRaises(SystemExit) as raised:
+                assemble.partition_extent(raw, "product_a")
+            self.assertIn("product_a", str(raised.exception))
 
 
 class VbmetaTests(unittest.TestCase):
