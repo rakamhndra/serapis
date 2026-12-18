@@ -152,7 +152,7 @@ impl App {
     }
 
     fn control(&self) -> PathBuf {
-        serapis_cli::commands::default_control_path()
+        serapis_cli::commands::control_path_for_data_dir(&self.data_dir)
     }
 
     fn launch(&mut self, ctx: &egui::Context) {
@@ -172,8 +172,29 @@ impl App {
         let Some(package) = self.launch_queue.pop_front() else {
             return;
         };
-        let Some(slot) = self.registry.next_free_slot().cloned() else {
+        if self.guest_windows.is_none() {
+            match crate::native::guest_windows() {
+                Ok(windows) => self.guest_windows = Some(windows),
+                Err(error) => {
+                    let message = format!("cannot enumerate guest scanouts: {error}");
+                    if self.message != message {
+                        eprintln!("{message}");
+                        self.message = message;
+                    }
+                    self.launch_queue.push_front(package);
+                    return;
+                }
+            }
+        }
+        let Some(scanout_limit) = self.guest_windows.as_ref().map(Vec::len) else {
+            self.launch_queue.push_front(package);
+            return;
+        };
+        let Some(slot) = self.registry.next_free_slot_within(scanout_limit).cloned() else {
             self.message = "no free display scanout remains in this session".to_owned();
+            if self.registry.tasks().count() < scanout_limit {
+                self.launch_queue.push_front(package);
+            }
             return;
         };
         let control = self.control();
@@ -181,6 +202,7 @@ impl App {
         let request = serapis_cli::commands::launch_request(1, &package, Some(display_id));
         let (sender, receiver) = std::sync::mpsc::channel();
         let worker_ctx = ctx.clone();
+        eprintln!("shell launch worker started for {package} on display {display_id}");
         std::thread::spawn(move || {
             let result = match serapis_cli::client::call(&control, &request) {
                 Ok(response) if response.ok => parse_launch_task_id(response.result.as_deref()),
@@ -220,22 +242,33 @@ impl App {
                     .register(task_id, &outcome.package, outcome.display_id)
                 {
                     Ok(_) => {
+                        eprintln!(
+                            "registered {} as task {task_id} on display {}",
+                            outcome.package, outcome.display_id
+                        );
                         self.message = format!(
                             "launched {} as task {task_id} on display {}",
                             outcome.package, outcome.display_id
                         );
                         self.attach_errors.remove(&task_id);
                     }
-                    Err(error) => self.message = error.to_string(),
+                    Err(error) => {
+                        eprintln!("registration failed: {error}");
+                        self.message = error.to_string();
+                    }
                 }
             }
             Ok(None) => {
+                eprintln!("launch returned no task_id for {}", outcome.package);
                 self.message = format!(
                     "{} launched without a task_id; a newer guest agent is required",
                     outcome.package
                 );
             }
-            Err(error) => self.message = error,
+            Err(error) => {
+                eprintln!("launch failed for {}: {error}", outcome.package);
+                self.message = error;
+            }
         }
     }
 
@@ -271,8 +304,12 @@ impl App {
                 .tasks()
                 .any(|entry| entry.state == crate::tasks::WindowState::Pending)
         {
-            if let Ok(windows) = crate::native::guest_windows() {
-                self.guest_windows = Some(windows);
+            match crate::native::guest_windows() {
+                Ok(windows) => {
+                    eprintln!("captured {} crosvm scanout windows", windows.len());
+                    self.guest_windows = Some(windows);
+                }
+                Err(error) => eprintln!("guest window enumeration failed: {error}"),
             }
         }
         for (task_id, title, scanout) in tasks {
@@ -311,11 +348,18 @@ impl App {
                                 .insert(*task_id, format!("{error}; detach failed: {detach}"));
                         }
                     } else {
+                        eprintln!(
+                            "attached task {task_id} to host {} and guest {}",
+                            attachment.host_window, attachment.guest_window
+                        );
                         self.attached.insert(*task_id, attachment);
                         self.attach_errors.remove(task_id);
                     }
                 }
                 Err(error) => {
+                    if self.attach_errors.get(task_id) != Some(&error.to_string()) {
+                        eprintln!("attach failed for task {task_id}: {error}");
+                    }
                     self.attach_errors.insert(*task_id, error.to_string());
                 }
             }

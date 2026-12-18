@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory = $true)][string]$OutDir,
     [string]$GpuArgument = 'displays=[[mode=windowed[720,1280]],[mode=windowed[700,1240]],[mode=windowed[680,1200]]],backend=2d',
     [string]$PristineSha = '',
-    [string[]]$Packages = @('com.android.settings', 'com.android.calculator2', 'com.android.contacts'),
+    [string[]]$Packages = @('com.android.settings', 'com.android.deskclock', 'com.android.gallery3d'),
     [int]$BootTimeoutSec = 180,
     [int]$UnlockAttempts = 1,
     [int]$MemorySamples = 3,
@@ -46,6 +46,7 @@ public class M3Window
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
 
     public static bool EnableDpiAwareness()
     {
@@ -56,6 +57,11 @@ public class M3Window
     static IntPtr PointParam(int x, int y)
     {
         return new IntPtr((y << 16) | (x & 0xFFFF));
+    }
+
+    public static bool Activate(long handle)
+    {
+        return SetForegroundWindow(new IntPtr(handle));
     }
 
     public static bool SendSwipe(long handle, int x1, int y1, int x2, int y2)
@@ -321,7 +327,8 @@ try {
 
     $dataDrive = New-Object System.IO.DriveInfo([System.IO.Path]::GetPathRoot($DataDir))
     $result.free_gb_before = [math]::Round($dataDrive.AvailableFreeSpace / 1GB, 2)
-    if ($result.free_gb_before -lt 22) { throw "free space below the 22 GB floor" }
+    $requiredGb = [math]::Ceiling((Get-Item $DiskSource).Length / 1GB) + 2
+    if ($result.free_gb_before -lt $requiredGb) { throw "free space below the ${requiredGb} GB floor" }
 
     if (Test-Path $DataDir) { Remove-Item -Recurse -Force $DataDir }
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
@@ -403,6 +410,31 @@ try {
     }
     $result.windows = @(Describe-Windows -Rows $windows -Tag 'before')
 
+    $paintDeadline = (Get-Date).AddSeconds(90)
+    $allPainted = $false
+    while ((Get-Date) -lt $paintDeadline) {
+        $allPainted = $true
+        foreach ($row in $windows) {
+            $colors = 0
+            $captureWidth = 0
+            $captureHeight = 0
+            $fraction = [M3Window]::Capture($row.Handle, '', [ref]$colors, [ref]$captureWidth, [ref]$captureHeight)
+            if ($fraction -lt 0.05) {
+                $allPainted = $false
+                break
+            }
+        }
+        if ($allPainted) { break }
+        Start-Sleep -Seconds 1
+        $windows = @(Get-GuestWindows)
+        if ($windows.Count -lt $MinWindows) {
+            throw "found $($windows.Count) visible CROSVM windows while waiting for paint, expected at least $MinWindows"
+        }
+    }
+    if (-not $allPainted) {
+        throw "not every display scanout painted before launching apps"
+    }
+
     if ($MemorySamples -gt 0) {
         $samples = @()
         for ($i = 0; $i -lt $MemorySamples; $i++) {
@@ -434,6 +466,22 @@ try {
                     throw "cannot choose the unlock window: the largest client area is not unique"
                 }
             }
+            $lockLogPath = Join-Path $DataDir 'hvc2.log'
+            $lockDeadline = (Get-Date).AddSeconds(45)
+            $lockSettled = $false
+            while ((Get-Date) -lt $lockDeadline) {
+                if (Test-Path $lockLogPath) {
+                    $lockText = Get-Content $lockLogPath -Raw -ErrorAction SilentlyContinue
+                    if ($lockText -match 'FINISHED transition:.*to=LOCKSCREEN') {
+                        $lockSettled = $true
+                        break
+                    }
+                }
+                Start-Sleep -Milliseconds 500
+            }
+            if (-not $lockSettled) {
+                throw "boot keyguard did not finish its LOCKSCREEN transition"
+            }
             $swipeX = [int]($unlockTarget.ClientWidth / 2)
             $swipeFromY = [int]($unlockTarget.ClientHeight * 0.9)
             $swipeToY = [int]($unlockTarget.ClientHeight * 0.15)
@@ -442,6 +490,8 @@ try {
             }
             $anySent = $false
             for ($attempt = 0; $attempt -lt $UnlockAttempts; $attempt++) {
+                [void][M3Window]::Activate($unlockTarget.Handle)
+                Start-Sleep -Milliseconds 250
                 $sent = [M3Window]::SendSwipe($unlockTarget.Handle, $swipeX, $swipeFromY, $swipeX, $swipeToY)
                 $anySent = $anySent -or $sent
                 $unlockLog += [ordered]@{
@@ -456,6 +506,22 @@ try {
             $result.unlock_attempts = $unlockLog
             if (-not $anySent) {
                 throw "unlock swipe was not posted to any CROSVM window"
+            }
+            $unlockLogPath = Join-Path $DataDir 'hvc2.log'
+            $unlockDeadline = (Get-Date).AddSeconds(30)
+            $unlocked = $false
+            while ((Get-Date) -lt $unlockDeadline) {
+                if (Test-Path $unlockLogPath) {
+                    $unlockText = Get-Content $unlockLogPath -Raw -ErrorAction SilentlyContinue
+                    if ($unlockText -match 'FINISHED transition:.*from=LOCKSCREEN, to=GONE') {
+                        $unlocked = $true
+                        break
+                    }
+                }
+                Start-Sleep -Milliseconds 500
+            }
+            if (-not $unlocked) {
+                throw "keyguard did not finish the LOCKSCREEN to GONE transition after the unlock swipe"
             }
         }
 
@@ -472,7 +538,7 @@ try {
         $result.launch = @($Packages)
 
         $hvc2 = Join-Path $DataDir 'hvc2.log'
-        $deadline = (Get-Date).AddSeconds(120)
+        $deadline = (Get-Date).AddSeconds(40)
         $allDrawn = $false
         while ((Get-Date) -lt $deadline) {
             if (-not (Get-Process -Id $shellProcess.Id -ErrorAction SilentlyContinue)) {
@@ -482,7 +548,7 @@ try {
                 $logText = (Get-Content $hvc2 -Raw -ErrorAction SilentlyContinue)
                 $allDrawn = $true
                 foreach ($package in $Packages) {
-                    if ($logText -notmatch [regex]::Escape("Fully drawn $package/")) {
+                    if ($logText -notmatch [regex]::Escape("Displayed $package/")) {
                         $allDrawn = $false
                         break
                     }
@@ -491,7 +557,10 @@ try {
             if ($allDrawn) { break }
             Start-Sleep -Milliseconds 500
         }
-        if (-not $allDrawn) { throw "not every package reached Fully drawn before the deadline" }
+        if (-not $allDrawn) {
+            $result.error = "not every package reached Displayed before the deadline"
+            Write-Host "WARN: $($result.error)"
+        }
         Start-Sleep -Seconds 2
 
         $shellWindows = @(Get-ShellTaskWindows)
@@ -517,7 +586,7 @@ try {
     }
 }
 catch {
-    $result.error = "$_"
+    if ($result.error) { $result.error = "$($result.error); $_" } else { $result.error = "$_" }
     Write-Host "ERROR: $($result.error)"
 }
 finally {

@@ -16,6 +16,11 @@ fn main() -> eframe::Result<()> {
         }
     }
     let data_dir = data_dir.unwrap_or_else(serapis_cli::commands::default_data_dir);
+    eprintln!(
+        "shell starting with {} initial launch(es) from {}",
+        launches.len(),
+        data_dir.display()
+    );
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([420.0, 720.0])

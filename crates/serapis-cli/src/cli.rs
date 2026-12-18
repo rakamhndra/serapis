@@ -1,6 +1,9 @@
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
+/// The largest scanout pool crosvm creates on Windows.
+pub const MAX_DISPLAYS: u32 = 16;
+
 /// The command surface in `docs/reference/cli.md`. Do not add a command here before it is in
 /// that document.
 #[derive(Debug, Parser)]
@@ -93,8 +96,8 @@ pub enum Lifecycle {
 #[derive(Debug, Subcommand)]
 pub enum SessionCommand {
     Start {
-        /// Number of virtio-gpu display scanouts to create, from 1 to 16.
-        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=16))]
+        /// Number of virtio-gpu display scanouts to create.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_DISPLAYS)))]
         displays: u32,
     },
     Stop,

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 /// The largest scanout pool crosvm creates on Windows.
-pub const MAX_TASK_SLOTS: usize = 16;
+pub const MAX_TASK_SLOTS: usize = serapis_cli::cli::MAX_DISPLAYS as usize;
 
 /// One guest scanout that can hold at most one task window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +119,15 @@ impl TaskRegistry {
     }
 
     pub fn next_free_slot(&self) -> Option<&TaskSlot> {
-        self.slots.iter().find(|slot| slot.occupant.is_none())
+        self.next_free_slot_within(self.slots.len())
+    }
+
+    /// Returns the first free slot inside the VM's actual scanout pool, not the full shell pool.
+    pub fn next_free_slot_within(&self, scanout_limit: usize) -> Option<&TaskSlot> {
+        self.slots
+            .iter()
+            .take(scanout_limit)
+            .find(|slot| slot.occupant.is_none())
     }
 
     pub fn register(
@@ -243,6 +251,14 @@ mod tests {
         assert_ne!(first.title, second.title);
         assert!(registry.next_free_slot().is_some());
         assert_eq!(registry.tasks().count(), 3);
+    }
+
+    #[test]
+    fn a_single_scanout_session_has_no_second_free_slot() {
+        let mut registry = registry();
+        registry.register(10, "com.example.one", 0).unwrap();
+        assert!(registry.next_free_slot().is_some());
+        assert!(registry.next_free_slot_within(1).is_none());
     }
 
     #[test]

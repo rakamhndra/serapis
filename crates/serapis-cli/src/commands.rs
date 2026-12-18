@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::cli::MAX_DISPLAYS;
 use base64::Engine;
 use serapis_agent_protocol::rpc::{Method, Request, Response};
 use serapis_core::error::AppError;
@@ -178,19 +179,19 @@ const CONTROL_FILE: &str = "control.sock";
 #[cfg(windows)]
 const CONTROL_FILE: &str = serapis_core::control::CONTROL_ENDPOINT_FILE;
 
+/// The control endpoint inside one data dir.
+pub fn control_path_for_data_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(CONTROL_FILE)
+}
+
 pub fn control_path(cli: &Cli) -> PathBuf {
     if let Some(path) = &cli.control {
         return path.clone();
     }
     if let Some(data) = &cli.data_dir {
-        return data.join(CONTROL_FILE);
+        return control_path_for_data_dir(data);
     }
-    default_data_dir().join(CONTROL_FILE)
-}
-
-/// The default control endpoint under the default data dir (the shell has no CLI to parse).
-pub fn default_control_path() -> PathBuf {
-    default_data_dir().join(CONTROL_FILE)
+    control_path_for_data_dir(&default_data_dir())
 }
 
 /// The default data dir for this OS.
@@ -1142,15 +1143,20 @@ fn sibling_binary(name: &str) -> Result<PathBuf, Failure> {
     Ok(dir.join(name))
 }
 
-const MAX_DISPLAYS: u32 = 16;
-
 /// Reject a display pool the chosen GPU mode cannot host before the supervisor starts.
 fn validate_displays(mode: GpuMode, displays: u32) -> Result<(), String> {
     if displays == 0 || displays > MAX_DISPLAYS {
         return Err(format!("--displays must be between 1 and {MAX_DISPLAYS}"));
     }
     if displays > 1 && mode != GpuMode::Guest {
-        return Err("--displays above 1 requires --gpu guest".to_owned());
+        let current = match mode {
+            GpuMode::Host => "host",
+            GpuMode::Guest => "guest",
+            GpuMode::None => "none",
+        };
+        return Err(format!(
+            "--displays above 1 requires gpu_mode = \"guest\" in the session config (current: {current})"
+        ));
     }
     Ok(())
 }
@@ -1162,6 +1168,9 @@ fn gpu_argument(mode: GpuMode, displays: u32) -> Option<String> {
         GpuMode::Guest => "2d",
         GpuMode::None => return None,
     };
+    // This ordering is a cross-crate contract with `guest_windows_by_area` in
+    // `serapis-vmm-control`: scanout 0 is the largest client area and each later scanout is
+    // strictly smaller, so the shell's descending-area list indexes the same scanout number.
     let count = usize::try_from(displays).unwrap_or(1).max(1);
     let mut windows = Vec::with_capacity(count);
     for index in 0..count {
@@ -1215,8 +1224,18 @@ mod tests {
         assert!(validate_displays(GpuMode::Guest, 16).is_ok());
         assert!(validate_displays(GpuMode::Guest, 0).is_err());
         assert!(validate_displays(GpuMode::Guest, 17).is_err());
+        assert!(validate_displays(GpuMode::Host, 1).is_ok());
+        assert!(validate_displays(GpuMode::None, 1).is_ok());
         assert!(validate_displays(GpuMode::Host, 2).is_err());
         assert!(validate_displays(GpuMode::None, 2).is_err());
+    }
+
+    #[test]
+    fn the_control_path_follows_the_shell_data_dir() {
+        use clap::Parser;
+        let dir = PathBuf::from("custom-data");
+        let cli = Cli::try_parse_from(["serapis", "--data-dir", "custom-data", "status"]).unwrap();
+        assert_eq!(control_path(&cli), control_path_for_data_dir(&dir));
     }
 
     #[test]
