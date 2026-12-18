@@ -12,6 +12,7 @@ param(
     [int]$DisplayId = 2,
     [int]$BootTimeoutSec = 180,
     [int]$PostLaunchWaitSec = 4,
+    [int]$UnlockAttempts = 1,
     [int]$MemorySamples = 3,
     [int]$MinWindows = 2
 )
@@ -20,8 +21,10 @@ param(
 #
 # Starts serapis-supervisor directly (the documented --control external-supervisor pattern)
 # with the two-display --gpu-argument, boots a throwaway session, enumerates every visible
-# CROSVM window, captures each with PrintWindow, optionally launches a package on a secondary
-# display, and samples crosvm memory. Everything is cleaned up in finally.
+# CROSVM window, captures each with PrintWindow, and, when a launch is requested, first dismisses
+# the insecure keyguard by swiping up on the largest window (display 0 for the default two-display
+# argument), then optionally launches a package on a secondary display and samples crosvm memory.
+# Everything is cleaned up in finally.
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -47,11 +50,32 @@ public class M3Window
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr wParam, IntPtr lParam);
 
     public static bool EnableDpiAwareness()
     {
         try { return SetProcessDpiAwarenessContext(new IntPtr(-4)); }
         catch { return false; }
+    }
+
+    static IntPtr PointParam(int x, int y)
+    {
+        return new IntPtr((y << 16) | (x & 0xFFFF));
+    }
+
+    public static bool SendSwipe(long handle, int x1, int y1, int x2, int y2)
+    {
+        IntPtr h = new IntPtr(handle);
+        bool ok = PostMessage(h, 0x0201, new IntPtr(0x0001), PointParam(x1, y1));
+        int steps = 12;
+        for (int i = 1; i <= steps; i++) {
+            int x = x1 + (x2 - x1) * i / steps;
+            int y = y1 + (y2 - y1) * i / steps;
+            ok = PostMessage(h, 0x0200, new IntPtr(0x0001), PointParam(x, y)) && ok;
+            System.Threading.Thread.Sleep(20);
+        }
+        ok = PostMessage(h, 0x0202, IntPtr.Zero, PointParam(x2, y2)) && ok;
+        return ok;
     }
 
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -166,6 +190,7 @@ $result = [ordered]@{
     boot_ready_ms = $null
     windows = @()
     windows_after = @()
+    unlock_attempts = @()
     pre_launch = $null
     launch = $null
     windowbridge_lines = @()
@@ -391,6 +416,44 @@ try {
     }
 
     if ($LaunchPackage) {
+        if ($UnlockAttempts -gt 0 -and $windows.Count -gt 0) {
+            # crosvm forwards left-button drags on the display window as touch events, so a swipe
+            # up from the bottom edge dismisses the insecure keyguard. Get-GuestWindows sorts by
+            # client area descending, so the first window is the primary display (window #0) for
+            # the default two-display GPU argument; refuse an ambiguous tie.
+            $unlockLog = @()
+            $unlockTarget = $windows | Select-Object -First 1
+            if ($windows.Count -gt 1) {
+                $secondWindow = $windows | Select-Object -Skip 1 -First 1
+                if (($unlockTarget.ClientWidth * $unlockTarget.ClientHeight) -le ($secondWindow.ClientWidth * $secondWindow.ClientHeight)) {
+                    throw "cannot choose the unlock window: the largest client area is not unique"
+                }
+            }
+            $swipeX = [int]($unlockTarget.ClientWidth / 2)
+            $swipeFromY = [int]($unlockTarget.ClientHeight * 0.9)
+            $swipeToY = [int]($unlockTarget.ClientHeight * 0.15)
+            if ($swipeX -le 0 -or $swipeFromY -le $swipeToY) {
+                throw "unlock window $($unlockTarget.Handle) has no usable client size"
+            }
+            $anySent = $false
+            for ($attempt = 0; $attempt -lt $UnlockAttempts; $attempt++) {
+                $sent = [M3Window]::SendSwipe($unlockTarget.Handle, $swipeX, $swipeFromY, $swipeX, $swipeToY)
+                $anySent = $anySent -or $sent
+                $unlockLog += [ordered]@{
+                    attempt = $attempt + 1
+                    handle = $unlockTarget.Handle
+                    from = @($swipeX, $swipeFromY)
+                    to = @($swipeX, $swipeToY)
+                    sent = $sent
+                }
+                # Settle so the keyguard transition finishes before the package launch.
+                Start-Sleep -Milliseconds 1500
+            }
+            $result.unlock_attempts = $unlockLog
+            if (-not $anySent) {
+                throw "unlock swipe was not posted to any CROSVM window"
+            }
+        }
         if ($PreLaunchPackage) {
             $preOut = (& $serapis --data-dir $DataDir app launch $PreLaunchPackage --json 2>&1 | Out-String).Trim()
             $preCode = $LASTEXITCODE
