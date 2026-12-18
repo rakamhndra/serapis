@@ -480,7 +480,7 @@ impl App {
     fn sync_focus(&mut self, ctx: &egui::Context) {
         self.poll_focus(ctx);
         let foreground = crate::native::foreground_window();
-        if foreground != self.last_foreground {
+        if foreground != self.last_foreground && self.focus_pending.is_none() {
             self.last_foreground = foreground;
             if let Some(handle) = foreground {
                 let task = self

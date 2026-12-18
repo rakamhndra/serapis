@@ -394,7 +394,8 @@ try {
         '--session', 'serapis',
         '--profile', 'phone',
         '--sensors',
-        '--gpu-argument', $GpuArgument
+        '--gpu-argument', $GpuArgument,
+        '--display-inputs', '3'
     )
     $supArgLine = ($supArgs | ForEach-Object {
         if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
@@ -653,14 +654,36 @@ try {
             if (-not $ok) { throw "task $taskId ($pkg) did not become guest-focused" }
         }
 
+        function Wait-NewFocus([int]$TaskId, [int]$Before, [int]$Seconds = 15) {
+            $path = Join-Path $DataDir 'hvc2.log'
+            $pattern = "WINDOWBRIDGE: focused task=$TaskId "
+            $deadline = (Get-Date).AddSeconds($Seconds)
+            while ((Get-Date) -lt $deadline) {
+                if (Test-Path $path) {
+                    $text = Get-Content $path -Raw -ErrorAction SilentlyContinue
+                    if ([regex]::Matches($text, [regex]::Escape($pattern)).Count -gt $Before) {
+                        return $true
+                    }
+                }
+                Start-Sleep -Milliseconds 300
+            }
+            return $false
+        }
+
         foreach ($spec in @(
             @{ pkg = $pkgTwo; key = 65; scan = 30; code = 29; expected = 1 },
             @{ pkg = $pkgThree; key = 66; scan = 48; code = 30; expected = 1 }
         )) {
             $taskId = $taskByPackage[$spec.pkg]
             $row = $shellWindows | Where-Object { $_.Title -eq "Serapis task $taskId" } | Select-Object -First 1
+            $liveLog = Join-Path $DataDir 'hvc2.log'
+            $focusPattern = "WINDOWBRIDGE: focused task=$taskId "
+            $before = 0
+            if (Test-Path $liveLog) {
+                $before = [regex]::Matches((Get-Content $liveLog -Raw -ErrorAction SilentlyContinue), [regex]::Escape($focusPattern)).Count
+            }
             [void][M3Window]::Activate($row.Handle)
-            if (-not (Wait-Hvc2 ("WINDOWBRIDGE: focused task=" + $taskId + " ") 12)) {
+            if (-not (Wait-NewFocus $taskId $before 12)) {
                 throw "focus did not settle for $($spec.pkg)"
             }
             Start-Sleep -Milliseconds 500
@@ -672,12 +695,22 @@ try {
             $result.key_checks += [ordered]@{ package = $spec.pkg; task_id = $taskId; key_code = $spec.code; delivered = $ok }
             if (-not $ok) { throw "key was not delivered to $($spec.pkg)" }
         }
+        $keyLog = Get-Content (Join-Path $DataDir 'hvc2.log') -Raw -ErrorAction SilentlyContinue
+        $stray = ($keyLog -match "pkg=$([regex]::Escape($pkgTwo)) key=30") -or
+            ($keyLog -match "pkg=$([regex]::Escape($pkgThree)) key=29")
+        if ($stray) { throw "stray keyboard event reached the non-focused fixture" }
 
         foreach ($spec in @(@{ pkg = $pkgTwo; x = 220; y = 360 }, @{ pkg = $pkgThree; x = 260; y = 420 })) {
             $taskId = $taskByPackage[$spec.pkg]
             $row = $shellWindows | Where-Object { $_.Title -eq "Serapis task $taskId" } | Select-Object -First 1
+            $liveLog = Join-Path $DataDir 'hvc2.log'
+            $focusPattern = "WINDOWBRIDGE: focused task=$taskId "
+            $before = 0
+            if (Test-Path $liveLog) {
+                $before = [regex]::Matches((Get-Content $liveLog -Raw -ErrorAction SilentlyContinue), [regex]::Escape($focusPattern)).Count
+            }
             [void][M3Window]::Activate($row.Handle)
-            if (-not (Wait-Hvc2 ("WINDOWBRIDGE: focused task=" + $taskId + " ") 12)) {
+            if (-not (Wait-NewFocus $taskId $before 12)) {
                 throw "focus did not settle for touch $($spec.pkg)"
             }
             Start-Sleep -Milliseconds 500
