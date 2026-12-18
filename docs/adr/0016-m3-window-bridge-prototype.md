@@ -47,6 +47,47 @@ The vertical slice does not complete on this phone image ([evidence](../evidence
 
 Task 1 therefore stops at the fast-fail condition with the layer recorded; the `display_id?` contract remains valid but needs a guest configuration that supports desktop mode on the internal display before one app can occupy the second window.
 
+## Guest desktop-mode attempt (2026-12-18)
+
+A second attempt set `persist.wm.debug.desktop_mode_enforce_device_restrictions` to `0` in `tools/m1/serapis-hvc.rc` (`on post-fs-data`, before zygote) ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-mode.md)).
+
+`DesktopModeHelper.ENFORCE_DEVICE_RESTRICTIONS` is a `static final` read from that property when the class loads in `system_server`, so the value has to precede zygote.
+
+With the restrictions off, `isDesktopModeSupportedOnInternalDisplay` and `isDeviceEligibleForDesktopMode` return true, `SecondaryDisplayPolicy` stops forcing the mirror setting, and `LogicalDisplay` logs `Set canHostTasks for display 2: true`.
+
+`serapis app launch com.android.settings --display 2` is then accepted by `ActivityTaskManager` and records `Displayed com.android.settings/.Settings`.
+
+The vertical slice still does not complete: on unlock, WMShell's `DesksController.createDesk` asks `TaskOrganizer` for a freeform desk root task (`windowingMode=5`) on display 0, `Task$Builder.validateRootTask` rejects it with `Can't create root task for unsupported windowingMode=5`, and `com.android.systemui` crash-loops, so the windows show the boot animation and a white bar instead of home and Settings.
+
+The image is Android 17 (`CP2A.260605.016`, `com.android.build.system_ext.os_version = 17`), not AOSP 15 as the 2026-12-17 text above says.
+
+Rejected alternatives:
+
+- A runtime `Settings.Secure` write of `mirror_built_in_display=0` is reverted by `DisplayManagerService.SettingsObserver`, which re-runs `SecondaryDisplayPolicy.forceEnableMirrorBuiltInDisplaySettingIfNeeded()` while desktop mode is unsupported.
+- A `Settings.Global` write never reaches the `Settings.Secure` reader.
+- An RRO for `config_isDesktopModeSupported` cannot be carried by the repacked `system_a` partition: `PackagePartitions.SYSTEM_PARTITIONS` marks the system partition `containsOverlay=false`, so `/system/overlay` is never scanned; a scanned overlay folder would need repacking product or system_ext as well.
+- `VirtualDisplay` remains rejected because it has no separate scanout and therefore no host window.
+
+Task 1 stays blocked: lifting the guest mirror policy is necessary but not sufficient until the image can host the freeform desk that desktop mode creates, or the desktop-mode shell path is kept off the internal display.
+
+The rc change was reverted after this result, so the property stays a rejected mechanism.
+
+## Static desktop-mode RRO attempt (2026-12-18)
+
+A third attempt kept the device restrictions at their default and injected a static RRO APK that sets framework bool `config_isDesktopModeSupported=true` at `/system/overlay/SerapisDesktopMode/SerapisDesktopMode.apk` ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-policy.md)).
+
+The overlay compiled, was signed with the platform key, and is present in `system_new.img`, but the guest never scanned it: `OverlayManager` reported the stock 18 `IdmapParams` and no `SerapisDesktopMode` entry.
+
+`PackagePartitions.SYSTEM_PARTITIONS` in `android17-release` constructs `PARTITION_SYSTEM` with `containsOverlay=false`, while vendor, odm, oem, product and system_ext are true, so an APK in `/system/overlay` is invisible to PackageManager and `OverlayManagerService`.
+
+Consequently `config_isDesktopModeSupported` stayed false, `DesktopModeHelper.canEnterDesktopMode` stayed false, `SecondaryDisplayPolicy` logged `Force enable mirroring`, `DisplayManagerService` set `Update mirrorBuiltInDisplaySetting: true`, `LogicalDisplay` set `canHostTasks=false` for display 2, and the display-targeted Settings launch was refused with `Permission Denial`.
+
+The display 0 blast-radius check passed in this run: both host windows showed non-black lock screen frames (0.5112 and 0.5211), no `com.android.systemui` crash occurred, and no display switched to freeform.
+
+The RRO mechanism is rejected for this image because the repacked partition cannot carry a scanned overlay; using product or system_ext would require repacking those partitions and their AVB descriptors too.
+
+Task 1 stays blocked.
+
 ## Consequences
 
 - `docs/reference/control-api.md` records `display_id?` on `launchApp`, and `docs/reference/cli.md` records `--display <id>` on `app launch`.
@@ -55,3 +96,5 @@ Task 1 therefore stops at the fast-fail condition with the layer recorded; the `
 - The crosvm multi-display change is archived out of tree as `tools/crosvm/0002-windows-multi-display.patch` in addition to `0001`, and goes upstream under design decision L8 (`b/332910955`).
 - `getScreenshot` stays on the default display; the scanout-1 content is checked from the host window capture.
 - Task 1 completion evidence (one app in a separate window) is not met on the stock phone image; Task 2 stays blocked until the guest desktop-mode restriction is addressed (image resource, debug property before boot, or a different display type).
+- Task 1 remains blocked after 2026-12-18: `canHostTasks=true` and the display-targeted launch pass, but the freeform desk crash loop keeps the app out of window #1 ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-mode.md)).
+- Task 1 remains blocked after the static RRO attempt: `/system/overlay` is not a scanned overlay folder on Android 17, so `Force enable mirroring` still wins ([evidence](../evidence/2026-12-18-m3-window-bridge-desktop-policy.md)).

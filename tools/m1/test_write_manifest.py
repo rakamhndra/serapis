@@ -93,6 +93,56 @@ class ProvenanceTests(unittest.TestCase):
             self.assertEqual(source["kernel_version"], "Linux version 6.12.74-test")
             self.assertEqual(source["android_info"], {})
 
+    def test_the_manifest_records_the_overlay_apk_when_given(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            vendor = root / "vendor"
+            out.mkdir()
+            vendor.mkdir()
+            (vendor / "super.img").write_bytes(b"super")
+            for name in write_manifest.ARTIFACTS:
+                (out / name).write_bytes(name.encode())
+            overlay = root / "SerapisDesktopMode.apk"
+            overlay.write_bytes(b"overlay-apk")
+
+            manifest_path = out / "artifacts.json"
+            sys.argv = [
+                "write_manifest.py",
+                "--out", str(manifest_path),
+                "--vendor", str(vendor),
+                "--out-dir", str(out),
+                "--overlay-apk", str(overlay),
+            ]
+            self.assertEqual(write_manifest.main(), 0)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            recorded = manifest["agent_payload"]["desktop_mode_overlay"]
+            self.assertEqual(recorded["path"], "SerapisDesktopMode.apk")
+            self.assertEqual(recorded["bytes"], len(b"overlay-apk"))
+            self.assertEqual(len(recorded["sha256"]), 64)
+
+    def test_the_manifest_omits_the_overlay_apk_when_not_given(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            vendor = root / "vendor"
+            out.mkdir()
+            vendor.mkdir()
+            (vendor / "super.img").write_bytes(b"super")
+            for name in write_manifest.ARTIFACTS:
+                (out / name).write_bytes(name.encode())
+
+            manifest_path = out / "artifacts.json"
+            sys.argv = [
+                "write_manifest.py",
+                "--out", str(manifest_path),
+                "--vendor", str(vendor),
+                "--out-dir", str(out),
+            ]
+            self.assertEqual(write_manifest.main(), 0)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertNotIn("desktop_mode_overlay", manifest["agent_payload"])
+
 
 if __name__ == "__main__":
     unittest.main()

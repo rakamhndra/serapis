@@ -21,6 +21,8 @@
 #   --work DIR          parent for the scratch tree (default $TMPDIR); needs several times the
 #                       size of super.img, so point it at the roomiest volume
 #   --keep-work         keep the scratch tree for inspection instead of deleting it
+#   --overlay-apk APK   static framework RRO APK installed at
+#                       /system/overlay/SerapisDesktopMode/SerapisDesktopMode.apk
 #   --file-contexts F   SELinux plat_file_contexts; defaults to the one inside the extracted
 #                       system_a and is copied into --out so its hash stays verifiable
 #   --build-id ID       AOSP CI build id, recorded in artifacts.json
@@ -44,6 +46,7 @@ LP_TOOL="$REPO_ROOT/tools/m1/lp_tool.py"
 
 VENDOR=""
 APK=""
+OVERLAY_APK=""
 KEY=""
 OUT=""
 SALT=""
@@ -85,6 +88,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --vendor) needs_value "$@"; VENDOR="$2"; shift 2 ;;
         --apk) needs_value "$@"; APK="$2"; shift 2 ;;
+        --overlay-apk) needs_value "$@"; OVERLAY_APK="$2"; shift 2 ;;
         --key) needs_value "$@"; KEY="$2"; shift 2 ;;
         --out) needs_value "$@"; OUT="$2"; shift 2 ;;
         --salt) needs_value "$@"; SALT="$2"; shift 2 ;;
@@ -114,6 +118,9 @@ command -v avbtool >/dev/null || die "avbtool not found"
 command -v python3 >/dev/null || die "python3 not found"
 [ -f "$VENDOR/super.img" ] || die "no super.img in $VENDOR"
 [ -f "$APK" ] || die "no APK at $APK"
+if [ -n "$OVERLAY_APK" ]; then
+    [ -f "$OVERLAY_APK" ] || die "no overlay APK at $OVERLAY_APK"
+fi
 [ -f "$KEY" ] || die "no AVB key at $KEY"
 
 # The script's own helpers: a partial checkout should fail here, not on an arbitrary later step.
@@ -291,6 +298,15 @@ install -D -m 0644 "$APK" "$WORK/system_root/system/priv-app/SerapisAgent/serapi
 install -D -m 0644 "$REPO_ROOT/tools/m1/serapis-hvc.rc" \
     "$WORK/system_root/system/etc/init/serapis-hvc.rc"
 
+if [ -n "$OVERLAY_APK" ]; then
+    # The static RRO lives in /system/overlay; both modes are pinned so the overlay manager can
+    # traverse the directory and read the APK regardless of the build host umask.
+    info "   warning: /system/overlay is not scanned on Android 17 (containsOverlay=false); this overlay is a no-op (see docs/adr/0016-m3-window-bridge-prototype.md)"
+    install -d -m 0755 "$WORK/system_root/system/overlay/SerapisDesktopMode"
+    chmod 0755 "$WORK/system_root/system/overlay/SerapisDesktopMode"
+    install -D -m 0644 "$OVERLAY_APK" "$WORK/system_root/system/overlay/SerapisDesktopMode/SerapisDesktopMode.apk"
+fi
+
 if [ -z "$SELINUX_CONTEXTS" ]; then
     # The extracted copy lives in the scratch tree, which is deleted at exit. Copy it into --out
     # so the hash recorded in artifacts.json can still be checked by an auditor later.
@@ -377,6 +393,8 @@ PROVENANCE=()
 [ -n "$BUILD_ID" ] && PROVENANCE+=(--build-id "$BUILD_ID")
 [ -n "$CI_BRANCH" ] && PROVENANCE+=(--ci-branch "$CI_BRANCH")
 [ -n "$KERNEL_VERSION" ] && PROVENANCE+=(--kernel-version "$KERNEL_VERSION")
+OVERLAY_ARGS=()
+[ -n "$OVERLAY_APK" ] && OVERLAY_ARGS+=(--overlay-apk "$OVERLAY_APK")
 
 python3 "$REPO_ROOT/tools/m1/write_manifest.py" \
     --out "$OUT/artifacts.json" \
@@ -393,7 +411,8 @@ python3 "$REPO_ROOT/tools/m1/write_manifest.py" \
     --file-contexts "$SELINUX_CONTEXTS" \
     --mtime "$FIXED_MTIME" \
     --uuid "$FIXED_UUID" \
-    "${PROVENANCE[@]}"
+    "${PROVENANCE[@]}" \
+    "${OVERLAY_ARGS[@]}"
 
 info "done: $OUT"
 ls -l "$OUT"
