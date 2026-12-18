@@ -52,6 +52,9 @@ struct LaunchOutcome {
     result: Result<Option<u64>, String>,
 }
 
+type FocusResult = Result<FocusState, String>;
+type PendingFocus = (Option<u64>, std::sync::mpsc::Receiver<FocusResult>);
+
 /// The shell app: a management window plus one native viewport per shell-launched task.
 #[derive(Debug)]
 pub struct App {
@@ -73,10 +76,7 @@ pub struct App {
     attach_errors: HashMap<u64, String>,
     guest_windows: Option<Vec<isize>>,
     focus: FocusCoordinator,
-    focus_pending: Option<(
-        Option<u64>,
-        std::sync::mpsc::Receiver<Result<FocusState, String>>,
-    )>,
+    focus_pending: Option<PendingFocus>,
     last_focus_poll: Instant,
     last_foreground: Option<isize>,
 }

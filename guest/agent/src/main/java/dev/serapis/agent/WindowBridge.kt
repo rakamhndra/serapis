@@ -32,27 +32,14 @@ object WindowBridge {
         require(taskId > 0) { "task_id must be positive" }
         val service = activityTaskManagerService()
         var invoked = false
-        for (name in listOf("setFocusedTask", "moveTaskToFront")) {
+        for (name in listOf("setFocusedRootTask", "setFocusedTask")) {
             val method = service.javaClass.methods.firstOrNull { candidate ->
                 candidate.name == name &&
-                    candidate.parameterTypes.isNotEmpty() &&
+                    candidate.parameterTypes.size == 1 &&
                     candidate.parameterTypes[0] == Int::class.javaPrimitiveType
             } ?: continue
             try {
-                when (method.parameterTypes.size) {
-                    1 -> method.invoke(service, taskId)
-                    3 -> method.invoke(
-                        service,
-                        taskId,
-                        0,
-                        if (method.parameterTypes[2] == android.os.Bundle::class.java) {
-                            android.os.Bundle()
-                        } else {
-                            null
-                        },
-                    )
-                    else -> continue
-                }
+                method.invoke(service, taskId)
                 invoked = true
                 Log.i(TAG, "focus_api=${method.name} task=$taskId")
                 break
