@@ -23,17 +23,14 @@ mod imp {
         }
     }
 
-    pub fn attach(title: &str, scanout: usize) -> io::Result<Attachment> {
+    pub fn guest_windows() -> io::Result<Vec<isize>> {
+        let crosvm_windows = windows_with_class_prefix("CROSVM")?;
+        guest_windows_by_area(&crosvm_windows)
+    }
+
+    pub fn attach(title: &str, guest: isize) -> io::Result<Attachment> {
         let shell_windows = windows_for_process(std::process::id())?;
         let host = find_unique_by_title(&shell_windows, title)?.handle;
-        let crosvm_windows = windows_with_class_prefix("CROSVM")?;
-        let ordered = guest_windows_by_area(&crosvm_windows)?;
-        let guest = ordered.get(scanout).copied().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "the requested crosvm scanout window is not present",
-            )
-        })?;
         let bounds = client_rect(host)?;
         let inner = attach_window(guest, host, bounds)?;
         Ok(Attachment {
@@ -60,7 +57,14 @@ mod imp {
         }
     }
 
-    pub fn attach(_title: &str, _scanout: usize) -> io::Result<Attachment> {
+    pub fn guest_windows() -> io::Result<Vec<isize>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window embedding is implemented for Windows only",
+        ))
+    }
+
+    pub fn attach(_title: &str, _guest: isize) -> io::Result<Attachment> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "window embedding is implemented for Windows only",
@@ -68,4 +72,4 @@ mod imp {
     }
 }
 
-pub use imp::{Attachment, attach};
+pub use imp::{Attachment, attach, guest_windows};

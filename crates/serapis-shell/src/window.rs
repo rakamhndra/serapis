@@ -70,6 +70,7 @@ pub struct App {
     launch_pending: Option<std::sync::mpsc::Receiver<LaunchOutcome>>,
     attached: HashMap<u64, Attachment>,
     attach_errors: HashMap<u64, String>,
+    guest_windows: Option<Vec<isize>>,
 }
 
 impl Default for App {
@@ -94,6 +95,7 @@ impl App {
             launch_pending: None,
             attached: HashMap::new(),
             attach_errors: HashMap::new(),
+            guest_windows: None,
         }
     }
 }
@@ -263,6 +265,16 @@ impl App {
     }
 
     fn try_attach_pending(&mut self, ctx: &egui::Context, tasks: &[(u64, String, usize)]) {
+        if self.guest_windows.is_none()
+            && self
+                .registry
+                .tasks()
+                .any(|entry| entry.state == crate::tasks::WindowState::Pending)
+        {
+            if let Ok(windows) = crate::native::guest_windows() {
+                self.guest_windows = Some(windows);
+            }
+        }
         for (task_id, title, scanout) in tasks {
             if self
                 .registry
@@ -271,7 +283,22 @@ impl App {
             {
                 continue;
             }
-            match crate::native::attach(title, *scanout) {
+            let guest = match self
+                .guest_windows
+                .as_ref()
+                .and_then(|windows| windows.get(*scanout))
+                .copied()
+            {
+                Some(guest) => guest,
+                None => {
+                    self.attach_errors.insert(
+                        *task_id,
+                        "the requested crosvm scanout window is not present".to_owned(),
+                    );
+                    continue;
+                }
+            };
+            match crate::native::attach(title, guest) {
                 Ok(attachment) => {
                     if let Err(error) = self.registry.set_attached(
                         *task_id,
@@ -310,6 +337,7 @@ impl App {
         }
         self.registry.clear();
         self.attach_errors.clear();
+        self.guest_windows = None;
     }
 
     fn shot(&mut self, ctx: &egui::Context) {
