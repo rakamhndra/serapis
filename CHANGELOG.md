@@ -69,6 +69,7 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Added
 
+- M3 per-app windows is accepted for Windows/WHPX on `main` with all five exit gates met and a passing live single-window M1 regression on `efd9196` ([acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); the feature is unreleased and not part of the `v0.1.0-alpha` zip, and Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
 - `serapis app stop <pkg>`: the CLI sends `stopApp` to the guest, which runs `am force-stop` after
   checking that the package is installed. The request carries both `package_name` (the control-api
   field) and `package`, so an image built before the rename still answers. The package stays
