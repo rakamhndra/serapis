@@ -24,6 +24,7 @@
 //! - `GetDpiForWindow` returns 0 for an invalid window. The harness runs per-monitor-v2 DPI aware,
 //!   so the coordinates it passes to `MoveWindow` are physical pixels.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::io;
 
@@ -32,6 +33,7 @@ pub type Handle = *mut c_void;
 
 type Bool = i32;
 type Dword = u32;
+type Hresult = i32;
 type Long = i32;
 type Lparam = isize;
 type Uint = u32;
@@ -1077,6 +1079,612 @@ pub fn previous_z_order_window(handle: isize) -> io::Result<Option<isize>> {
     }
 }
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SendMessageW(window: Handle, message: Uint, wparam: usize, lparam: isize) -> isize;
+    fn GetDC(window: Handle) -> Handle;
+    fn ReleaseDC(window: Handle, dc: Handle) -> i32;
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateDIBSection(
+        dc: Handle,
+        header: *const c_void,
+        usage: Uint,
+        bits: *mut *mut c_void,
+        section: Handle,
+        offset: Dword,
+    ) -> Handle;
+    fn CreateBitmap(
+        width: i32,
+        height: i32,
+        planes: Uint,
+        bit_count: Uint,
+        bits: *const c_void,
+    ) -> Handle;
+    fn CreateIconIndirect(info: *const IconInfo) -> Handle;
+    fn DestroyIcon(icon: Handle) -> Bool;
+    fn DeleteObject(object: Handle) -> Bool;
+}
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHGetPropertyStoreForWindow(
+        window: Handle,
+        interface: *const Guid,
+        store: *mut *mut c_void,
+    ) -> Hresult;
+}
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoInitializeEx(reserved: *mut c_void, mode: Dword) -> Hresult;
+    fn CoTaskMemAlloc(size: usize) -> *mut c_void;
+    fn PropVariantClear(value: *mut PropVariant) -> Hresult;
+}
+
+/// Longest AppUserModelID Windows accepts for a window, in characters.
+pub const MAX_APP_USER_MODEL_ID: usize = 128;
+/// Smallest icon edge [`set_window_icon`] accepts, in pixels.
+pub const MIN_ICON_EDGE: u32 = 32;
+/// Largest icon edge [`set_window_icon`] accepts, in pixels.
+pub const MAX_ICON_EDGE: u32 = 256;
+
+const APP_USER_MODEL_PREFIX: &str = "Serapis.App.";
+const WM_SETICON: Uint = 0x0080;
+const WM_GETICON: Uint = 0x007F;
+const ICON_SMALL: usize = 0;
+const ICON_BIG: usize = 1;
+const S_OK: Hresult = 0;
+const S_FALSE: Hresult = 1;
+const RPC_E_CHANGED_MODE: Hresult = 0x8001_0106u32 as Hresult;
+const COINIT_APARTMENTTHREADED: Dword = 0x2;
+const VT_BOOL: u16 = 11;
+const VT_LPWSTR: u16 = 31;
+const VARIANT_TRUE: i16 = -1;
+const DIB_RGB_COLORS: Uint = 0;
+const BI_BITFIELDS: Dword = 3;
+const LCS_SRGB: Dword = 0x7352_4742;
+
+/// A Win32 `GUID`.
+#[repr(C)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+/// A Win32 `PROPERTYKEY`.
+#[repr(C)]
+struct PropertyKey {
+    format_id: Guid,
+    property_id: u32,
+}
+
+/// The union members of `PROPVARIANT` this module writes.
+#[repr(C)]
+union PropVariantValue {
+    bool_val: i16,
+    string: *mut u16,
+    /// `DECIMAL` in `propidlbase.h` is 16 bytes and sets the union's x64 size; never read here.
+    _decimal: [u64; 2],
+}
+
+/// A Win32 `PROPVARIANT`: the four-word header and the 16-byte union on x64.
+#[repr(C)]
+struct PropVariant {
+    value_type: u16,
+    reserved1: u16,
+    reserved2: u16,
+    reserved3: u16,
+    value: PropVariantValue,
+}
+
+/// A `BITMAPV5HEADER` for a 32-bit top-down DIB section with a valid alpha channel.
+#[repr(C)]
+struct BitmapV5Header {
+    size: Dword,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: Dword,
+    size_image: Dword,
+    x_pels_per_meter: i32,
+    y_pels_per_meter: i32,
+    clr_used: Dword,
+    clr_important: Dword,
+    red_mask: Dword,
+    green_mask: Dword,
+    blue_mask: Dword,
+    alpha_mask: Dword,
+    cs_type: Dword,
+    endpoints: [i32; 9],
+    gamma_red: Dword,
+    gamma_green: Dword,
+    gamma_blue: Dword,
+    intent: Dword,
+    profile_data: Dword,
+    profile_size: Dword,
+    reserved: Dword,
+}
+
+impl BitmapV5Header {
+    fn bgra(width: i32, height: i32, size_image: Dword) -> Self {
+        Self {
+            size: 124,
+            width,
+            height: -height,
+            planes: 1,
+            bit_count: 32,
+            compression: BI_BITFIELDS,
+            size_image,
+            x_pels_per_meter: 0,
+            y_pels_per_meter: 0,
+            clr_used: 0,
+            clr_important: 0,
+            red_mask: 0x00FF_0000,
+            green_mask: 0x0000_FF00,
+            blue_mask: 0x0000_00FF,
+            alpha_mask: 0xFF00_0000,
+            cs_type: LCS_SRGB,
+            endpoints: [0; 9],
+            gamma_red: 0,
+            gamma_green: 0,
+            gamma_blue: 0,
+            intent: 0,
+            profile_data: 0,
+            profile_size: 0,
+            reserved: 0,
+        }
+    }
+}
+
+/// A Win32 `ICONINFO`.
+#[repr(C)]
+struct IconInfo {
+    is_icon: Bool,
+    x_hotspot: Dword,
+    y_hotspot: Dword,
+    mask_bitmap: Handle,
+    color_bitmap: Handle,
+}
+
+/// The `IPropertyStore` vtable: the three `IUnknown` slots, then the property methods.
+#[repr(C)]
+struct IPropertyStoreVtable {
+    query_interface:
+        unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> Hresult,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    get_count: unsafe extern "system" fn(*mut c_void, *mut Dword) -> Hresult,
+    get_at: unsafe extern "system" fn(*mut c_void, Dword, *mut PropertyKey) -> Hresult,
+    get_value:
+        unsafe extern "system" fn(*mut c_void, *const PropertyKey, *mut PropVariant) -> Hresult,
+    set_value:
+        unsafe extern "system" fn(*mut c_void, *const PropertyKey, *const PropVariant) -> Hresult,
+    commit: unsafe extern "system" fn(*mut c_void) -> Hresult,
+}
+
+/// `{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}` from `propkey.h`.
+const APP_USER_MODEL_FORMAT_ID: Guid = Guid {
+    data1: 0x9f4c_2855,
+    data2: 0x9f79,
+    data3: 0x4b39,
+    data4: [0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3],
+};
+
+/// `PKEY_AppUserModel_ID` (`propkey.h`, pid 5).
+const PKEY_APP_USER_MODEL_ID: PropertyKey = PropertyKey {
+    format_id: APP_USER_MODEL_FORMAT_ID,
+    property_id: 5,
+};
+
+/// `PKEY_AppUserModel_PreventPinning` (`propkey.h`, pid 9).
+const PKEY_APP_USER_MODEL_PREVENT_PINNING: PropertyKey = PropertyKey {
+    format_id: APP_USER_MODEL_FORMAT_ID,
+    property_id: 9,
+};
+
+/// `IID_IPropertyStore` from `propsys.h`.
+const IID_IPROPERTY_STORE: Guid = Guid {
+    data1: 0x886d_8eeb,
+    data2: 0x8cf2,
+    data3: 0x4446,
+    data4: [0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99],
+};
+
+thread_local! {
+    static COM_APARTMENT: Cell<bool> = const { Cell::new(false) };
+}
+
+fn check_hresult(result: Hresult, call: &str) -> io::Result<()> {
+    if result < 0 {
+        Err(io::Error::other(format!(
+            "{call} failed: 0x{:08X}",
+            result as u32
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+fn ensure_com_apartment() -> io::Result<()> {
+    COM_APARTMENT.with(|initialized| {
+        if initialized.get() {
+            return Ok(());
+        }
+        // SAFETY: a null reserved pointer and apartment-threaded mode only initialize this
+        // thread's COM state; the call takes no pointer arguments.
+        let result = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED) };
+        if result == S_OK || result == S_FALSE || result == RPC_E_CHANGED_MODE {
+            // `RPC_E_CHANGED_MODE` means the thread already runs in another apartment; the
+            // property store still marshals, so it is not fatal here.
+            initialized.set(true);
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "CoInitializeEx failed: 0x{:08X}",
+                result as u32
+            )))
+        }
+    })
+}
+
+/// Holds one reference to an `IPropertyStore` returned by `SHGetPropertyStoreForWindow`.
+struct PropertyStoreGuard {
+    store: *mut c_void,
+}
+
+impl PropertyStoreGuard {
+    fn new(store: *mut c_void) -> Self {
+        Self { store }
+    }
+
+    fn set_value(&self, key: &PropertyKey, value: &PropVariant) -> io::Result<()> {
+        // SAFETY: the guard keeps the interface pointer live, `key` and `value` outlive the
+        // call, and `SetValue` copies the value instead of retaining it.
+        let result = unsafe {
+            let vtable = *(self.store as *const *const IPropertyStoreVtable);
+            ((*vtable).set_value)(self.store, key, value)
+        };
+        check_hresult(result, "IPropertyStore::SetValue")
+    }
+
+    fn commit(&self) -> io::Result<()> {
+        // SAFETY: the guard keeps the interface pointer live and `Commit` takes no other
+        // arguments.
+        let result = unsafe {
+            let vtable = *(self.store as *const *const IPropertyStoreVtable);
+            ((*vtable).commit)(self.store)
+        };
+        check_hresult(result, "IPropertyStore::Commit")
+    }
+}
+
+impl Drop for PropertyStoreGuard {
+    fn drop(&mut self) {
+        // SAFETY: the guard owns the single reference returned by
+        // `SHGetPropertyStoreForWindow`; `Release` is the last call made on that pointer.
+        unsafe {
+            let vtable = *(self.store as *const *const IPropertyStoreVtable);
+            ((*vtable).release)(self.store);
+        }
+    }
+}
+
+/// Builds the per-window identity `Serapis.App.<package>` for taskbar button grouping.
+pub fn task_app_user_model_id(package: &str) -> io::Result<String> {
+    let package = package.trim();
+    if package.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "package must not be empty",
+        ));
+    }
+    let app_id = format!("{APP_USER_MODEL_PREFIX}{package}");
+    validate_app_user_model_id(&app_id)?;
+    Ok(app_id)
+}
+
+fn validate_app_user_model_id(app_id: &str) -> io::Result<()> {
+    let valid = app_id.len() <= MAX_APP_USER_MODEL_ID
+        && app_id.len() > APP_USER_MODEL_PREFIX.len()
+        && app_id.starts_with(APP_USER_MODEL_PREFIX)
+        && app_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+    if valid {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "the AppUserModelID must be {APP_USER_MODEL_PREFIX}<package> with at most \
+                 {MAX_APP_USER_MODEL_ID} characters of [A-Za-z0-9._-]"
+            ),
+        ))
+    }
+}
+
+/// Gives `window` its own taskbar identity so Windows stops grouping it with the shell.
+///
+/// `PKEY_AppUserModel_PreventPinning` is committed before `PKEY_AppUserModel_ID`: once the
+/// explicit id lands the shell can pin or group the window under that identity, so the refusal
+/// has to be in place first.
+pub fn set_app_user_model_id(window: isize, app_id: &str) -> io::Result<()> {
+    require_window(window)?;
+    validate_app_user_model_id(app_id)?;
+    ensure_com_apartment()?;
+
+    let mut store: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `window` names a live window, `IID_IPROPERTY_STORE` is the interface identifier
+    // from `propsys.h`, and `store` is a valid out pointer.
+    let result =
+        unsafe { SHGetPropertyStoreForWindow(window as Handle, &IID_IPROPERTY_STORE, &mut store) };
+    if result < 0 || store.is_null() {
+        return Err(io::Error::other(format!(
+            "SHGetPropertyStoreForWindow failed: 0x{:08X}",
+            result as u32
+        )));
+    }
+    let guard = PropertyStoreGuard::new(store);
+
+    let prevent_pinning = PropVariant {
+        value_type: VT_BOOL,
+        reserved1: 0,
+        reserved2: 0,
+        reserved3: 0,
+        value: PropVariantValue {
+            bool_val: VARIANT_TRUE,
+        },
+    };
+    guard.set_value(&PKEY_APP_USER_MODEL_PREVENT_PINNING, &prevent_pinning)?;
+    guard.commit()?;
+
+    let units: Vec<u16> = app_id.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = units
+        .len()
+        .checked_mul(std::mem::size_of::<u16>())
+        .ok_or_else(|| io::Error::other("the AppUserModelID is too long"))?;
+    // SAFETY: `CoTaskMemAlloc` returns at least `bytes` writable bytes or null.
+    let raw = unsafe { CoTaskMemAlloc(bytes) }.cast::<u16>();
+    if raw.is_null() {
+        return Err(io::Error::other(
+            "CoTaskMemAlloc failed for the AppUserModelID",
+        ));
+    }
+    // SAFETY: `raw` points at `units.len()` writable `u16` slots inside that allocation.
+    unsafe {
+        std::ptr::copy_nonoverlapping(units.as_ptr(), raw, units.len());
+    }
+    let mut id_value = PropVariant {
+        value_type: VT_LPWSTR,
+        reserved1: 0,
+        reserved2: 0,
+        reserved3: 0,
+        value: PropVariantValue { string: raw },
+    };
+    let set_result = guard.set_value(&PKEY_APP_USER_MODEL_ID, &id_value);
+    // SAFETY: `id_value` owns the `CoTaskMemAlloc` string above, and `PropVariantClear` frees
+    // it exactly once whether or not `SetValue` succeeded.
+    unsafe {
+        PropVariantClear(&mut id_value);
+    }
+    set_result?;
+    guard.commit()
+}
+
+fn validate_icon_pixels(bgra: &[u8], width: u32, height: u32) -> io::Result<()> {
+    if width != height {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("the icon must be square, got {width}x{height}"),
+        ));
+    }
+    if !(MIN_ICON_EDGE..=MAX_ICON_EDGE).contains(&width) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("the icon edge {width} is outside {MIN_ICON_EDGE}..={MAX_ICON_EDGE}"),
+        ));
+    }
+    let expected = usize::try_from(width)
+        .ok()
+        .and_then(|edge| edge.checked_mul(edge))
+        .and_then(|area| area.checked_mul(4))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the icon edge overflows"))?;
+    if bgra.len() != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("the icon has {} bytes, expected {expected}", bgra.len()),
+        ));
+    }
+    Ok(())
+}
+
+/// A window icon created by [`set_window_icon`] and the window that displays it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnedIcon {
+    window: isize,
+    icon: isize,
+}
+
+impl OwnedIcon {
+    /// The opaque `HICON` token; only this module creates or destroys it.
+    pub fn handle(self) -> isize {
+        self.icon
+    }
+
+    /// Detaches the icon from both sizes and destroys it; call before the window is destroyed.
+    pub fn clear(self) -> io::Result<()> {
+        if !is_window(self.window) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the window is gone",
+            ));
+        }
+        for (name, which) in [("ICON_SMALL", ICON_SMALL), ("ICON_BIG", ICON_BIG)] {
+            if window_icon(self.window, which) != Some(self.icon) {
+                continue;
+            }
+            // SAFETY: `self.window` is live and this slot holds the icon this handle owns;
+            // sending null removes it without destroying the handle.
+            unsafe {
+                SendMessageW(self.window as Handle, WM_SETICON, which, 0);
+            }
+            if window_icon(self.window, which) == Some(self.icon) {
+                return Err(io::Error::other(format!("{name} still holds the icon")));
+            }
+        }
+        // SAFETY: `self.icon` came from `CreateIconIndirect` in this module, and neither icon
+        // slot references it any more.
+        if unsafe { DestroyIcon(self.icon as Handle) } == 0 {
+            return Err(win32_failure("DestroyIcon"));
+        }
+        Ok(())
+    }
+}
+
+fn window_icon(handle: isize, which: usize) -> Option<isize> {
+    // SAFETY: `handle` belongs to a window owned by this process; `WM_GETICON` only reads the
+    // icon slot and retains nothing.
+    let value = unsafe { SendMessageW(handle as Handle, WM_GETICON, which, 0) };
+    if value == 0 { None } else { Some(value) }
+}
+
+/// Sets `bgra` (top-down rows) as both the big and small icon of `window`.
+///
+/// `CreateIconIndirect` copies its bitmaps, so both `HBITMAP`s are deleted immediately; the
+/// returned [`OwnedIcon`] is the only owner of the `HICON`.
+pub fn set_window_icon(
+    window: isize,
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+) -> io::Result<OwnedIcon> {
+    require_window(window)?;
+    validate_icon_pixels(bgra, width, height)?;
+    let width_i32 = i32::try_from(width)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "icon width is out of range"))?;
+    let height_i32 = i32::try_from(height)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "icon height is out of range"))?;
+    let size_image = u32::try_from(bgra.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "icon is too large"))?;
+    let rows = usize::try_from(height)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "icon height is out of range"))?;
+    let mask_stride = usize::try_from(width)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "icon width is out of range"))?
+        .div_ceil(32)
+        * 4;
+    let mask_len = mask_stride
+        .checked_mul(rows)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "icon is too large"))?;
+
+    // SAFETY: a null window asks for the screen DC, and the paired `ReleaseDC` below releases
+    // the same handle.
+    let dc = unsafe { GetDC(std::ptr::null_mut()) };
+    if dc.is_null() {
+        return Err(win32_failure("GetDC"));
+    }
+    let header = BitmapV5Header::bgra(width_i32, height_i32, size_image);
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let header_ptr = (&header as *const BitmapV5Header).cast::<c_void>();
+    // SAFETY: `dc` is a live screen DC, `header` is a fully initialized `BITMAPV5HEADER` whose
+    // `size` field matches its layout, `bits` is a valid out pointer, and a null section with
+    // zero offset requests a new DIB section.
+    let color_bitmap = unsafe {
+        CreateDIBSection(
+            dc,
+            header_ptr,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    // SAFETY: `dc` came from `GetDC(null)` above and is released exactly once here.
+    unsafe {
+        ReleaseDC(std::ptr::null_mut(), dc);
+    }
+    if color_bitmap.is_null() || bits.is_null() {
+        return Err(win32_failure("CreateDIBSection"));
+    }
+    // SAFETY: `bits` addresses `width * height * 4` bytes inside the DIB section just created,
+    // and `bgra` has exactly that length after validation.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits.cast::<u8>(), bgra.len());
+    }
+
+    let mask_pixels = vec![0u8; mask_len];
+    // SAFETY: dimensions are positive and `mask_pixels` holds `mask_stride * height` readable
+    // bytes for the 1-bpp monochrome bitmap.
+    let mask_bitmap = unsafe {
+        CreateBitmap(
+            width_i32,
+            height_i32,
+            1,
+            1,
+            mask_pixels.as_ptr().cast::<c_void>(),
+        )
+    };
+    if mask_bitmap.is_null() {
+        // SAFETY: `color_bitmap` was created above and is not used after this failure.
+        unsafe {
+            DeleteObject(color_bitmap);
+        }
+        return Err(win32_failure("CreateBitmap"));
+    }
+    let info = IconInfo {
+        is_icon: 1,
+        x_hotspot: 0,
+        y_hotspot: 0,
+        mask_bitmap,
+        color_bitmap,
+    };
+    // SAFETY: both bitmaps are live and `info` is a fully initialized `ICONINFO`.
+    let icon = unsafe { CreateIconIndirect(&info) };
+    // `CreateIconIndirect` copies both bitmaps, so they are deleted immediately whether or not
+    // the icon was created.
+    // SAFETY: `mask_bitmap` was created above and is not referenced again.
+    let mask_deleted = unsafe { DeleteObject(mask_bitmap) } != 0;
+    // SAFETY: as above for the colour bitmap.
+    let color_deleted = unsafe { DeleteObject(color_bitmap) } != 0;
+    if icon.is_null() {
+        return Err(win32_failure("CreateIconIndirect"));
+    }
+    if !mask_deleted || !color_deleted {
+        // SAFETY: `icon` was just created and no window holds it yet.
+        unsafe {
+            DestroyIcon(icon);
+        }
+        return Err(io::Error::other(format!(
+            "DeleteObject failed after CreateIconIndirect (last error: {})",
+            io::Error::last_os_error()
+        )));
+    }
+
+    let icon_token = icon as isize;
+    let owned = OwnedIcon {
+        window,
+        icon: icon_token,
+    };
+    for (name, which) in [("ICON_SMALL", ICON_SMALL), ("ICON_BIG", ICON_BIG)] {
+        // SAFETY: `window` is live and `icon` is a valid `HICON` owned by `owned`.
+        unsafe {
+            SendMessageW(window as Handle, WM_SETICON, which, icon_token);
+        }
+        if window_icon(window, which) != Some(icon_token) {
+            let _ = owned.clear();
+            return Err(io::Error::other(format!(
+                "WM_SETICON did not keep the icon in {name}"
+            )));
+        }
+    }
+    Ok(owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1244,5 +1852,85 @@ mod tests {
     fn a_dead_handle_has_no_info_and_cannot_refresh() {
         assert!(window_info(0).is_err());
         assert!(refresh_frame(0).is_err());
+    }
+
+    #[test]
+    fn the_task_app_user_model_id_is_prefixed_and_bounded() {
+        assert_eq!(
+            task_app_user_model_id("com.android.settings").unwrap(),
+            "Serapis.App.com.android.settings"
+        );
+        assert_eq!(
+            task_app_user_model_id("dev.serapis.fixture.two").unwrap(),
+            "Serapis.App.dev.serapis.fixture.two"
+        );
+        for bad in ["", "   ", "com.android settings", "com/example"] {
+            assert!(task_app_user_model_id(bad).is_err(), "must reject {bad:?}");
+        }
+        let longest = "a".repeat(MAX_APP_USER_MODEL_ID - "Serapis.App.".len());
+        assert!(task_app_user_model_id(&longest).is_ok());
+        let overlong = "a".repeat(MAX_APP_USER_MODEL_ID - "Serapis.App.".len() + 1);
+        assert!(task_app_user_model_id(&overlong).is_err());
+    }
+
+    #[test]
+    fn the_app_user_model_id_validator_enforces_the_prefix_and_charset() {
+        assert!(validate_app_user_model_id("Serapis.App.com.example").is_ok());
+        for bad in [
+            "",
+            "Serapis.App.",
+            "Other.App.com.example",
+            "Serapis.App.com example",
+            "Serapis.App.com/example",
+        ] {
+            assert!(
+                validate_app_user_model_id(bad).is_err(),
+                "must reject {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_app_user_model_id_rejects_stale_windows_and_bad_ids() {
+        assert!(set_app_user_model_id(0, "Serapis.App.com.example").is_err());
+        assert!(set_app_user_model_id(0, "").is_err());
+    }
+
+    #[test]
+    fn the_icon_pixel_validator_enforces_square_bounded_bgra() {
+        let pixels = vec![0u8; 96 * 96 * 4];
+        assert!(validate_icon_pixels(&pixels, 96, 96).is_ok());
+        assert!(validate_icon_pixels(&pixels, 160, 160).is_err());
+        assert!(validate_icon_pixels(&pixels, 96, 64).is_err());
+        assert!(validate_icon_pixels(&pixels, 16, 16).is_err());
+        let huge = vec![0u8; 257 * 257 * 4];
+        assert!(validate_icon_pixels(&huge, 257, 257).is_err());
+        assert!(validate_icon_pixels(&pixels[..pixels.len() - 1], 96, 96).is_err());
+    }
+
+    #[test]
+    fn set_window_icon_rejects_stale_windows_and_bad_pixels() {
+        let pixels = vec![0u8; 32 * 32 * 4];
+        assert!(set_window_icon(0, &pixels, 32, 32).is_err());
+        assert!(set_window_icon(0, &pixels[..4], 32, 32).is_err());
+        assert!(set_window_icon(0, &pixels, 32, 16).is_err());
+    }
+
+    #[test]
+    fn an_owned_icon_clears_only_a_stale_window_with_an_error() {
+        let icon = OwnedIcon { window: 0, icon: 1 };
+        assert!(icon.clear().is_err());
+        assert_eq!(icon.handle(), 1);
+    }
+
+    #[test]
+    fn the_win32_property_and_icon_structs_match_the_c_abi() {
+        assert_eq!(std::mem::size_of::<Guid>(), 16);
+        assert_eq!(std::mem::size_of::<PropertyKey>(), 20);
+        assert_eq!(std::mem::size_of::<PropVariant>(), 24);
+        assert_eq!(std::mem::size_of::<IconInfo>(), 32);
+        assert_eq!(std::mem::size_of::<BitmapV5Header>(), 124);
+        assert_eq!(std::mem::offset_of!(BitmapV5Header, red_mask), 40);
+        assert_eq!(std::mem::offset_of!(IconInfo, color_bitmap), 24);
     }
 }

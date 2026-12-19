@@ -139,6 +139,11 @@ pub enum AppCommand {
         #[arg(value_parser = clap::value_parser!(u64).range(1..=i32::MAX as u64))]
         task_id: u64,
     },
+    Icon {
+        package: String,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     Stop {
         package: String,
     },

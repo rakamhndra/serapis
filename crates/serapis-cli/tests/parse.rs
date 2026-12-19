@@ -2,6 +2,7 @@ use clap::Parser;
 use serapis_cli::cli::{AppCommand, Cli, Command, SessionCommand};
 use serapis_cli::exit::Exit;
 use serapis_core::error::AppError;
+use std::path::PathBuf;
 
 #[test]
 fn the_cli_definition_is_internally_consistent() {
@@ -56,6 +57,33 @@ fn app_launch_accepts_a_display_target() {
         } => assert_eq!(display, None),
         _ => panic!("expected command: app launch"),
     }
+}
+
+#[test]
+fn app_icon_accepts_a_package_and_output_path() {
+    let cli = Cli::try_parse_from([
+        "serapis",
+        "app",
+        "icon",
+        "com.android.settings",
+        "-o",
+        "settings.bmp",
+        "--json",
+    ])
+    .unwrap();
+
+    match cli.command {
+        Command::App {
+            command: AppCommand::Icon { package, output },
+        } => {
+            assert!(cli.json);
+            assert_eq!(package, "com.android.settings");
+            assert_eq!(output, PathBuf::from("settings.bmp"));
+        }
+        _ => panic!("expected command: app icon"),
+    }
+
+    assert!(Cli::try_parse_from(["serapis", "app", "icon", "com.android.settings"]).is_err());
 }
 
 #[test]

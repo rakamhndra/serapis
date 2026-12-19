@@ -1,5 +1,6 @@
 //! Window focus commands shared by the host shell and the guest agent.
 
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 /// The focused guest task and display reported by the agent.
@@ -26,6 +27,24 @@ pub struct CloseState {
     pub display_id: u32,
     pub cleared: bool,
     pub stopped: bool,
+}
+
+/// Smallest square icon edge the parser accepts, in pixels.
+pub const MIN_APP_ICON_EDGE: u32 = 32;
+/// The edge the guest agent renders, in pixels.
+pub const APP_ICON_EDGE: u32 = 96;
+/// Largest square icon edge whose BGRA bytes fit the decoded payload cap, in pixels.
+pub const MAX_APP_ICON_EDGE: u32 = 160;
+/// Largest decoded icon payload accepted from the guest, in bytes.
+pub const MAX_APP_ICON_BYTES: usize = 128 * 1024;
+
+/// A guest-rendered application icon: square, top-down BGRA rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppIcon {
+    pub package_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
 }
 
 /// A host-issued focus, resize or close operation.
@@ -138,6 +157,70 @@ pub fn parse_close_state(result: Option<&str>) -> Result<CloseState, String> {
         display_id,
         cleared: boolean("cleared")?,
         stopped: boolean("stopped")?,
+    })
+}
+
+/// Parses the agent's icon result, accepting the legacy JSON-string envelope or an object.
+///
+/// The guest is untrusted input, so the geometry, format name, encoded length and decoded byte
+/// count are all checked before any bytes reach a Win32 icon.
+pub fn parse_app_icon(result: Option<&str>) -> Result<AppIcon, String> {
+    let value = result_object(result, "app icon")?;
+    let package_name = value
+        .get("package_name")
+        .and_then(serde_json::Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| "app icon result has no package_name".to_owned())?;
+    let width = positive_u32(&value, "width", "app icon")?;
+    let height = positive_u32(&value, "height", "app icon")?;
+    if width != height {
+        return Err(format!("app icon must be square, got {width}x{height}"));
+    }
+    if !(MIN_APP_ICON_EDGE..=MAX_APP_ICON_EDGE).contains(&width) {
+        return Err(format!(
+            "app icon edge {width} is outside {MIN_APP_ICON_EDGE}..={MAX_APP_ICON_EDGE}"
+        ));
+    }
+    let format = value
+        .get("format")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "app icon result has no format".to_owned())?;
+    if format != "bgra" {
+        return Err(format!("unsupported app icon format: {format}"));
+    }
+    let data = value
+        .get("data")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "app icon result has no data".to_owned())?;
+    let expected_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|edge| edge.checked_mul(edge))
+        .and_then(|area| area.checked_mul(4))
+        .filter(|bytes| *bytes <= MAX_APP_ICON_BYTES)
+        .ok_or_else(|| {
+            format!("app icon for edge {width} exceeds {MAX_APP_ICON_BYTES} decoded bytes")
+        })?;
+    let expected_encoded = expected_bytes.div_ceil(3) * 4;
+    if data.len() != expected_encoded {
+        return Err(format!(
+            "app icon data is {} base64 characters, expected {expected_encoded}",
+            data.len()
+        ));
+    }
+    let bgra = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|error| format!("invalid app icon base64: {error}"))?;
+    if bgra.len() != expected_bytes {
+        return Err(format!(
+            "app icon has {} bytes, expected {expected_bytes}",
+            bgra.len()
+        ));
+    }
+    Ok(AppIcon {
+        package_name: package_name.to_owned(),
+        width,
+        height,
+        bgra,
     })
 }
 
@@ -276,5 +359,67 @@ mod tests {
             assert!(parse_resize_state(Some(bad)).is_err(), "must reject {bad}");
         }
         assert!(parse_resize_state(None).is_err());
+    }
+
+    fn icon_json(width: u32, height: u32, format: &str, bgra: &[u8]) -> String {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bgra);
+        serde_json::json!({
+            "package_name": "com.android.settings",
+            "width": width,
+            "height": height,
+            "format": format,
+            "data": encoded,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn app_icon_parses_both_wire_shapes_and_returns_bgra_bytes() {
+        let bgra = vec![7u8; 96 * 96 * 4];
+        let expected = AppIcon {
+            package_name: "com.android.settings".to_owned(),
+            width: 96,
+            height: 96,
+            bgra: bgra.clone(),
+        };
+        let raw = icon_json(96, 96, "bgra", &bgra);
+        assert_eq!(parse_app_icon(Some(&raw)).unwrap(), expected);
+        let quoted = serde_json::to_string(&raw).unwrap();
+        assert_eq!(parse_app_icon(Some(&quoted)).unwrap(), expected);
+    }
+
+    #[test]
+    fn app_icon_accepts_the_square_edge_bounds() {
+        for edge in [MIN_APP_ICON_EDGE, APP_ICON_EDGE, MAX_APP_ICON_EDGE] {
+            let bgra = vec![0u8; (edge * edge * 4) as usize];
+            let raw = icon_json(edge, edge, "bgra", &bgra);
+            let icon = parse_app_icon(Some(&raw)).unwrap();
+            assert_eq!((icon.width, icon.height), (edge, edge));
+            assert_eq!(icon.bgra.len(), (edge * edge * 4) as usize);
+        }
+    }
+
+    #[test]
+    fn app_icon_rejects_bad_geometry_format_and_lengths() {
+        let edge = 96u32;
+        let bgra = vec![0u8; (edge * edge * 4) as usize];
+        let bad = [
+            icon_json(96, 64, "bgra", &bgra),
+            icon_json(96, 96, "png", &bgra),
+            icon_json(32, 32, "bgra", &bgra),
+            icon_json(31, 31, "bgra", &vec![0u8; 31 * 31 * 4]),
+            icon_json(161, 161, "bgra", &vec![0u8; 161 * 161 * 4]),
+            icon_json(edge, edge, "bgra", &bgra[..bgra.len() - 4]),
+            icon_json(edge, edge, "bgra", &vec![0u8; bgra.len() + 4]),
+            r#"{"width":96,"height":96,"format":"bgra","data":""}"#.to_owned(),
+            r#"{"package_name":"  ","width":96,"height":96,"format":"bgra","data":""}"#.to_owned(),
+            r#"{"package_name":"com.example","width":96,"height":96,"format":"bgra","data":"%%%"}"#
+                .to_owned(),
+            "{}".to_owned(),
+        ];
+        for case in &bad {
+            assert!(parse_app_icon(Some(case)).is_err(), "must reject {case}");
+        }
+        assert!(parse_app_icon(None).is_err());
     }
 }

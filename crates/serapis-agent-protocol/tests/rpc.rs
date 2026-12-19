@@ -66,6 +66,22 @@ fn the_close_task_method_serializes_to_close_task_and_round_trips() {
 }
 
 #[test]
+fn the_get_app_icon_method_serializes_to_get_app_icon_and_round_trips() {
+    let request = Request {
+        id: 11,
+        method: Method::GetAppIcon,
+        params: r#"{"package_name":"com.android.settings"}"#.to_owned(),
+        deadline_ms: 5_000,
+    };
+
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(json["method"], "get_app_icon");
+
+    let bytes = encode_request(&request).unwrap();
+    assert_eq!(decode_request(&bytes).unwrap(), request);
+}
+
+#[test]
 fn a_response_carries_the_same_id_it_answered() {
     let response = Response {
         id: 7,

@@ -163,6 +163,68 @@ pub fn close_request(id: u64, task_id: u64) -> Result<Request, String> {
     })
 }
 
+/// `getAppIcon` returns the guest-rendered icon for one package as square BGRA pixels.
+pub fn app_icon_request(id: u64, package: &str) -> Result<Request, String> {
+    if package.trim().is_empty() {
+        return Err("package must not be empty".to_owned());
+    }
+    Ok(Request {
+        id,
+        method: Method::GetAppIcon,
+        params: serde_json::json!({ "package_name": package }).to_string(),
+        deadline_ms: TIMEOUT_MS,
+    })
+}
+
+/// Encodes the guest's top-down BGRA rows as a 32-bit bottom-up BMP file.
+pub fn encode_app_icon_bmp(
+    icon: &serapis_agent_protocol::window::AppIcon,
+) -> Result<Vec<u8>, String> {
+    let width = i32::try_from(icon.width).map_err(|_| "icon width is out of range".to_owned())?;
+    let height =
+        i32::try_from(icon.height).map_err(|_| "icon height is out of range".to_owned())?;
+    let stride = usize::try_from(icon.width)
+        .ok()
+        .and_then(|edge| edge.checked_mul(4))
+        .ok_or_else(|| "icon width is out of range".to_owned())?;
+    let rows =
+        usize::try_from(icon.height).map_err(|_| "icon height is out of range".to_owned())?;
+    let expected = stride
+        .checked_mul(rows)
+        .ok_or_else(|| "icon dimensions are out of range".to_owned())?;
+    if icon.bgra.len() != expected {
+        return Err(format!(
+            "icon payload has {} bytes, expected {expected}",
+            icon.bgra.len()
+        ));
+    }
+    let pixel_bytes = u32::try_from(expected).map_err(|_| "icon is too large".to_owned())?;
+    let file_size = 54u32
+        .checked_add(pixel_bytes)
+        .ok_or_else(|| "icon is too large".to_owned())?;
+    let mut out = Vec::with_capacity(54 + expected);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&file_size.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&pixel_bytes.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    for row in (0..rows).rev() {
+        let start = row * stride;
+        out.extend_from_slice(&icon.bgra[start..start + stride]);
+    }
+    Ok(out)
+}
+
 /// `stopApp` takes the same dual key as `launchApp`, for the same backward compatibility.
 pub fn stop_request(id: u64, package: &str) -> Request {
     Request {
@@ -369,6 +431,42 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
                 println!(
                     "closed task {} on display {} (cleared={}, stopped={})",
                     state.task_id, state.display_id, state.cleared, state.stopped
+                );
+            }
+            Ok(())
+        }
+        Command::App {
+            command: AppCommand::Icon { package, output },
+        } => {
+            let request = app_icon_request(11, package)
+                .map_err(|message| Failure::new(AppError::Usage, message))?;
+            let response = call(&path, &request).map_err(from_client)?;
+            let result = payload(&response).map_err(Failure::general)?;
+            let icon = serapis_agent_protocol::window::parse_app_icon(Some(result))
+                .map_err(Failure::general)?;
+            let bmp = encode_app_icon_bmp(&icon).map_err(Failure::general)?;
+            std::fs::write(output, &bmp).map_err(|error| {
+                Failure::general(format!("cannot write {}: {error}", output.display()))
+            })?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "output": output.display().to_string(),
+                        "package": icon.package_name,
+                        "width": icon.width,
+                        "height": icon.height,
+                        "bytes": bmp.len(),
+                    })
+                );
+            } else {
+                println!(
+                    "saved {} ({} {}x{}, {} bytes)",
+                    output.display(),
+                    icon.package_name,
+                    icon.width,
+                    icon.height,
+                    bmp.len()
                 );
             }
             Ok(())
@@ -1315,6 +1413,37 @@ pub fn decode_screenshot(response: &Response) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_icon_bmp_has_a_32_bit_header_and_bottom_up_rows() {
+        let icon = serapis_agent_protocol::window::AppIcon {
+            package_name: "com.example".to_owned(),
+            width: 2,
+            height: 2,
+            bgra: vec![
+                1, 2, 3, 4, 5, 6, 7, 8, // top row
+                9, 10, 11, 12, 13, 14, 15, 16, // bottom row
+            ],
+        };
+        let bmp = encode_app_icon_bmp(&icon).unwrap();
+        assert_eq!(bmp.len(), 54 + 16);
+        assert_eq!(&bmp[0..2], b"BM");
+        assert_eq!(u32::from_le_bytes(bmp[2..6].try_into().unwrap()), 70);
+        assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 54);
+        assert_eq!(u32::from_le_bytes(bmp[14..18].try_into().unwrap()), 40);
+        assert_eq!(i32::from_le_bytes(bmp[18..22].try_into().unwrap()), 2);
+        assert_eq!(i32::from_le_bytes(bmp[22..26].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(bmp[26..28].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(bmp[28..30].try_into().unwrap()), 32);
+        assert_eq!(&bmp[54..58], &[9, 10, 11, 12]);
+        assert_eq!(&bmp[62..66], &[1, 2, 3, 4]);
+
+        let short = serapis_agent_protocol::window::AppIcon {
+            bgra: vec![0; 3],
+            ..icon
+        };
+        assert!(encode_app_icon_bmp(&short).is_err());
+    }
 
     #[test]
     fn the_gpu_argument_matches_the_mode() {

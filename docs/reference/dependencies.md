@@ -23,7 +23,7 @@ Rules:
 | `sha2` | 0.10 | MIT or Apache-2.0 | `serapis-provision` | SHA-256 of a downloaded image, compared with the channel `id` |
 | `clap` | 4 | MIT or Apache-2.0 | `serapis-cli` | the command surface is declared, not hand-parsed |
 | `tokio` | 1 | MIT | `serapis-supervisor` and later crates | the async runtime: a paused clock in tests and the supervisor loop |
-| `base64` | 0.22 | MIT or Apache-2.0 | `serapis-cli` | decode the base64 PNG that `getScreenshot` returns |
+| `base64` | 0.22 | MIT or Apache-2.0 | `serapis-cli`, `serapis-agent-protocol` | decode the base64 PNG that `getScreenshot` returns and the base64 BGRA `getAppIcon` payload |
 | `eframe` | 0.32 | MIT or Apache-2.0 | `serapis-shell` | the one host window, chosen in ADR-0006 (brings `egui`, `winit`, `glow`) |
 
 Planned and named in the M1 plan, not yet added: `rfd`. Each one gets a

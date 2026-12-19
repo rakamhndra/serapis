@@ -30,6 +30,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0018](0018-m3-focus-and-display-input.md) | M3 focus synchronization and per-display touch input | Accepted |
 | [0019](0019-m3-resize-and-per-window-dpi.md) | M3 resize and per-window DPI | Accepted |
 | [0020](0020-m3-close-task.md) | M3 close task and window cleanup | Accepted |
+| [0021](0021-m3-taskbar-icons.md) | M3 taskbar identity and per-app window icons | Accepted |
 
 ## Creating a new ADR
 

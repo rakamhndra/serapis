@@ -40,7 +40,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, TextEdit};
 use serapis_agent_protocol::rpc::{Method, Request, parse_launch_task_id};
 use serapis_agent_protocol::window::{
-    CloseState, FocusState, ResizeState, parse_close_state, parse_focus_state, parse_resize_state,
+    AppIcon, CloseState, FocusState, ResizeState, parse_app_icon, parse_close_state,
+    parse_focus_state, parse_resize_state,
 };
 use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
 use serapis_core::state::State;
@@ -65,6 +66,7 @@ struct LaunchOutcome {
 
 type FocusResult = Result<FocusState, String>;
 type PendingFocus = (Option<u64>, std::sync::mpsc::Receiver<FocusResult>);
+type IconOutcome = Result<AppIcon, String>;
 
 #[derive(Debug)]
 struct ResizeJob {
@@ -162,6 +164,9 @@ pub struct App {
     closing: HashSet<u64>,
     close_pending: HashMap<u64, std::sync::mpsc::Receiver<CloseOutcome>>,
     focus_handoff: Option<u64>,
+    /// Taskbar icons created for task windows; the shell is their only owner.
+    icons: HashMap<u64, crate::native::IconHandle>,
+    icon_pending: HashMap<u64, std::sync::mpsc::Receiver<IconOutcome>>,
 }
 
 impl Default for App {
@@ -200,6 +205,8 @@ impl App {
             closing: HashSet::new(),
             close_pending: HashMap::new(),
             focus_handoff: None,
+            icons: HashMap::new(),
+            icon_pending: HashMap::new(),
         }
     }
 }
@@ -566,6 +573,18 @@ impl App {
         }
         self.registry.remove(task_id);
         self.attach_errors.remove(&task_id);
+        self.icon_pending.remove(&task_id);
+        if let Some(icon) = self.icons.remove(&task_id) {
+            if let Err(error) = crate::native::clear_window_icon(icon) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    warnings.push(format!("icon clear failed: {error}"));
+                }
+            }
+        }
+        eprintln!(
+            "task {task_id} icon released; icons_remaining={}",
+            self.icons.len()
+        );
         self.forget_task_resize(task_id);
         self.focus.forget(task_id);
         self.closing.remove(&task_id);
@@ -644,6 +663,12 @@ impl App {
                         eprintln!("attached task {task_id} to host {host} and guest {guest}");
                         self.attached.insert(*task_id, attachment);
                         self.attach_errors.remove(task_id);
+                        let package = self
+                            .registry
+                            .task(*task_id)
+                            .map(|entry| entry.package.clone())
+                            .unwrap_or_default();
+                        self.apply_task_identity(ctx, *task_id, host, &package);
                         let now_ms = self.resize_now_ms();
                         match crate::native::client_size(host) {
                             Ok((width, height)) if width > 0 && height > 0 => {
@@ -689,6 +714,92 @@ impl App {
             .any(|entry| entry.state == crate::tasks::WindowState::Pending)
         {
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    /// Gives an attached task window its own taskbar button and starts its icon fetch.
+    ///
+    /// The identity and the icon are best-effort: a failure is logged once and the window keeps
+    /// the default shell identity or icon, so the task still appears and stays usable.
+    fn apply_task_identity(
+        &mut self,
+        ctx: &egui::Context,
+        task_id: u64,
+        host: isize,
+        package: &str,
+    ) {
+        match crate::native::set_app_user_model_id(host, package) {
+            Ok(()) => eprintln!("task {task_id} uses taskbar identity Serapis.App.{package}"),
+            Err(error) => eprintln!("task {task_id} keeps the default taskbar identity: {error}"),
+        }
+        if self.icon_pending.contains_key(&task_id) || self.icons.contains_key(&task_id) {
+            return;
+        }
+        let request = match serapis_cli::commands::app_icon_request(12, package) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("task {task_id} keeps the default icon: {error}");
+                return;
+            }
+        };
+        let control = self.control();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let outcome = match serapis_cli::client::call(&control, &request) {
+                Ok(response) if response.ok => parse_app_icon(response.result.as_deref()),
+                Ok(response) => Err(response
+                    .error
+                    .unwrap_or_else(|| "the icon request failed".to_owned())),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = sender.send(outcome);
+            worker_ctx.request_repaint();
+        });
+        self.icon_pending.insert(task_id, receiver);
+    }
+
+    /// Applies a fetched icon to its still-attached task window on the UI thread.
+    fn poll_icon_outcomes(&mut self) {
+        let pending: Vec<u64> = self.icon_pending.keys().copied().collect();
+        for task_id in pending {
+            let outcome = match self
+                .icon_pending
+                .get(&task_id)
+                .map(std::sync::mpsc::Receiver::try_recv)
+            {
+                Some(Ok(outcome)) => outcome,
+                Some(Err(std::sync::mpsc::TryRecvError::Empty)) => continue,
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) | None => {
+                    self.icon_pending.remove(&task_id);
+                    eprintln!("the icon worker for task {task_id} stopped before answering");
+                    continue;
+                }
+            };
+            self.icon_pending.remove(&task_id);
+            let Some(host) = self
+                .registry
+                .task(task_id)
+                .and_then(|entry| entry.host_window)
+            else {
+                continue;
+            };
+            match outcome {
+                Ok(icon) => {
+                    match crate::native::set_window_icon(host, &icon.bgra, icon.width, icon.height)
+                    {
+                        Ok(owned) => {
+                            if let Some(previous) = self.icons.insert(task_id, owned) {
+                                let _ = crate::native::clear_window_icon(previous);
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("task {task_id} keeps the default icon: {error}");
+                        }
+                    }
+                }
+                Err(error) => eprintln!("task {task_id} keeps the default icon: {error}"),
+            }
         }
     }
 
@@ -1102,6 +1213,15 @@ impl App {
         self.registry.clear();
         self.attach_errors.clear();
         self.guest_windows = None;
+        self.icon_pending.clear();
+        for (_, icon) in self.icons.drain() {
+            if let Err(error) = crate::native::clear_window_icon(icon) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    self.message = format!("task icon clear failed: {error}");
+                }
+            }
+        }
+        eprintln!("task icons released; icons_remaining={}", self.icons.len());
         self.focus = FocusCoordinator::default();
         self.focus_pending = None;
         self.last_foreground = None;
@@ -1179,6 +1299,7 @@ impl eframe::App for App {
         self.poll_close_outcomes();
         self.apply_focus_handoff(ctx);
         self.try_attach_pending(ctx, &tasks);
+        self.poll_icon_outcomes();
         self.sync_resizes(ctx);
         self.sync_focus(ctx);
         if !self.close_pending.is_empty() {
