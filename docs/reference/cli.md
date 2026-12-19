@@ -40,6 +40,7 @@ must be finished in M1, not M3.
 | `serapis log --follow --level warn` | stream logs without opening the UI |
 | `serapis status --json` | machine output, for scripts |
 | `serapis dev adb` | print the active `adb connect` address |
+| `serapis dev stats [--json]` | print the guest's SurfaceFlinger layer count and available memory (`RuntimeStats`) |
 
 `--json` on every command with structured output is a requirement, not an addition. CI must
 not be asked to parse text meant for humans.
@@ -53,6 +54,7 @@ Each extra display gets a distinct initial window size so the shell can map scan
 Since 2026-12-19 `app resize` maps to `resizeTask` for per-window resize and DPI ([ADR-0019](../adr/0019-m3-resize-and-per-window-dpi.md)).
 Since 2026-12-19 `app close` maps to `closeTask`, which clears the task display's forced overrides and stops the app through the `stopApp` path ([ADR-0020](../adr/0020-m3-close-task.md)).
 Since 2026-12-19 `app icon` maps to `getAppIcon`, which returns the guest-rendered 96x96 BGRA icon for a package ([ADR-0021](../adr/0021-m3-taskbar-icons.md)).
+Since 2026-12-19 `dev stats` maps to `getRuntimeStats`, which returns the SurfaceFlinger layer count and guest available memory ([ADR-0022](../adr/0022-m3-runtime-stats.md)).
 
 ## 3. Global options
 
