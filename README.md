@@ -137,6 +137,8 @@ The full design, including the state machine and data flow, is in the
 | **M4** | Container backend on Linux | the same apps, lower CPU overhead |
 | **M5** | Distribution | the installer works on a clean machine |
 
+**M3** is complete for Windows/WHPX on `main` but is not part of the `v0.1.0-alpha` zip ([M3 acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
+
 **Execution order:** M0 → M1 → M3 → M4 → M5. M2 (Google layer) is off the critical path,
 because developers test their own APK and do not need the Play Store.
 
