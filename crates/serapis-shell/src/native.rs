@@ -5,12 +5,35 @@ mod imp {
     use std::io;
 
     use serapis_vmm_control::win32_window::{
-        AttachedWindow, activate_window as win32_activate_window, attach_window, client_rect,
-        find_unique_by_title, focus_child as win32_focus_child,
+        AttachedWindow, OwnedIcon, activate_window as win32_activate_window, attach_window,
+        client_rect, find_unique_by_title, focus_child as win32_focus_child,
         foreground_window as win32_foreground_window, guest_windows_by_area,
-        hide_window as win32_hide_window, move_window, windows_for_process,
+        hide_window as win32_hide_window, move_window, set_app_user_model_id as win32_set_app_id,
+        set_window_icon as win32_set_window_icon, task_app_user_model_id, windows_for_process,
         windows_with_class_prefix,
     };
+
+    /// An icon owned by one task window; clear it before that window is destroyed.
+    pub type IconHandle = OwnedIcon;
+
+    pub fn set_window_icon(
+        host: isize,
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+    ) -> io::Result<IconHandle> {
+        win32_set_window_icon(host, bgra, width, height)
+    }
+
+    pub fn clear_window_icon(icon: IconHandle) -> io::Result<()> {
+        icon.clear()
+    }
+
+    /// Gives the task window its own `Serapis.App.<package>` taskbar identity.
+    pub fn set_app_user_model_id(host: isize, package: &str) -> io::Result<()> {
+        let app_id = task_app_user_model_id(package)?;
+        win32_set_app_id(host, &app_id)
+    }
 
     /// A live attachment that restores the crosvm window when dropped explicitly.
     #[derive(Debug)]
@@ -85,6 +108,39 @@ mod imp {
         }
     }
 
+    /// Taskbar icons are a Windows-only capability; this stub keeps the type available.
+    #[derive(Debug)]
+    pub struct IconHandle;
+
+    impl IconHandle {
+        pub fn clear(self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub fn set_window_icon(
+        _host: isize,
+        _bgra: &[u8],
+        _width: u32,
+        _height: u32,
+    ) -> io::Result<IconHandle> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "taskbar icons are implemented for Windows only",
+        ))
+    }
+
+    pub fn clear_window_icon(icon: IconHandle) -> io::Result<()> {
+        icon.clear()
+    }
+
+    pub fn set_app_user_model_id(_host: isize, _package: &str) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "taskbar identities are implemented for Windows only",
+        ))
+    }
+
     pub fn guest_windows() -> io::Result<Vec<isize>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -140,6 +196,7 @@ mod imp {
 }
 
 pub use imp::{
-    Attachment, activate_window, attach, client_size, focus_child, foreground_window,
-    guest_windows, hide_window, resize_child,
+    Attachment, IconHandle, activate_window, attach, clear_window_icon, client_size, focus_child,
+    foreground_window, guest_windows, hide_window, resize_child, set_app_user_model_id,
+    set_window_icon,
 };
