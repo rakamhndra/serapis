@@ -42,6 +42,19 @@ object WindowBridge {
         val dpi: Int,
     )
 
+    /** The closed task, its display and whether display cleanup and the stop both completed. */
+    data class CloseInfo(
+        val taskId: Int,
+        val displayId: Int,
+        val cleared: Boolean,
+        val stopped: Boolean,
+    )
+
+    /** The close result string returned by the agent. */
+    fun closeResult(info: CloseInfo): String =
+        "{\"task_id\":${info.taskId},\"display_id\":${info.displayId}," +
+            "\"cleared\":${info.cleared},\"stopped\":${info.stopped}}"
+
     /** The resize result string returned by the agent. */
     fun resizeResult(info: ResizeInfo): String =
         "{\"task_id\":${info.taskId},\"display_id\":${info.displayId}," +
@@ -334,7 +347,7 @@ object WindowBridge {
         return info
     }
 
-    /** Rolls back forced size and density for [displayId]; task-close cleanup is deferred to Task 5. */
+    /** Rolls back forced size and density for [displayId]; also used when a task window closes. */
     fun clearResize(displayId: Int): Boolean {
         if (displayId < 0) return false
         val window = windowManagerService()
@@ -370,6 +383,165 @@ object WindowBridge {
                 "density_cleared=$densityCleared cleared=$cleared",
         )
         return cleared
+    }
+
+    /** The package name of a task info from its top or base activity component. */
+    private fun taskPackageName(info: Any?): String? {
+        if (info == null) return null
+        for (name in listOf("topActivity", "baseActivity", "origActivity", "realActivity")) {
+            val component = objectProperty(info, name) ?: continue
+            val packageName = try {
+                component.javaClass.methods.firstOrNull {
+                    it.name == "getPackageName" && it.parameterTypes.isEmpty()
+                }?.invoke(component) as? String
+            } catch (_: Throwable) {
+                null
+            }
+            if (!packageName.isNullOrEmpty()) return packageName
+        }
+        return null
+    }
+
+    private fun objectProperty(target: Any, name: String): Any? {
+        val getter = "get${name.replaceFirstChar { it.uppercase() }}"
+        for (methodName in listOf(getter, name)) {
+            try {
+                val method = target.javaClass.methods.firstOrNull {
+                    it.name == methodName && it.parameterTypes.isEmpty()
+                }
+                if (method != null) {
+                    val value = method.invoke(target)
+                    if (value != null) return value
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            val field = target.javaClass.getDeclaredField(name)
+            field.isAccessible = true
+            val value = field.get(target)
+            if (value != null) return value
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+
+    /** Resolves the package that owns [taskId] from ActivityTaskManager's task list. */
+    private fun taskPackage(service: Any, taskId: Int): String? {
+        for (name in listOf("getAllRootTaskInfos", "getRootTaskInfos")) {
+            val method = service.javaClass.methods.firstOrNull {
+                it.name == name && it.parameterTypes.isEmpty()
+            } ?: continue
+            try {
+                val list = method.invoke(service) as? List<*> ?: continue
+                for (info in list) {
+                    val id = intProperty(info, "taskId")
+                        ?: intProperty(info, "rootTaskId")
+                        ?: intProperty(info, "id")
+                    if (id != taskId) continue
+                    taskPackageName(info)?.let { return it }
+                }
+            } catch (error: Throwable) {
+                Log.i(TAG, "task_query_error=${method.name}:${error.cause ?: error}")
+            }
+        }
+        val getTasks = service.javaClass.methods.firstOrNull {
+            it.name == "getTasks" && it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType
+        }
+        if (getTasks != null) {
+            try {
+                val list = getTasks.invoke(service, 1024) as? List<*> ?: emptyList<Any>()
+                for (info in list) {
+                    val id = intProperty(info, "taskId") ?: intProperty(info, "id")
+                    if (id != taskId) continue
+                    taskPackageName(info)?.let { return it }
+                }
+            } catch (error: Throwable) {
+                Log.i(TAG, "task_query_error=getTasks:${error.cause ?: error}")
+            }
+        }
+        return null
+    }
+
+    /** Whether a stopped task id is still present in a `dumpsys activity activities` dump. */
+    fun taskPresentInActivities(taskId: Int, dump: String): Boolean =
+        taskId > 0 && Regex("#$taskId(?!\\d)").containsMatchIn(dump)
+
+    /** Whether a package still has a layer in a `dumpsys SurfaceFlinger --list` dump. */
+    fun packagePresentInSurfaces(packageName: String, dump: String): Boolean =
+        packageName.isNotEmpty() && dump.contains(packageName)
+
+    private fun verifyClose(taskId: Int, packageName: String) {
+        try {
+            var presentTask = true
+            var presentSurface = true
+            var activityExit = 0
+            var surfaceExit = 0
+            var queriesOk = false
+            var attempts = 0
+            for (attempt in 1..10) {
+                attempts = attempt
+                val activity = Shell.run("dumpsys", "activity", "activities")
+                val surface = Shell.run("dumpsys", "SurfaceFlinger", "--list")
+                activityExit = activity.first
+                surfaceExit = surface.first
+                val activityOk = activityExit == 0 && !activity.second.contains("Permission Denial")
+                val surfaceOk = surfaceExit == 0 && !surface.second.contains("Permission Denial")
+                queriesOk = activityOk && surfaceOk
+                if (!queriesOk) {
+                    presentTask = true
+                    presentSurface = true
+                    break
+                }
+                presentTask = taskPresentInActivities(taskId, activity.second)
+                presentSurface = packagePresentInSurfaces(packageName, surface.second)
+                if (!presentTask && !presentSurface) break
+                Thread.sleep(100)
+            }
+            Log.i(
+                TAG,
+                "close_verify task=$taskId package=$packageName task_present=$presentTask " +
+                    "surface_present=$presentSurface queries_ok=$queriesOk " +
+                    "activity_exit=$activityExit surface_exit=$surfaceExit attempts=$attempts",
+            )
+        } catch (error: Throwable) {
+            Log.i(TAG, "close_verify_error task=$taskId ${error.javaClass.simpleName}: ${error.message}")
+        }
+    }
+
+    /**
+     * Closes [taskId]: clears its display's forced size and density, then runs the same
+     * force-stop path `stopApp` uses so the package stays installed.
+     */
+    fun close(context: Context, taskId: Int): CloseInfo {
+        require(taskId > 0) { "task_id must be positive" }
+        val service = activityTaskManagerService()
+        val displayId = taskDisplayId(service, taskId)
+            ?: throw IllegalStateException("task $taskId is not on a display")
+        val packageName = taskPackage(service, taskId)
+            ?: throw IllegalStateException("task $taskId has no resolvable package")
+        val cleared = clearResize(displayId)
+        Shell.forceStop(context, packageName)
+        val installed = try {
+            context.packageManager.getPackageInfo(
+                packageName,
+                android.content.pm.PackageManager.PackageInfoFlags.of(0),
+            )
+            true
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            false
+        }
+        if (!installed) {
+            throw IllegalStateException("package $packageName is not installed after closing task $taskId")
+        }
+        Log.i(
+            TAG,
+            "close_task task=$taskId display=$displayId package=$packageName " +
+                "cleared=$cleared stopped=true installed=$installed",
+        )
+        verifyClose(taskId, packageName)
+        return CloseInfo(taskId, displayId, cleared, true)
     }
 
     /**

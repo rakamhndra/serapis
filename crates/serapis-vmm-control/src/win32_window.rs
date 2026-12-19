@@ -72,6 +72,10 @@ const SWP_FRAMECHANGED: u32 = 0x0020;
 const GA_PARENT: u32 = 1;
 /// `GW_HWNDPREV`: previous window in the z-order (the nearest window above this one).
 const GW_HWNDPREV: u32 = 3;
+/// `SW_HIDE`: hide the window without destroying it.
+const SW_HIDE: i32 = 0;
+/// `SW_SHOWNA`: show the window without changing foreground activation.
+const SW_SHOWNA: i32 = 8;
 
 /// A point in physical pixels.
 #[repr(C)]
@@ -125,6 +129,7 @@ unsafe extern "system" {
     fn ClientToScreen(window: Handle, point: *mut Point) -> Bool;
     fn AttachThreadInput(attach: Dword, attach_to: Dword, do_attach: Bool) -> Bool;
     fn SetFocus(window: Handle) -> Handle;
+    fn ShowWindow(window: Handle, command: i32) -> Bool;
 }
 
 #[link(name = "kernel32")]
@@ -221,6 +226,34 @@ fn require_window(handle: isize) -> io::Result<()> {
             "the window is gone",
         ))
     }
+}
+
+/// Hides a live window without destroying it.
+///
+/// `ShowWindow` returns the previous visibility state rather than a success code, so this checks
+/// the handle names a live window first and treats the visibility change itself as infallible.
+pub fn hide_window(handle: isize) -> io::Result<()> {
+    require_window(handle)?;
+    // SAFETY: `handle` passed `IsWindow` just above, and `ShowWindow` only changes its visibility
+    // state; it does not dereference or retain the Rust-side token.
+    unsafe {
+        ShowWindow(handle as Handle, SW_HIDE);
+    }
+    Ok(())
+}
+
+/// Shows a live window without changing foreground activation.
+///
+/// `ShowWindow` returns the previous visibility state rather than a success code, so this checks
+/// the handle names a live window first and treats the visibility change itself as infallible.
+pub fn show_window(handle: isize) -> io::Result<()> {
+    require_window(handle)?;
+    // SAFETY: `handle` passed `IsWindow` just above, and `ShowWindow` only changes its visibility
+    // state; it does not dereference or retain the Rust-side token.
+    unsafe {
+        ShowWindow(handle as Handle, SW_SHOWNA);
+    }
+    Ok(())
 }
 
 /// The current parent of `handle`, or `None` when it sits on the desktop.
@@ -636,6 +669,16 @@ pub fn attach_window(child: isize, parent: isize, bounds: Rect) -> io::Result<At
             original_rect,
         );
         return Err(with_rollback(error, "geometry rollback", rollback));
+    }
+    if let Err(error) = show_window(child) {
+        let rollback = restore_window(
+            child,
+            original_parent,
+            original_style,
+            original_ex_style,
+            original_rect,
+        );
+        return Err(with_rollback(error, "visibility rollback", rollback));
     }
     Ok(AttachedWindow {
         child,
@@ -1124,6 +1167,17 @@ mod tests {
         let windows = vec![titled(1, "same", 536, 960), titled(2, "same", 536, 960)];
         assert!(find_unique_by_title(&windows, "same").is_err());
         assert!(find_unique_by_client_size(&windows, 536, 960).is_err());
+    }
+
+    #[test]
+    fn hide_window_rejects_stale_handles() {
+        assert!(hide_window(0).is_err());
+        assert!(hide_window(1).is_err());
+    }
+
+    #[test]
+    fn show_window_rejects_stale_handles() {
+        assert!(show_window(0).is_err());
     }
 
     #[test]

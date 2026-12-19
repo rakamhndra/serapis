@@ -111,6 +111,16 @@ impl FocusCoordinator {
         }
     }
 
+    /// Removes a closed task's focus memory so the next foreground change is dispatched.
+    pub fn forget(&mut self, task_id: u64) {
+        if self.host_task == Some(task_id) {
+            self.host_task = None;
+        }
+        if self.guest_task == Some(task_id) {
+            self.guest_task = None;
+        }
+    }
+
     /// A polled guest focus change activates its host window without sending focus back.
     pub fn guest_reported(&mut self, task: u64, host_changed: bool) -> Option<FocusAction> {
         if self.guest_task == Some(task) {
@@ -403,6 +413,13 @@ impl TaskRegistry {
         Ok(())
     }
 
+    /// Whether a task is registered and currently has an attached window.
+    pub fn is_attached(&self, task_id: u64) -> bool {
+        self.tasks
+            .get(&task_id)
+            .is_some_and(|entry| entry.state == WindowState::Attached)
+    }
+
     /// A vanished host or guest window marks the entry detached but keeps its task slot.
     pub fn mark_detached(&mut self, task_id: u64) -> Result<(), RegistryError> {
         let entry = self
@@ -492,6 +509,51 @@ mod tests {
             Some(FocusAction::ActivateHost(12))
         );
         assert_eq!(focus.guest_reported(12, true), None);
+    }
+
+    #[test]
+    fn forgetting_a_closed_task_clears_its_focus_only() {
+        let mut focus = FocusCoordinator::default();
+        focus.foreground_changed(14);
+        focus.focus_confirmed(14);
+        focus.foreground_changed(15);
+        focus.focus_confirmed(15);
+
+        focus.forget(15);
+
+        assert_eq!(focus.host_task(), None);
+        assert_eq!(focus.guest_task(), None);
+        assert_eq!(
+            focus.guest_reported(13, true),
+            Some(FocusAction::ActivateHost(13))
+        );
+    }
+
+    #[test]
+    fn forgetting_another_task_keeps_the_current_focus() {
+        let mut focus = FocusCoordinator::default();
+        focus.foreground_changed(14);
+        focus.focus_confirmed(14);
+
+        focus.forget(15);
+
+        assert_eq!(focus.host_task(), Some(14));
+        assert_eq!(focus.guest_task(), Some(14));
+        assert_eq!(focus.foreground_changed(14), None);
+    }
+
+    #[test]
+    fn only_an_attached_registered_task_counts_as_attached() {
+        let mut registry = registry();
+        assert!(!registry.is_attached(10));
+        registry.register(10, "com.example.one", 0).unwrap();
+        assert!(!registry.is_attached(10));
+        registry.set_attached(10, 100, 200).unwrap();
+        assert!(registry.is_attached(10));
+        registry.mark_detached(10).unwrap();
+        assert!(!registry.is_attached(10));
+        registry.remove(10);
+        assert!(!registry.is_attached(10));
     }
 
     #[test]

@@ -147,6 +147,22 @@ pub fn resize_request(
     })
 }
 
+/// `closeTask` closes a task through the agent's stop path and clears its display overrides.
+pub fn close_request(id: u64, task_id: u64) -> Result<Request, String> {
+    if task_id == 0 || task_id > i32::MAX as u64 {
+        return Err(format!("task_id must be between 1 and {}", i32::MAX));
+    }
+    let params = serapis_agent_protocol::window::WindowCommand::Close { task_id }
+        .params()
+        .map_err(|error| format!("invalid close parameters: {error}"))?;
+    Ok(Request {
+        id,
+        method: Method::CloseTask,
+        params,
+        deadline_ms: TIMEOUT_MS,
+    })
+}
+
 /// `stopApp` takes the same dual key as `launchApp`, for the same backward compatibility.
 pub fn stop_request(id: u64, package: &str) -> Request {
     Request {
@@ -333,6 +349,26 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
                 println!(
                     "resized task {} on display {} to {}x{} @ {} dpi",
                     state.task_id, state.display_id, state.width, state.height, state.dpi
+                );
+            }
+            Ok(())
+        }
+        Command::App {
+            command: AppCommand::Close { task_id },
+        } => {
+            let request = close_request(10, *task_id)
+                .map_err(|message| Failure::new(AppError::Usage, message))?;
+            let response = call(&path, &request).map_err(from_client)?;
+            let result = payload(&response).map_err(Failure::general)?;
+            let state = serapis_agent_protocol::window::parse_close_state(Some(result))
+                .map_err(Failure::general)?;
+            let state_json = serde_json::json!(&state);
+            if cli.json {
+                println!("{state_json}");
+            } else {
+                println!(
+                    "closed task {} on display {} (cleared={}, stopped={})",
+                    state.task_id, state.display_id, state.cleared, state.stopped
                 );
             }
             Ok(())
@@ -1320,6 +1356,18 @@ mod tests {
         let dir = PathBuf::from("custom-data");
         let cli = Cli::try_parse_from(["serapis", "--data-dir", "custom-data", "status"]).unwrap();
         assert_eq!(control_path(&cli), control_path_for_data_dir(&dir));
+    }
+
+    #[test]
+    fn a_close_request_encodes_the_task_id() {
+        let request = close_request(10, 14).unwrap();
+        assert_eq!(request.id, 10);
+        assert_eq!(request.method, Method::CloseTask);
+        assert_eq!(request.deadline_ms, 5_000);
+        let params: serde_json::Value = serde_json::from_str(&request.params).unwrap();
+        assert_eq!(params, serde_json::json!({ "task_id": 14 }));
+        assert!(close_request(10, 0).is_err());
+        assert!(close_request(10, i32::MAX as u64 + 1).is_err());
     }
 
     #[test]

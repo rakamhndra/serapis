@@ -59,6 +59,27 @@ fn app_launch_accepts_a_display_target() {
 }
 
 #[test]
+fn app_close_accepts_a_positive_task_id() {
+    let cli = Cli::try_parse_from(["serapis", "app", "close", "14", "--json"]).unwrap();
+
+    match cli.command {
+        Command::App {
+            command: AppCommand::Close { task_id },
+        } => {
+            assert!(cli.json);
+            assert_eq!(task_id, 14);
+        }
+        _ => panic!("expected command: app close"),
+    }
+}
+
+#[test]
+fn app_close_rejects_zero_and_overflowing_task_ids() {
+    assert!(Cli::try_parse_from(["serapis", "app", "close", "0"]).is_err());
+    assert!(Cli::try_parse_from(["serapis", "app", "close", "2147483648"]).is_err());
+}
+
+#[test]
 fn app_resize_accepts_a_task_and_positive_dimensions() {
     let cli = Cli::try_parse_from([
         "serapis", "app", "resize", "14", "--width", "335", "--height", "1200", "--dpi", "160",

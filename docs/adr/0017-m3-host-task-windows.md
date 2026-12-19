@@ -49,4 +49,4 @@ Extracting a second guest app was rejected because it adds signing, image and IP
 - The guest agent APK and system image must be rebuilt for the optional task id.
 - Task 3 resolves secondary-display input routing and focus through [ADR-0018](0018-m3-focus-and-display-input.md).
 - Task 4 replaces the initial-size mapping with explicit resize ownership through [ADR-0019](0019-m3-resize-and-per-window-dpi.md).
-- Task 5 must detach the host window and call `stopApp` rather than destroying the crosvm window.
+- Task 5 resolves close through [ADR-0020](0020-m3-close-task.md): the shell detaches and hides the crosvm child window and calls `closeTask` instead of destroying the crosvm window.

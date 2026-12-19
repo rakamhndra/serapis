@@ -50,3 +50,4 @@ Re-enumerating crosvm windows by client area after every resize was rejected bec
 - crosvm stays on patches `0001`, `0002` and `0003`, with no new patch and no rebuild divergence.
 - `profiles/`, `LaunchSpec` and supervisor arguments are unchanged.
 - [ADR-0017](0017-m3-host-task-windows.md) Task 4 resize ownership and [ADR-0018](0018-m3-focus-and-display-input.md) focus/input contracts compose with this decision.
+- Task 5 resolves task-close display cleanup through [ADR-0020](0020-m3-close-task.md), which calls `clearResize` before the `stopApp` path.
