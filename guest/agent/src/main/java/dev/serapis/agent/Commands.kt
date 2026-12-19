@@ -36,6 +36,7 @@ class Commands(private val context: Context) {
                 "resize_task" -> resizeTask(request)
                 "close_task" -> closeTask(request)
                 "get_app_icon" -> appIcon(request)
+                "get_runtime_stats" -> runtimeStats(request)
                 "stop_app" -> stop(request)
                 "get_screenshot" -> screenshot(request)
                 "list_packages" -> listPackages(request)
@@ -168,6 +169,20 @@ class Commands(private val context: Context) {
             .put("format", "bgra")
             .put("data", encoded)
         return Json.result(request.id, result.toString())
+    }
+
+    /** Task 7 diagnostics: SurfaceFlinger layer count and available guest memory. */
+    private fun runtimeStats(request: Json.Request): ByteArray {
+        val (code, dump) = Shell.run("dumpsys", "SurfaceFlinger", "--list")
+        if (code != 0 || dump.contains("Permission Denial")) {
+            return Json.error(request.id, "cannot read SurfaceFlinger layers")
+        }
+        val snapshot = RuntimeStats.read(context, dump)
+        if (snapshot.surfaceLayers <= 0) {
+            return Json.error(request.id, "SurfaceFlinger reported no layers")
+        }
+        RuntimeStats.log(snapshot)
+        return Json.result(request.id, snapshot.json())
     }
 
     /** Stops the app; the package stays installed, so `app list` still reports it. */

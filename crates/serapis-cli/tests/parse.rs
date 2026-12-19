@@ -1,5 +1,5 @@
 use clap::Parser;
-use serapis_cli::cli::{AppCommand, Cli, Command, SessionCommand};
+use serapis_cli::cli::{AppCommand, Cli, Command, DevCommand, SessionCommand};
 use serapis_cli::exit::Exit;
 use serapis_core::error::AppError;
 use std::path::PathBuf;
@@ -188,6 +188,17 @@ fn session_start_rejects_zero_and_an_overflowing_display_count() {
     assert!(
         Cli::try_parse_from(["serapis", "session", "start", "--displays", "999999999999"]).is_err()
     );
+}
+
+#[test]
+fn dev_stats_parses_with_json() {
+    let cli = Cli::try_parse_from(["serapis", "dev", "stats", "--json"]).unwrap();
+    match cli.command {
+        Command::Dev {
+            command: DevCommand::Stats,
+        } => assert!(cli.json),
+        _ => panic!("expected command: dev stats"),
+    }
 }
 
 #[test]

@@ -16,7 +16,7 @@ use serapis_core::state::State;
 use serapis_hypervisor::{gpt, image};
 use serapis_provision::channel::Channel;
 
-use crate::cli::{AppCommand, Cli, Command, SessionCommand};
+use crate::cli::{AppCommand, Cli, Command, DevCommand, SessionCommand};
 use crate::client::{ClientError, call, call_named};
 use crate::exit::Exit;
 
@@ -223,6 +223,16 @@ pub fn encode_app_icon_bmp(
         out.extend_from_slice(&icon.bgra[start..start + stride]);
     }
     Ok(out)
+}
+
+/// `getRuntimeStats` returns the guest's SurfaceFlinger layer count and available memory.
+pub fn runtime_stats_request(id: u64) -> Request {
+    Request {
+        id,
+        method: Method::GetRuntimeStats,
+        params: "{}".to_owned(),
+        deadline_ms: TIMEOUT_MS,
+    }
 }
 
 /// `stopApp` takes the same dual key as `launchApp`, for the same backward compatibility.
@@ -513,6 +523,23 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
         Command::App {
             command: AppCommand::List,
         } => run_list(&path, cli.json),
+        Command::Dev {
+            command: DevCommand::Stats,
+        } => {
+            let response = call(&path, &runtime_stats_request(12)).map_err(from_client)?;
+            let result = payload(&response).map_err(Failure::general)?;
+            let stats = serapis_agent_protocol::stats::parse_runtime_stats(Some(result))
+                .map_err(Failure::general)?;
+            if cli.json {
+                println!("{}", serde_json::json!(&stats));
+            } else {
+                println!(
+                    "surface layers: {}; guest memory available: {} KiB",
+                    stats.surface_layers, stats.mem_avail_kb
+                );
+            }
+            Ok(())
+        }
         Command::Init {
             vendor,
             channel,

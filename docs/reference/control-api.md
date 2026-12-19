@@ -131,6 +131,10 @@ provides `--no-clipboard-autosync` for the same reason.
 | `streamLogcat` | `filter?`, `min_level?` | line stream |
 | `streamAudio` | `format: pcm` | PCM stream |
 | `getDiagnostics` | none | component versions, image hash, profile, last log |
+| `getRuntimeStats` | none | `surface_layers`, `mem_avail_kb` |
+
+[ADR-0022](../adr/0022-m3-runtime-stats.md) adds `getRuntimeStats` for the Task 7 stress probe: `surface_layers` counts the non-blank lines of `dumpsys SurfaceFlinger --list` and `mem_avail_kb` reads `ActivityManager.MemoryInfo.availMem`.
+The probe samples it every 120 s to assert the layer count stays flat and returns to the pre-launch baseline after close-all.
 
 ## 3. CLI counterparts
 
@@ -153,6 +157,7 @@ the rest are stubs.
 | `serapis app shot <pkg> -o out.png` | `getScreenshot` |
 | `serapis log` | `streamLogcat` |
 | `serapis prop` | `getProperties` |
+| `serapis dev stats [--json]` | `getRuntimeStats` |
 
 ## 4. Deliberately absent
 

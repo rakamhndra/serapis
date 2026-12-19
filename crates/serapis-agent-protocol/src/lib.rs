@@ -11,6 +11,7 @@
 use std::fmt;
 
 pub mod rpc;
+pub mod stats;
 pub mod window;
 
 /// The hard limit for one frame, including the kind byte.

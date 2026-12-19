@@ -1,6 +1,7 @@
 use serapis_agent_protocol::rpc::{
     Method, Request, Response, decode_request, encode_request, parse_launch_task_id,
 };
+use serapis_agent_protocol::stats::{MAX_MEM_AVAIL_KB, MAX_SURFACE_LAYERS, parse_runtime_stats};
 use serapis_agent_protocol::{Frame, Kind, encode};
 
 #[test]
@@ -79,6 +80,59 @@ fn the_get_app_icon_method_serializes_to_get_app_icon_and_round_trips() {
 
     let bytes = encode_request(&request).unwrap();
     assert_eq!(decode_request(&bytes).unwrap(), request);
+}
+
+#[test]
+fn the_get_runtime_stats_method_serializes_to_get_runtime_stats_and_round_trips() {
+    let request = Request {
+        id: 12,
+        method: Method::GetRuntimeStats,
+        params: "{}".to_owned(),
+        deadline_ms: 5_000,
+    };
+
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(json["method"], "get_runtime_stats");
+
+    let bytes = encode_request(&request).unwrap();
+    assert_eq!(decode_request(&bytes).unwrap(), request);
+}
+
+#[test]
+fn runtime_stats_parse_both_wire_shapes_and_reject_out_of_range_values() {
+    let expected = serapis_agent_protocol::stats::RuntimeStats {
+        surface_layers: 128,
+        mem_avail_kb: 1_234_567,
+    };
+    let raw = r#"{"surface_layers":128,"mem_avail_kb":1234567}"#;
+    assert_eq!(parse_runtime_stats(Some(raw)).unwrap(), expected);
+    let quoted = serde_json::to_string(raw).unwrap();
+    assert_eq!(parse_runtime_stats(Some(&quoted)).unwrap(), expected);
+
+    let bad = [
+        r#"{"surface_layers":0,"mem_avail_kb":1}"#.to_owned(),
+        format!(
+            r#"{{"surface_layers":{},"mem_avail_kb":1}}"#,
+            MAX_SURFACE_LAYERS + 1
+        ),
+        r#"{"surface_layers":1,"mem_avail_kb":0}"#.to_owned(),
+        format!(
+            r#"{{"surface_layers":1,"mem_avail_kb":{}}}"#,
+            MAX_MEM_AVAIL_KB + 1
+        ),
+        r#"{"surface_layers":1}"#.to_owned(),
+        r#"{"mem_avail_kb":1}"#.to_owned(),
+        r#"{"surface_layers":-1,"mem_avail_kb":1}"#.to_owned(),
+        r#"{"surface_layers":"1","mem_avail_kb":1}"#.to_owned(),
+        "{}".to_owned(),
+    ];
+    for case in &bad {
+        assert!(
+            parse_runtime_stats(Some(case)).is_err(),
+            "must reject {case}"
+        );
+    }
+    assert!(parse_runtime_stats(None).is_err());
 }
 
 #[test]
