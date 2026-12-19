@@ -63,6 +63,12 @@ class WindowBridgeTest {
         """.trimIndent()
         assertEquals(true, WindowBridge.taskPresentInActivities(14, activities))
         assertEquals(false, WindowBridge.taskPresentInActivities(15, activities))
+        val unrelated = "Transition #15 android.os.BinderProxy\nActivityRecord{abc u0 other.app/.MainActivity t150}"
+        assertEquals(false, WindowBridge.taskPresentInActivities(15, unrelated))
+        val stale = "mLastFocusedRootTask=Task{7a1af13 #15 type=standard A=10124:dev.serapis.fixture.three}"
+        assertEquals(false, WindowBridge.taskPresentInActivities(15, stale))
+        val record = "* Hist  #0: ActivityRecord{abc u0 dev.serapis.fixture.two/.MainActivity t14}"
+        assertEquals(true, WindowBridge.taskPresentInActivities(14, record))
 
         val surfaces = """
             com.android.settings/com.android.settings.Settings#0

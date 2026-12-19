@@ -416,12 +416,16 @@ object WindowBridge {
             } catch (_: Throwable) {
             }
         }
-        try {
-            val field = target.javaClass.getDeclaredField(name)
-            field.isAccessible = true
-            val value = field.get(target)
-            if (value != null) return value
-        } catch (_: Throwable) {
+        var candidate: Class<*>? = target.javaClass
+        while (candidate != null) {
+            try {
+                val field = candidate.getDeclaredField(name)
+                field.isAccessible = true
+                val value = field.get(target)
+                if (value != null) return value
+            } catch (_: Throwable) {
+            }
+            candidate = candidate.superclass
         }
         return null
     }
@@ -464,9 +468,30 @@ object WindowBridge {
         return null
     }
 
-    /** Whether a stopped task id is still present in a `dumpsys activity activities` dump. */
-    fun taskPresentInActivities(taskId: Int, dump: String): Boolean =
-        taskId > 0 && Regex("#$taskId(?!\\d)").containsMatchIn(dump)
+    private fun taskRecordPattern(taskId: Int): Regex =
+        Regex("^\\s*\\* Task\\{[^\\n]*#$taskId(?!\\d)")
+
+    private fun activityRecordPattern(taskId: Int): Regex =
+        Regex("^\\s*\\* Hist\\s+#\\d+:[^\\n]*\\bActivityRecord\\{[^\\n]*\\bt$taskId(?!\\d)")
+
+    /** Whether a stopped task id is still present as a task or activity record in an activities dump. */
+    fun taskPresentInActivities(taskId: Int, dump: String): Boolean {
+        if (taskId <= 0) return false
+        val taskPattern = taskRecordPattern(taskId)
+        val activityPattern = activityRecordPattern(taskId)
+        return dump.lineSequence().any { line ->
+            taskPattern.containsMatchIn(line) || activityPattern.containsMatchIn(line)
+        }
+    }
+
+    private fun taskMatchLineInActivities(taskId: Int, dump: String): String? {
+        if (taskId <= 0) return null
+        val taskPattern = taskRecordPattern(taskId)
+        val activityPattern = activityRecordPattern(taskId)
+        return dump.lineSequence().firstOrNull { line ->
+            taskPattern.containsMatchIn(line) || activityPattern.containsMatchIn(line)
+        }?.trim()?.take(160)
+    }
 
     /** Whether a package still has a layer in a `dumpsys SurfaceFlinger --list` dump. */
     fun packagePresentInSurfaces(packageName: String, dump: String): Boolean =
@@ -480,6 +505,7 @@ object WindowBridge {
             var surfaceExit = 0
             var queriesOk = false
             var attempts = 0
+            var matchLine = ""
             for (attempt in 1..10) {
                 attempts = attempt
                 val activity = Shell.run("dumpsys", "activity", "activities")
@@ -496,6 +522,11 @@ object WindowBridge {
                 }
                 presentTask = taskPresentInActivities(taskId, activity.second)
                 presentSurface = packagePresentInSurfaces(packageName, surface.second)
+                matchLine = if (presentTask) {
+                    taskMatchLineInActivities(taskId, activity.second) ?: ""
+                } else {
+                    ""
+                }
                 if (!presentTask && !presentSurface) break
                 Thread.sleep(100)
             }
@@ -503,7 +534,8 @@ object WindowBridge {
                 TAG,
                 "close_verify task=$taskId package=$packageName task_present=$presentTask " +
                     "surface_present=$presentSurface queries_ok=$queriesOk " +
-                    "activity_exit=$activityExit surface_exit=$surfaceExit attempts=$attempts",
+                    "activity_exit=$activityExit surface_exit=$surfaceExit attempts=$attempts " +
+                    "task_match=${matchLine.replace("\"", "'")}",
             )
         } catch (error: Throwable) {
             Log.i(TAG, "close_verify_error task=$taskId ${error.javaClass.simpleName}: ${error.message}")

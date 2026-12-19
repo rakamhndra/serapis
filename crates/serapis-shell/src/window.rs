@@ -161,6 +161,7 @@ pub struct App {
     child_sizes: HashMap<u64, (i32, i32)>,
     closing: HashSet<u64>,
     close_pending: HashMap<u64, std::sync::mpsc::Receiver<CloseOutcome>>,
+    focus_handoff: Option<u64>,
 }
 
 impl Default for App {
@@ -198,8 +199,18 @@ impl App {
             child_sizes: HashMap::new(),
             closing: HashSet::new(),
             close_pending: HashMap::new(),
+            focus_handoff: None,
         }
     }
+}
+
+fn focus_handoff_survivor(registry: &TaskRegistry, closing: &HashSet<u64>) -> Option<u64> {
+    registry
+        .tasks()
+        .find(|entry| {
+            entry.state == crate::tasks::WindowState::Attached && !closing.contains(&entry.task_id)
+        })
+        .map(|entry| entry.task_id)
 }
 
 impl Drop for App {
@@ -446,6 +457,9 @@ impl App {
                 let (result, fallback) = match outcome {
                     Ok(state) => (Ok(state), false),
                     Err(close_error) => {
+                        eprintln!(
+                            "closeTask failed for task {task_id}: {close_error}; falling back to stopApp"
+                        );
                         let stop = serapis_cli::commands::stop_request(10, &package);
                         match serapis_cli::client::call(&control, &stop) {
                             Ok(response) if response.ok => (
@@ -538,14 +552,16 @@ impl App {
             .registry
             .task(task_id)
             .and_then(|entry| entry.host_window);
+        let was_focused =
+            self.focus.host_task() == Some(task_id) || self.focus.guest_task() == Some(task_id);
         let mut warnings = Vec::new();
         if let Some(attachment) = self.attached.remove(&task_id) {
             let guest = attachment.guest_window;
-            if let Err(error) = crate::native::hide_window(guest) {
-                warnings.push(format!("hide failed: {error}"));
-            }
             if let Err(error) = attachment.detach() {
                 warnings.push(format!("detach failed: {error}"));
+            }
+            if let Err(error) = crate::native::hide_window(guest) {
+                warnings.push(format!("hide failed: {error}"));
             }
         }
         self.registry.remove(task_id);
@@ -556,6 +572,11 @@ impl App {
         self.close_pending.remove(&task_id);
         if host.is_some() && self.last_foreground == host {
             self.last_foreground = None;
+        }
+        if was_focused {
+            if let Some(survivor) = focus_handoff_survivor(&self.registry, &self.closing) {
+                self.focus_handoff = Some(survivor);
+            }
         }
         if warnings.is_empty() {
             eprintln!("closed task {task_id}");
@@ -818,6 +839,24 @@ impl App {
         }
     }
 
+    fn apply_focus_handoff(&mut self, ctx: &egui::Context) {
+        if self.focus_pending.is_some() {
+            return;
+        }
+        let Some(target) = self.focus_handoff.take() else {
+            return;
+        };
+        let survivor = if self.registry.is_attached(target) && !self.closing.contains(&target) {
+            Some(target)
+        } else {
+            focus_handoff_survivor(&self.registry, &self.closing)
+        };
+        if let Some(task_id) = survivor {
+            eprintln!("focus handoff to surviving task {task_id}");
+            self.dispatch_focus(ctx, Some(task_id));
+        }
+    }
+
     fn resize_now_ms(&self) -> u64 {
         u64::try_from(self.resize_clock.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
@@ -1072,6 +1111,7 @@ impl App {
         self.child_sizes.clear();
         self.closing.clear();
         self.close_pending.clear();
+        self.focus_handoff = None;
     }
 
     fn shot(&mut self, ctx: &egui::Context) {
@@ -1137,6 +1177,7 @@ impl eframe::App for App {
         let (tasks, close_requests) = self.show_task_viewports(ctx);
         self.handle_close_requests(ctx, close_requests);
         self.poll_close_outcomes();
+        self.apply_focus_handoff(ctx);
         self.try_attach_pending(ctx, &tasks);
         self.sync_resizes(ctx);
         self.sync_focus(ctx);
@@ -1299,6 +1340,30 @@ mod tests {
             !poll_pending(&mut pending, &mut message),
             "no second result"
         );
+    }
+
+    #[test]
+    fn focus_handoff_picks_a_surviving_attached_task() {
+        let mut registry = crate::tasks::TaskRegistry::with_displays(vec![0, 2, 3]);
+        registry.register(13, "com.android.settings", 0).unwrap();
+        registry.register(14, "dev.serapis.fixture.two", 2).unwrap();
+        registry
+            .register(15, "dev.serapis.fixture.three", 3)
+            .unwrap();
+        registry.set_attached(13, 101, 201).unwrap();
+        registry.set_attached(14, 102, 202).unwrap();
+        registry.set_attached(15, 103, 203).unwrap();
+        let mut closing = HashSet::from([14, 15]);
+        assert_eq!(
+            focus_handoff_survivor(&registry, &closing),
+            Some(13),
+            "a closing task is not a handoff target"
+        );
+        registry.remove(13);
+        closing.remove(&14);
+        assert_eq!(focus_handoff_survivor(&registry, &closing), Some(14));
+        closing.insert(14);
+        assert_eq!(focus_handoff_survivor(&registry, &closing), None);
     }
 
     #[test]
