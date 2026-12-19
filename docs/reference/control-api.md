@@ -73,6 +73,7 @@ This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreens
 | `listTasks` | none | list of `task_id`, `package_name`, `surface_id`, `state` |
 | `resizeTask` | `task_id`, `width`, `height`, `dpi` | `task_id`, `display_id`, `width`, `height`, `dpi` |
 | `closeTask` | `task_id` | `task_id`, `display_id`, `cleared`, `stopped` |
+| `getAppIcon` | `package_name` | `package_name`, `width`, `height`, `format` (`bgra`), `data` (base64 BGRA) |
 
 ### Display
 
@@ -94,6 +95,8 @@ Task 4 resolves `resizeTask` and per-window DPI through [ADR-0019](../adr/0019-m
 The shell keeps dp width constant by scaling density proportionally, clamps size to `160..=4096` and density to `120..=640`, and returns to the attached baseline on restore.
 Task 5 resolves task-window closing through [ADR-0020](../adr/0020-m3-close-task.md): `closeTask` clears the task display's forced size and density, then runs the same `am force-stop` path as `stopApp`, so the task and its surface are gone while the package stays installed.
 The shell detaches and hides the crosvm child window instead of destroying it, frees the display slot for a later launch, and hands focus to a surviving task window.
+Task 6 resolves per-window taskbar identity and icons through [ADR-0021](../adr/0021-m3-taskbar-icons.md): `getAppIcon` returns a guest-rendered 96x96 BGRA icon under a 128 KiB cap, while the shell gives each task window its own `Serapis.App.<package>` AppUserModelID and sets `ICON_BIG` and `ICON_SMALL` from the decoded payload.
+The future `listPackages` `icon_png` field stays unchanged in this task.
 
 ### Input
 
@@ -146,6 +149,7 @@ the rest are stubs.
 | `serapis app focus [task_id]` | `focusTask` |
 | `serapis app resize <task_id> --width <px> --height <px> --dpi <dpi>` | `resizeTask` |
 | `serapis app close <task_id>` | `closeTask` |
+| `serapis app icon <pkg> -o out.bmp` | `getAppIcon` |
 | `serapis app shot <pkg> -o out.png` | `getScreenshot` |
 | `serapis log` | `streamLogcat` |
 | `serapis prop` | `getProperties` |
