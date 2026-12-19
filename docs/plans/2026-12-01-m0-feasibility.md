@@ -9,14 +9,14 @@
 gfxstream can present in a host window, WHPX can boot Android, and the `hvc` channels really are
 five separate devices in the guest.
 
-**Architecture:** crosvm runs the GKI kernel + AOSP 15 x86_64 image. The host controls the VM
+**Architecture:** crosvm runs the GKI kernel + Android 17 x86_64 image. The host controls the VM
 through `crosvm_control` (C-ABI), the guest is controlled through `hvc3`. The `adb` path to the
 guest (Task 4 was blocked on 2026-12-01) waited for an ADR on the network mechanism because
 `--net slirp` does not exist in pin `80376d9`; [ADR-0008](../../docs/adr/0008-network-mechanism.md)
 now accepts the Linux path, and the M0 measurement used vsock. There is no vsock on the product
 path ([ADR-0004](../../docs/adr/0004-hvc-control-channel.md)).
 
-**Tech stack:** Rust 1.100 (`rust-toolchain.toml`), crosvm (pinned), AOSP 15 image
+**Tech stack:** Rust 1.100 (`rust-toolchain.toml`), crosvm (pinned), Android 17 image
 `aosp_cf_x86_64_phone`, `adb` platform-tools, Python 3 for the probe.
 
 **Duration:** 10 working days. Two kill criteria of 5 working days each.

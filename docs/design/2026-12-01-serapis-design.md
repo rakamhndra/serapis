@@ -62,7 +62,7 @@ is in [prior art research](../research/2026-12-01-prior-art.md).
 │         │  gfxstream surface│  hvc RPC                      │
 │         ▼                   ▼                               │
 │  ┌─────────────────────────────────────────────┐            │
-│  │  Guest: AOSP 15 (x86_64) + GKI kernel       │            │
+│  │  Guest: Android 17 (x86_64) + GKI kernel    │            │
 │  │  · SurfaceFlinger (gfxstream → host GPU)    │            │
 │  │  · Guest Agent: launch/list/resize/clip     │            │
 │  │  · (M3) WindowBridge: 1 task = 1 surface    │            │
@@ -77,7 +77,7 @@ is in [prior art research](../research/2026-12-01-prior-art.md).
 | 1 | Shell | Rust + egui/Tauri | app list, launcher, settings, window management | low |
 | 2 | VM Supervisor | Rust | wraps crosvm; `trait Hypervisor { Kvm, Whpx }` | **high** on Windows |
 | 3 | Guest Agent | Kotlin (system app) | RPC over `hvc3`: launch, list, resize, clipboard, file-open | medium |
-| 4 | AOSP image | AOSP 15 + GKI kernel 6.1 | guest userspace + virtio drivers | medium |
+| 4 | AOSP image | Android 17 + GKI kernel 6.12 | guest userspace + virtio drivers | medium |
 | 5 | GPU path | gfxstream (GLES/Vulkan) | render the guest to the host GPU | **highest** |
 | 6 | I/O bridge | Rust | `virtio-fs` (`--shared-dir`, Linux/Android only), `--virtio-snd`, `virtio-input`, networking (the built-in `slirp` is Windows-only, through the broker; Linux waits on the M0 ADR) | medium |
 
@@ -612,7 +612,7 @@ been reviewed. The full answers, with the quality of the evidence, are in
 | # | Question | Status | What is left |
 |---|---|---|---|
 | 1 | Does gfxstream work on crosvm + WHPX? | **No evidence in either direction** | M0 has to report which failure hypothesis occurred (A to D) instead of "it does not work" |
-| 2 | What does a snapshot of an Android 15 image cost? | **Derived**: RAM dump ≈ RAM size; 4-10 GB total is an estimate | measure in M4 if crosvm supports accelerated graphics |
+| 2 | What does a snapshot of an Android 17 image cost? | **Derived**: RAM dump ≈ RAM size; 4-10 GB total is an estimate | measure in M4 if crosvm supports accelerated graphics |
 | 3 | May AOSP CI artifacts be redistributed? | **Closed**: no. The basis is the GPL obligation on the kernel, not an unproven ToS | build our own for M5 |
 | 4 | Does crosvm audio have a Windows backend? | **Closed**: yes, `win_audio` + Windows Core Audio, inside the crosvm process; capture exists too | audit the r8brain license before M5 |
 | 5 | What is the input-to-frame latency on Windows? | **Not measured**: 25-60 ms is a hypothesis | measure p50/p95/max in M0 with the emulator as a comparison |

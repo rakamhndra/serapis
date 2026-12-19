@@ -381,7 +381,12 @@ async fn run_once(
         return Err(std::io::Error::other(format!("invalid launch spec: {reasons}")).into());
     }
 
-    let child = process::command(&spec, &args.crosvm).spawn()?;
+    let log_path = args.root.join("crosvm.err.log");
+    let (child, stderr_thread) = process::spawn_with_bounded_stderr(
+        process::command(&spec, &args.crosvm),
+        &log_path,
+        process::DEFAULT_STDERR_LOG_CAP,
+    )?;
     println!("crosvm pid {}", child.id());
 
     let wired = match transport::connect(prepared).await {
@@ -389,6 +394,7 @@ async fn run_once(
         Err(error) => {
             stop_crosvm(child);
             transport::cleanup(&opts);
+            join_stderr(stderr_thread).await;
             return Err(Box::new(error));
         }
     };
@@ -418,6 +424,7 @@ async fn run_once(
     // Stop the sensors responder (and any Unix helper child) cleanly before returning.
     keepalive.shutdown().await;
     transport::cleanup(&opts);
+    join_stderr(stderr_thread).await;
 
     match outcome {
         Ok(outcome) => {
@@ -425,6 +432,16 @@ async fn run_once(
             Ok(outcome)
         }
         Err(error) => Err(Box::new(error)),
+    }
+}
+
+async fn join_stderr(drain: Option<process::StderrDrain>) {
+    let Some(drain) = drain else {
+        return;
+    };
+    if !drain.wait_for_exit(std::time::Duration::from_secs(2)).await {
+        // Detaching is the last resort; the drain thread stops on its next read.
+        eprintln!("serapis-supervisor: crosvm stderr drain did not finish; detaching");
     }
 }
 

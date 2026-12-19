@@ -83,7 +83,7 @@ is the integration layer: windows, input, audio, files, network, and lifecycle m
 ## Architecture
 
 ```
-        HOST (Windows 10/11 / Linux)                    GUEST (AOSP 15 x86_64)
+        HOST (Windows 10/11 / Linux)                    GUEST (Android 17 x86_64)
 ┌──────────────────────────────────┐        ┌──────────────────────────────────┐
 │  Shell / UI                      │        │  Guest Agent      SurfaceFlinger │
 │      │                           │        │      │                   │       │
