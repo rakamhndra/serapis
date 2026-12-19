@@ -61,6 +61,7 @@ that produced them, not a comfortable summary.
 | `2026-12-18-m3-task-registry-windows.md` | M3 | Task 2 fixed scanout pool and task registry: three displays (guest ids 0, 2, 3), three shell-launched tasks (Settings, DeskClock, Gallery2) in three eframe task windows, three non-black captures; 0 SystemUI deaths and 1 pre-existing Bluetooth crash |
 | `2026-12-19-m3-task3-focus-input.md` | M3 | Task 3 focus sync and per-display input: crosvm `0003`, three touch devices associated with displays 0, 2, 3, Win32 focus to guest `setFocusedRootTask`/`onResume`, keyboard delivered only to the focused fixture, touch delivered to displays 2 and 3; 0 SystemUI deaths |
 | `2026-12-19-m3-task4-resize-dpi.md` | M3 | Task 4 live host resize and per-window DPI: `resizeTask`/`app resize`, two real Win32 snap cycles at 958x1041@458 with deterministic MoveWindow fallback, constant dp width 335, restore to 670x1200@320, task 15 isolation, Task 3 focus/key/touch invariants, 0 SystemUI deaths |
+| `2026-12-19-m3-task5-close-task.md` | M3 | Task 5 close lifecycle: host `WM_CLOSE` and `app close` call `closeTask` with `clearResize` plus the `stopApp` path, closed tasks leave the active activity list and SurfaceFlinger, packages stay installed and relaunch on the freed display, the crosvm child hides without killing crosvm, siblings stay intact, focus hands off to Settings, 0 SystemUI deaths |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.
