@@ -1,6 +1,7 @@
 package dev.serapis.fixture
 
 import android.app.Activity
+import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
 import android.view.Gravity
@@ -23,6 +24,25 @@ class MainActivity : Activity() {
         }
         setContentView(label)
         Log.i("INPUT_FIXTURE", "ready pkg=$packageName")
+        logConfig("create")
+        label.post { logConfig("layout") }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        Log.i("INPUT_FIXTURE", "onConfigurationChanged pkg=$packageName")
+        logConfig("onConfigurationChanged")
+        label.post { logConfig("layout") }
+    }
+
+    private fun logConfig(event: String) {
+        val config = resources.configuration
+        Log.i(
+            "INPUT_FIXTURE",
+            "config pkg=$packageName event=$event screenWidthDp=${config.screenWidthDp} " +
+                "screenHeightDp=${config.screenHeightDp} densityDpi=${config.densityDpi} " +
+                "viewWidth=${label.width} viewHeight=${label.height}",
+        )
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {

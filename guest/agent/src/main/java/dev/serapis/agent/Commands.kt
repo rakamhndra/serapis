@@ -32,6 +32,7 @@ class Commands(private val context: Context) {
                 )
                 "launch_app" -> launch(request)
                 "focus_task" -> focusTask(request)
+                "resize_task" -> resizeTask(request)
                 "stop_app" -> stop(request)
                 "get_screenshot" -> screenshot(request)
                 "list_packages" -> listPackages(request)
@@ -87,6 +88,36 @@ class Commands(private val context: Context) {
             request.id,
             WindowBridge.focusResult(info.taskId, info.displayId),
         )
+    }
+
+    private fun resizeTask(request: Json.Request): ByteArray {
+        val taskId = try {
+            if (request.params.isNull("task_id")) {
+                return Json.error(request.id, "task_id is required")
+            }
+            WindowBridge.parsePositiveInt("task_id", request.params.opt("task_id"))
+        } catch (error: IllegalArgumentException) {
+            return Json.error(request.id, error.message ?: "invalid task_id")
+        }
+        val fields = listOf("width", "height", "dpi")
+        val values = IntArray(fields.size)
+        for ((index, name) in fields.withIndex()) {
+            if (request.params.isNull(name)) {
+                return Json.error(request.id, "$name is required")
+            }
+            try {
+                values[index] = WindowBridge.parsePositiveInt(name, request.params.opt(name))
+            } catch (error: IllegalArgumentException) {
+                return Json.error(request.id, error.message ?: "invalid $name")
+            }
+        }
+        val info = try {
+            WindowBridge.resize(context, taskId, values[0], values[1], values[2])
+        } catch (error: Throwable) {
+            val message = error.message ?: error.cause?.message ?: "resize failed"
+            return Json.error(request.id, message)
+        }
+        return Json.result(request.id, WindowBridge.resizeResult(info))
     }
 
     /** Stops the app; the package stays installed, so `app list` still reports it. */

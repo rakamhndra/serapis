@@ -71,7 +71,7 @@ This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreens
 | `stopApp` | `package_name` | `ok` |
 | `focusTask` | `task_id?` | `task_id`, `display_id`; omitted `task_id` queries current focus |
 | `listTasks` | none | list of `task_id`, `package_name`, `surface_id`, `state` |
-| `resizeTask` | `task_id`, `width`, `height`, `dpi` | `surface_id` |
+| `resizeTask` | `task_id`, `width`, `height`, `dpi` | `task_id`, `display_id`, `width`, `height`, `dpi` |
 
 ### Display
 
@@ -89,6 +89,8 @@ eyes.
 Task 2 registers only launches initiated by the shell; external CLI launches remain on crosvm's top-level windows.
 The fixed scanout pool is selected by `session start --displays <N>`.
 Secondary-display pointer input and focus are resolved by Task 3 through [ADR-0018](../adr/0018-m3-focus-and-display-input.md): `focusTask` and `app focus` synchronize focus, and the agent binds each crosvm touchscreen to its display by descriptor.
+Task 4 resolves `resizeTask` and per-window DPI through [ADR-0019](../adr/0019-m3-resize-and-per-window-dpi.md): the shell owns the Win32 child resize and the debounced policy, while the agent calls `IWindowManager.setForcedDisplaySize` and `setForcedDisplayDensityForUser` for the task's display.
+The shell keeps dp width constant by scaling density proportionally, clamps size to `160..=4096` and density to `120..=640`, and returns to the attached baseline on restore.
 
 ### Input
 
@@ -139,6 +141,7 @@ the rest are stubs.
 | `serapis app launch <pkg>` | `launchApp` |
 | `serapis app stop <pkg>` | `stopApp` |
 | `serapis app focus [task_id]` | `focusTask` |
+| `serapis app resize <task_id> --width <px> --height <px> --dpi <dpi>` | `resizeTask` |
 | `serapis app shot <pkg> -o out.png` | `getScreenshot` |
 | `serapis log` | `streamLogcat` |
 | `serapis prop` | `getProperties` |

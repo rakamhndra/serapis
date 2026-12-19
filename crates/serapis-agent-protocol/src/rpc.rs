@@ -18,6 +18,7 @@ pub enum Method {
     LaunchApp,
     StopApp,
     FocusTask,
+    ResizeTask,
     GetScreenshot,
     SendTouch,
     SendKey,

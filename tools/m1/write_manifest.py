@@ -131,6 +131,8 @@ def main() -> int:
                         help="the SELinux file contexts used by mkfs.erofs")
     parser.add_argument("--overlay-apk", type=Path, default=None,
                         help="the static desktop-mode RRO APK injected into the image")
+    parser.add_argument("--privapp-allowlist", type=Path, default=None,
+                        help="the privileged permission allowlist installed in the system image")
     parser.add_argument("--product-image", type=Path, default=None,
                         help="the repacked product_a image written into the super image")
     parser.add_argument("--product-size", default=None,
@@ -173,6 +175,7 @@ def main() -> int:
         ("agent_apk", args.apk),
         ("file_contexts", args.file_contexts),
         ("desktop_mode_overlay", args.overlay_apk),
+        ("privapp_allowlist", args.privapp_allowlist),
     ):
         if path is not None:
             if not path.is_file():

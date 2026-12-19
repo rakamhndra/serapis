@@ -59,6 +59,62 @@ fn app_launch_accepts_a_display_target() {
 }
 
 #[test]
+fn app_resize_accepts_a_task_and_positive_dimensions() {
+    let cli = Cli::try_parse_from([
+        "serapis", "app", "resize", "14", "--width", "335", "--height", "1200", "--dpi", "160",
+        "--json",
+    ])
+    .unwrap();
+
+    match cli.command {
+        Command::App {
+            command:
+                AppCommand::Resize {
+                    task_id,
+                    width,
+                    height,
+                    dpi,
+                },
+        } => {
+            assert!(cli.json);
+            assert_eq!((task_id, width, height, dpi), (14, 335, 1200, 160));
+        }
+        _ => panic!("expected command: app resize"),
+    }
+}
+
+#[test]
+fn app_resize_rejects_zero_or_overflowing_values() {
+    for args in [
+        vec!["14", "--width", "0", "--height", "1200", "--dpi", "160"],
+        vec!["14", "--width", "335", "--height", "0", "--dpi", "160"],
+        vec!["14", "--width", "335", "--height", "1200", "--dpi", "0"],
+        vec![
+            "14",
+            "--width",
+            "2147483648",
+            "--height",
+            "1200",
+            "--dpi",
+            "160",
+        ],
+        vec![
+            "2147483648",
+            "--width",
+            "335",
+            "--height",
+            "1200",
+            "--dpi",
+            "160",
+        ],
+    ] {
+        let mut command = vec!["serapis", "app", "resize"];
+        command.extend(args);
+        assert!(Cli::try_parse_from(command).is_err());
+    }
+}
+
+#[test]
 fn session_start_defaults_to_one_display_and_accepts_a_count() {
     let plain = Cli::try_parse_from(["serapis", "session", "start"]).unwrap();
     match plain.command {

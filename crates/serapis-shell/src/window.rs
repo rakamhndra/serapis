@@ -33,18 +33,29 @@ pub fn map_pointer(
     Some((x, y))
 }
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, TextEdit};
 use serapis_agent_protocol::rpc::{Method, Request, parse_launch_task_id};
-use serapis_agent_protocol::window::{FocusState, parse_focus_state};
+use serapis_agent_protocol::window::{
+    FocusState, ResizeState, parse_focus_state, parse_resize_state,
+};
 use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
 use serapis_core::state::State;
 
 use crate::native::Attachment;
-use crate::tasks::{FocusAction, FocusCoordinator, TaskRegistry};
+use crate::tasks::{
+    BASE_DPI, FocusAction, FocusCoordinator, RESIZE_DEBOUNCE_MS, ResizeTarget, ResizeTracker,
+    TaskRegistry,
+};
+
+const MAX_RESIZE_RETRIES: u8 = 2;
+
+fn resize_retry_allowed(attempts: u8) -> bool {
+    attempts < MAX_RESIZE_RETRIES
+}
 
 struct LaunchOutcome {
     package: String,
@@ -54,6 +65,63 @@ struct LaunchOutcome {
 
 type FocusResult = Result<FocusState, String>;
 type PendingFocus = (Option<u64>, std::sync::mpsc::Receiver<FocusResult>);
+
+#[derive(Debug)]
+struct ResizeJob {
+    control: PathBuf,
+    task_id: u64,
+    display_id: u32,
+    target: ResizeTarget,
+    ctx: egui::Context,
+}
+
+#[derive(Debug)]
+struct ResizeOutcome {
+    task_id: u64,
+    display_id: u32,
+    target: ResizeTarget,
+    result: Result<ResizeState, String>,
+}
+
+#[derive(Debug)]
+struct ResizeWorker {
+    sender: std::sync::mpsc::Sender<ResizeJob>,
+    receiver: std::sync::mpsc::Receiver<ResizeOutcome>,
+}
+
+/// One persistent non-blocking worker for resize RPCs; the UI thread only sends and polls.
+fn spawn_resize_worker() -> ResizeWorker {
+    let (sender, jobs) = std::sync::mpsc::channel::<ResizeJob>();
+    let (outcomes, receiver) = std::sync::mpsc::channel::<ResizeOutcome>();
+    std::thread::spawn(move || {
+        while let Ok(job) = jobs.recv() {
+            let result = match serapis_cli::commands::resize_request(
+                8,
+                job.task_id,
+                job.target.width,
+                job.target.height,
+                job.target.dpi,
+            ) {
+                Ok(request) => match serapis_cli::client::call(&job.control, &request) {
+                    Ok(response) if response.ok => parse_resize_state(response.result.as_deref()),
+                    Ok(response) => {
+                        Err(response.error.unwrap_or_else(|| "resize failed".to_owned()))
+                    }
+                    Err(error) => Err(error.to_string()),
+                },
+                Err(error) => Err(error),
+            };
+            let _ = outcomes.send(ResizeOutcome {
+                task_id: job.task_id,
+                display_id: job.display_id,
+                target: job.target,
+                result,
+            });
+            job.ctx.request_repaint();
+        }
+    });
+    ResizeWorker { sender, receiver }
+}
 
 /// The shell app: a management window plus one native viewport per shell-launched task.
 #[derive(Debug)]
@@ -79,6 +147,12 @@ pub struct App {
     focus_pending: Option<PendingFocus>,
     last_focus_poll: Instant,
     last_foreground: Option<isize>,
+    resize: ResizeTracker,
+    resize_worker: ResizeWorker,
+    resize_in_flight: HashSet<u64>,
+    resize_retries: HashMap<u64, u8>,
+    resize_clock: Instant,
+    child_sizes: HashMap<u64, (i32, i32)>,
 }
 
 impl Default for App {
@@ -108,6 +182,12 @@ impl App {
             focus_pending: None,
             last_focus_poll: Instant::now(),
             last_foreground: None,
+            resize: ResizeTracker::default(),
+            resize_worker: spawn_resize_worker(),
+            resize_in_flight: HashSet::new(),
+            resize_retries: HashMap::new(),
+            resize_clock: Instant::now(),
+            child_sizes: HashMap::new(),
         }
     }
 }
@@ -360,12 +440,40 @@ impl App {
                                 .insert(*task_id, format!("{error}; detach failed: {detach}"));
                         }
                     } else {
-                        eprintln!(
-                            "attached task {task_id} to host {} and guest {}",
-                            attachment.host_window, attachment.guest_window
-                        );
+                        let host = attachment.host_window;
+                        let guest = attachment.guest_window;
+                        eprintln!("attached task {task_id} to host {host} and guest {guest}");
                         self.attached.insert(*task_id, attachment);
                         self.attach_errors.remove(task_id);
+                        let now_ms = self.resize_now_ms();
+                        match crate::native::client_size(host) {
+                            Ok((width, height)) if width > 0 && height > 0 => {
+                                if self
+                                    .resize
+                                    .register(
+                                        *task_id,
+                                        width as u32,
+                                        height as u32,
+                                        BASE_DPI,
+                                        now_ms,
+                                    )
+                                    .is_none()
+                                {
+                                    eprintln!(
+                                        "resize tracking registration was rejected for task {task_id}"
+                                    );
+                                }
+                                eprintln!(
+                                    "pinned scanout {scanout} guest {guest} for task {task_id} baseline {width}x{height}"
+                                );
+                            }
+                            Ok(_) => eprintln!(
+                                "task {task_id} host client size is not positive; resize tracking skipped"
+                            ),
+                            Err(error) => {
+                                eprintln!("cannot read task {task_id} host client size: {error}")
+                            }
+                        }
                     }
                 }
                 Err(error) => {
@@ -523,6 +631,239 @@ impl App {
         }
     }
 
+    fn resize_now_ms(&self) -> u64 {
+        u64::try_from(self.resize_clock.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn poll_resize_outcomes(&mut self, ctx: &egui::Context) {
+        let mut outcomes = Vec::new();
+        let mut disconnected = false;
+        loop {
+            match self.resize_worker.receiver.try_recv() {
+                Ok(outcome) => outcomes.push(outcome),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        for outcome in outcomes {
+            self.apply_resize_outcome(ctx, outcome);
+        }
+        if disconnected {
+            let message = "the resize worker stopped before answering".to_owned();
+            if self.message != message {
+                eprintln!("{message}");
+                self.message = message;
+            }
+            let now = self.resize_now_ms();
+            self.recover_closed_resize_worker(now);
+        }
+    }
+
+    fn recover_closed_resize_worker(&mut self, now_ms: u64) {
+        let in_flight: Vec<u64> = self.resize_in_flight.drain().collect();
+        for task_id in in_flight {
+            self.resize.requeue(task_id, now_ms);
+        }
+        self.resize_worker = spawn_resize_worker();
+    }
+
+    fn retry_resize(&mut self, task_id: u64) {
+        let attempts = self.resize_retries.entry(task_id).or_insert(0);
+        if !resize_retry_allowed(*attempts) {
+            eprintln!("resize for task {task_id} stopped after {MAX_RESIZE_RETRIES} retries");
+            return;
+        }
+        *attempts += 1;
+        let now = self.resize_now_ms();
+        self.resize.requeue(task_id, now);
+    }
+
+    fn forget_task_resize(&mut self, task_id: u64) {
+        self.resize.remove(task_id);
+        self.resize_in_flight.remove(&task_id);
+        self.resize_retries.remove(&task_id);
+        self.child_sizes.remove(&task_id);
+    }
+
+    fn apply_resize_outcome(&mut self, ctx: &egui::Context, outcome: ResizeOutcome) {
+        self.resize_in_flight.remove(&outcome.task_id);
+        let attached = self.registry.task(outcome.task_id).is_some_and(|entry| {
+            entry.state == crate::tasks::WindowState::Attached
+                && entry.display_id == outcome.display_id
+        });
+        if !attached {
+            self.forget_task_resize(outcome.task_id);
+            eprintln!(
+                "ignoring stale resize reply for detached task {} display {}",
+                outcome.task_id, outcome.display_id
+            );
+            return;
+        }
+        if self.resize.desired(outcome.task_id) != Some(outcome.target) {
+            eprintln!(
+                "ignoring stale resize reply for task {} display {}",
+                outcome.task_id, outcome.display_id
+            );
+            return;
+        }
+        match outcome.result {
+            Ok(state) => {
+                if state.task_id != outcome.task_id
+                    || state.display_id != outcome.display_id
+                    || state.width != outcome.target.width
+                    || state.height != outcome.target.height
+                    || state.dpi != outcome.target.dpi
+                {
+                    eprintln!(
+                        "ignoring mismatched resize reply for task {}: {state:?}",
+                        outcome.task_id
+                    );
+                    self.retry_resize(outcome.task_id);
+                    ctx.request_repaint();
+                    return;
+                }
+                self.resize_retries.remove(&outcome.task_id);
+                eprintln!(
+                    "resized task {} on display {} to {}x{} @ {} dpi",
+                    state.task_id, state.display_id, state.width, state.height, state.dpi
+                );
+            }
+            Err(error) => {
+                let message = format!("resize failed for task {}: {error}", outcome.task_id);
+                if self.message != message {
+                    eprintln!("{message}");
+                    self.message = message;
+                }
+                self.retry_resize(outcome.task_id);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn track_host_sizes(&mut self) {
+        let task_ids: Vec<u64> = self
+            .registry
+            .tasks()
+            .filter(|entry| entry.state == crate::tasks::WindowState::Attached)
+            .map(|entry| entry.task_id)
+            .collect();
+        let now = self.resize_now_ms();
+        for task_id in task_ids {
+            let Some((host, guest)) = self
+                .registry
+                .task(task_id)
+                .and_then(|entry| entry.host_window.zip(entry.guest_window))
+            else {
+                continue;
+            };
+            match crate::native::client_size(host) {
+                Ok((width, height)) if width > 0 && height > 0 => {
+                    if self.child_sizes.get(&task_id).copied() != Some((width, height)) {
+                        match crate::native::resize_child(guest, width, height) {
+                            Ok(()) => {
+                                self.child_sizes.insert(task_id, (width, height));
+                                eprintln!(
+                                    "moved guest child for task {task_id} to {width}x{height}"
+                                );
+                            }
+                            Err(error) => {
+                                let message =
+                                    format!("child resize failed for task {task_id}: {error}");
+                                if self.message != message {
+                                    eprintln!("{message}");
+                                    self.message = message;
+                                }
+                            }
+                        }
+                    }
+                    let before = self.resize.desired(task_id);
+                    if before.is_none()
+                        && self
+                            .resize
+                            .register(task_id, width as u32, height as u32, BASE_DPI, now)
+                            .is_none()
+                    {
+                        eprintln!("resize tracking registration was rejected for task {task_id}");
+                    }
+                    let observed = self
+                        .resize
+                        .observe(task_id, width as u32, height as u32, now);
+                    if before.is_some() && observed != before {
+                        self.resize_retries.remove(&task_id);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let message = format!("client size failed for task {task_id}: {error}");
+                    if self.message != message {
+                        eprintln!("{message}");
+                        self.message = message;
+                    }
+                }
+            }
+        }
+    }
+
+    fn dispatch_due_resizes(&mut self, ctx: &egui::Context) {
+        let now = self.resize_now_ms();
+        let due = self.resize.due(now);
+        for (task_id, target) in due {
+            if self.resize_in_flight.contains(&task_id) {
+                continue;
+            }
+            let attached = self
+                .registry
+                .task(task_id)
+                .is_some_and(|entry| entry.state == crate::tasks::WindowState::Attached);
+            if !attached {
+                self.forget_task_resize(task_id);
+                continue;
+            }
+            let Some(entry) = self.registry.task(task_id) else {
+                continue;
+            };
+            let display_id = entry.display_id;
+            let job = ResizeJob {
+                control: self.control(),
+                task_id,
+                display_id,
+                target,
+                ctx: ctx.clone(),
+            };
+            match self.resize_worker.sender.send(job) {
+                Ok(()) => {
+                    self.resize.mark_sent(task_id, target);
+                    self.resize_in_flight.insert(task_id);
+                    eprintln!(
+                        "resize queued task {task_id} display {display_id} {}x{} @ {} dpi",
+                        target.width, target.height, target.dpi
+                    );
+                }
+                Err(_) => {
+                    let message = "the resize worker stopped before accepting a resize".to_owned();
+                    if self.message != message {
+                        eprintln!("{message}");
+                        self.message = message;
+                    }
+                    self.recover_closed_resize_worker(now);
+                    break;
+                }
+            }
+        }
+        if self.resize.pending() || !self.resize_in_flight.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(RESIZE_DEBOUNCE_MS));
+        }
+    }
+
+    fn sync_resizes(&mut self, ctx: &egui::Context) {
+        self.poll_resize_outcomes(ctx);
+        self.track_host_sizes();
+        self.dispatch_due_resizes(ctx);
+    }
+
     fn cleanup_tasks(&mut self) {
         for (_, attachment) in self.attached.drain() {
             if let Err(error) = attachment.detach() {
@@ -535,6 +876,10 @@ impl App {
         self.focus = FocusCoordinator::default();
         self.focus_pending = None;
         self.last_foreground = None;
+        self.resize.clear();
+        self.resize_in_flight.clear();
+        self.resize_retries.clear();
+        self.child_sizes.clear();
     }
 
     fn shot(&mut self, ctx: &egui::Context) {
@@ -599,6 +944,7 @@ impl eframe::App for App {
         self.start_next_launch(ctx);
         let tasks = self.show_task_viewports(ctx);
         self.try_attach_pending(ctx, &tasks);
+        self.sync_resizes(ctx);
         self.sync_focus(ctx);
         if self.launch_pending.is_some() || !self.launch_queue.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -756,6 +1102,13 @@ mod tests {
             !poll_pending(&mut pending, &mut message),
             "no second result"
         );
+    }
+
+    #[test]
+    fn resize_retries_are_bounded() {
+        assert!(resize_retry_allowed(0));
+        assert!(resize_retry_allowed(MAX_RESIZE_RETRIES - 1));
+        assert!(!resize_retry_allowed(MAX_RESIZE_RETRIES));
     }
 
     #[test]

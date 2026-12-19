@@ -27,6 +27,7 @@ Rules:
 
 - Properties are read once at boot. There are no runtime changes; changing the profile means
   rebooting the guest.
+- Runtime display override is the documented exception ([ADR-0019](../adr/0019-m3-resize-and-per-window-dpi.md)): `resizeTask` changes only the target task display's forced size and density through `IWindowManager`, without changing boot properties, profiles, `LaunchSpec` or supervisor arguments.
 - Unknown values are ignored and do not cause a boot failure.
 - `serapis_adb` has no `network` value. Opening adb to the network is a configuration error
   that must not be reachable through the configuration file.

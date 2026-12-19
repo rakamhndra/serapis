@@ -115,6 +115,38 @@ pub fn focus_request(id: u64, task_id: Option<u64>) -> Request {
     }
 }
 
+/// `resizeTask` forces a task's display size and density.
+pub fn resize_request(
+    id: u64,
+    task_id: u64,
+    width: u32,
+    height: u32,
+    dpi: u32,
+) -> Result<Request, String> {
+    if task_id == 0 || task_id > i32::MAX as u64 {
+        return Err(format!("task_id must be between 1 and {}", i32::MAX));
+    }
+    for (name, value) in [("--width", width), ("--height", height), ("--dpi", dpi)] {
+        if value == 0 || value > i32::MAX as u32 {
+            return Err(format!("{name} must be between 1 and {}", i32::MAX));
+        }
+    }
+    let params = serapis_agent_protocol::window::WindowCommand::Resize {
+        task_id,
+        width,
+        height,
+        dpi,
+    }
+    .params()
+    .map_err(|error| format!("invalid resize parameters: {error}"))?;
+    Ok(Request {
+        id,
+        method: Method::ResizeTask,
+        params,
+        deadline_ms: TIMEOUT_MS,
+    })
+}
+
 /// `stopApp` takes the same dual key as `launchApp`, for the same backward compatibility.
 pub fn stop_request(id: u64, package: &str) -> Request {
     Request {
@@ -276,6 +308,32 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
                 println!("{result}");
             } else {
                 println!("focus: {result}");
+            }
+            Ok(())
+        }
+        Command::App {
+            command:
+                AppCommand::Resize {
+                    task_id,
+                    width,
+                    height,
+                    dpi,
+                },
+        } => {
+            let request = resize_request(8, *task_id, *width, *height, *dpi)
+                .map_err(|message| Failure::new(AppError::Usage, message))?;
+            let response = call(&path, &request).map_err(from_client)?;
+            let result = payload(&response).map_err(Failure::general)?;
+            let state = serapis_agent_protocol::window::parse_resize_state(Some(result))
+                .map_err(Failure::general)?;
+            let state_json = serde_json::json!(&state);
+            if cli.json {
+                println!("{state_json}");
+            } else {
+                println!(
+                    "resized task {} on display {} to {}x{} @ {} dpi",
+                    state.task_id, state.display_id, state.width, state.height, state.dpi
+                );
             }
             Ok(())
         }
@@ -1262,6 +1320,27 @@ mod tests {
         let dir = PathBuf::from("custom-data");
         let cli = Cli::try_parse_from(["serapis", "--data-dir", "custom-data", "status"]).unwrap();
         assert_eq!(control_path(&cli), control_path_for_data_dir(&dir));
+    }
+
+    #[test]
+    fn a_resize_request_encodes_the_task_size_and_density() {
+        let request = resize_request(9, 14, 335, 1200, 160).unwrap();
+        assert_eq!(request.method, Method::ResizeTask);
+        let params: serde_json::Value = serde_json::from_str(&request.params).unwrap();
+        assert_eq!(
+            params,
+            serde_json::json!({
+                "task_id": 14,
+                "width": 335,
+                "height": 1200,
+                "dpi": 160,
+            })
+        );
+        assert!(resize_request(9, 0, 335, 1200, 160).is_err());
+        assert!(resize_request(9, i32::MAX as u64 + 1, 335, 1200, 160).is_err());
+        assert!(resize_request(9, 14, 0, 1200, 160).is_err());
+        assert!(resize_request(9, 14, 335, 1200, 0).is_err());
+        assert!(resize_request(9, 14, i32::MAX as u32 + 1, 1200, 160).is_err());
     }
 
     #[test]
