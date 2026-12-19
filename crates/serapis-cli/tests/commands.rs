@@ -3,7 +3,7 @@ use serapis_agent_protocol::rpc::{Method, Response};
 use serapis_cli::commands::{
     INSTALL_CHUNK, app_icon_request, decode_screenshot, install_begin_request,
     install_chunk_request, install_commit_request, launch_request, list_packages_request,
-    screenshot_request, status_request, stop_request,
+    runtime_stats_request, screenshot_request, status_request, stop_request,
 };
 
 #[test]
@@ -64,6 +64,15 @@ fn a_screenshot_request_asks_for_the_screenshot() {
     assert_eq!(request.method, Method::GetScreenshot);
     let params: serde_json::Value = serde_json::from_str(&request.params).unwrap();
     assert_eq!(params["package"], "com.example.app");
+}
+
+#[test]
+fn a_runtime_stats_request_asks_for_get_runtime_stats() {
+    let request = runtime_stats_request(12);
+    assert_eq!(request.id, 12);
+    assert_eq!(request.method, Method::GetRuntimeStats);
+    assert_eq!(request.params, "{}");
+    assert_eq!(request.deadline_ms, 5_000);
 }
 
 #[test]

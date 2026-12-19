@@ -164,4 +164,5 @@ pub enum ImageCommand {
 #[derive(Debug, Subcommand)]
 pub enum DevCommand {
     Adb,
+    Stats,
 }

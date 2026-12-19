@@ -21,6 +21,7 @@ pub enum Method {
     ResizeTask,
     CloseTask,
     GetAppIcon,
+    GetRuntimeStats,
     GetScreenshot,
     SendTouch,
     SendKey,
