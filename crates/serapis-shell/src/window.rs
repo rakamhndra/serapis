@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, TextEdit};
 use serapis_agent_protocol::rpc::{Method, Request, parse_launch_task_id};
 use serapis_agent_protocol::window::{
-    FocusState, ResizeState, parse_focus_state, parse_resize_state,
+    CloseState, FocusState, ResizeState, parse_close_state, parse_focus_state, parse_resize_state,
 };
 use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
 use serapis_core::state::State;
@@ -81,6 +81,12 @@ struct ResizeOutcome {
     display_id: u32,
     target: ResizeTarget,
     result: Result<ResizeState, String>,
+}
+
+#[derive(Debug)]
+struct CloseOutcome {
+    result: Result<CloseState, String>,
+    fallback: bool,
 }
 
 #[derive(Debug)]
@@ -153,6 +159,9 @@ pub struct App {
     resize_retries: HashMap<u64, u8>,
     resize_clock: Instant,
     child_sizes: HashMap<u64, (i32, i32)>,
+    closing: HashSet<u64>,
+    close_pending: HashMap<u64, std::sync::mpsc::Receiver<CloseOutcome>>,
+    focus_handoff: Option<u64>,
 }
 
 impl Default for App {
@@ -188,8 +197,20 @@ impl App {
             resize_retries: HashMap::new(),
             resize_clock: Instant::now(),
             child_sizes: HashMap::new(),
+            closing: HashSet::new(),
+            close_pending: HashMap::new(),
+            focus_handoff: None,
         }
     }
+}
+
+fn focus_handoff_survivor(registry: &TaskRegistry, closing: &HashSet<u64>) -> Option<u64> {
+    registry
+        .tasks()
+        .find(|entry| {
+            entry.state == crate::tasks::WindowState::Attached && !closing.contains(&entry.task_id)
+        })
+        .map(|entry| entry.task_id)
 }
 
 impl Drop for App {
@@ -364,8 +385,9 @@ impl App {
         }
     }
 
-    fn show_task_viewports(&self, ctx: &egui::Context) -> Vec<(u64, String, usize)> {
+    fn show_task_viewports(&self, ctx: &egui::Context) -> (Vec<(u64, String, usize)>, Vec<u64>) {
         let mut pending = Vec::new();
+        let mut close_requests = Vec::new();
         for entry in self.registry.tasks() {
             if entry.state == crate::tasks::WindowState::Detached {
                 continue;
@@ -373,6 +395,7 @@ impl App {
             pending.push((entry.task_id, entry.title.clone(), entry.scanout));
             let viewport = egui::ViewportId::from_hash_of(("serapis-task", entry.task_id));
             let title = entry.title.clone();
+            let mut close_requested = false;
             ctx.show_viewport_immediate(
                 viewport,
                 egui::ViewportBuilder::default()
@@ -380,13 +403,189 @@ impl App {
                     .with_inner_size([536.0, 960.0])
                     .with_min_inner_size([320.0, 480.0]),
                 |ctx, _class| {
+                    if ctx.input(|input| input.viewport().close_requested()) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        close_requested = true;
+                    }
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.allocate_space(ui.available_size());
                     });
                 },
             );
+            if close_requested {
+                close_requests.push(entry.task_id);
+            }
         }
-        pending
+        (pending, close_requests)
+    }
+
+    fn handle_close_requests(&mut self, ctx: &egui::Context, requests: Vec<u64>) {
+        for task_id in requests {
+            if self.closing.contains(&task_id) {
+                continue;
+            }
+            let Some(entry) = self.registry.task(task_id).cloned() else {
+                continue;
+            };
+            if entry.state != crate::tasks::WindowState::Attached
+                || !self.attached.contains_key(&task_id)
+            {
+                self.finish_close(task_id);
+                continue;
+            }
+            let package = entry.package.clone();
+            let display_id = entry.display_id;
+            let control = self.control();
+            let request = match serapis_cli::commands::close_request(9, task_id) {
+                Ok(request) => request,
+                Err(error) => {
+                    self.message = format!("close failed for task {task_id}: {error}");
+                    continue;
+                }
+            };
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let worker_ctx = ctx.clone();
+            eprintln!("shell close worker started for task {task_id} ({package})");
+            std::thread::spawn(move || {
+                let outcome = match serapis_cli::client::call(&control, &request) {
+                    Ok(response) if response.ok => parse_close_state(response.result.as_deref()),
+                    Ok(response) => {
+                        Err(response.error.unwrap_or_else(|| "close failed".to_owned()))
+                    }
+                    Err(error) => Err(error.to_string()),
+                };
+                let (result, fallback) = match outcome {
+                    Ok(state) => (Ok(state), false),
+                    Err(close_error) => {
+                        eprintln!(
+                            "closeTask failed for task {task_id}: {close_error}; falling back to stopApp"
+                        );
+                        let stop = serapis_cli::commands::stop_request(10, &package);
+                        match serapis_cli::client::call(&control, &stop) {
+                            Ok(response) if response.ok => (
+                                Ok(CloseState {
+                                    task_id,
+                                    display_id,
+                                    cleared: false,
+                                    stopped: true,
+                                }),
+                                true,
+                            ),
+                            Ok(response) => (
+                                Err(format!(
+                                    "{close_error}; stop fallback failed: {}",
+                                    response.error.unwrap_or_else(|| "stop failed".to_owned())
+                                )),
+                                false,
+                            ),
+                            Err(error) => (
+                                Err(format!("{close_error}; stop fallback failed: {error}")),
+                                false,
+                            ),
+                        }
+                    }
+                };
+                let _ = sender.send(CloseOutcome { result, fallback });
+                worker_ctx.request_repaint();
+            });
+            self.closing.insert(task_id);
+            self.close_pending.insert(task_id, receiver);
+            self.forget_task_resize(task_id);
+            ctx.request_repaint();
+        }
+    }
+
+    fn poll_close_outcomes(&mut self) {
+        let pending: Vec<u64> = self.close_pending.keys().copied().collect();
+        for task_id in pending {
+            let outcome = match self
+                .close_pending
+                .get(&task_id)
+                .map(std::sync::mpsc::Receiver::try_recv)
+            {
+                Some(Ok(outcome)) => outcome,
+                Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => continue,
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                    self.close_pending.remove(&task_id);
+                    self.closing.remove(&task_id);
+                    let message =
+                        format!("the close worker for task {task_id} stopped before answering");
+                    eprintln!("{message}");
+                    self.message = message;
+                    continue;
+                }
+            };
+            self.close_pending.remove(&task_id);
+            match outcome.result {
+                Ok(state) => {
+                    let matches = self.registry.task(task_id).is_some_and(|entry| {
+                        entry.task_id == state.task_id && entry.display_id == state.display_id
+                    });
+                    if !matches {
+                        self.closing.remove(&task_id);
+                        let message = format!(
+                            "close reply for task {task_id} did not match the registered task"
+                        );
+                        eprintln!("{message}");
+                        self.message = message;
+                        continue;
+                    }
+                    if outcome.fallback {
+                        eprintln!(
+                            "closed task {task_id} through the stopApp fallback without display cleanup"
+                        );
+                    }
+                    self.finish_close(task_id);
+                }
+                Err(error) => {
+                    self.closing.remove(&task_id);
+                    let message = format!("close failed for task {task_id}: {error}");
+                    eprintln!("{message}");
+                    self.message = message;
+                }
+            }
+        }
+    }
+
+    fn finish_close(&mut self, task_id: u64) {
+        let host = self
+            .registry
+            .task(task_id)
+            .and_then(|entry| entry.host_window);
+        let was_focused =
+            self.focus.host_task() == Some(task_id) || self.focus.guest_task() == Some(task_id);
+        let mut warnings = Vec::new();
+        if let Some(attachment) = self.attached.remove(&task_id) {
+            let guest = attachment.guest_window;
+            if let Err(error) = attachment.detach() {
+                warnings.push(format!("detach failed: {error}"));
+            }
+            if let Err(error) = crate::native::hide_window(guest) {
+                warnings.push(format!("hide failed: {error}"));
+            }
+        }
+        self.registry.remove(task_id);
+        self.attach_errors.remove(&task_id);
+        self.forget_task_resize(task_id);
+        self.focus.forget(task_id);
+        self.closing.remove(&task_id);
+        self.close_pending.remove(&task_id);
+        if host.is_some() && self.last_foreground == host {
+            self.last_foreground = None;
+        }
+        if was_focused {
+            if let Some(survivor) = focus_handoff_survivor(&self.registry, &self.closing) {
+                self.focus_handoff = Some(survivor);
+            }
+        }
+        if warnings.is_empty() {
+            eprintln!("closed task {task_id}");
+            self.message = format!("closed task {task_id}");
+        } else {
+            let warning = warnings.join("; ");
+            eprintln!("closed task {task_id} with window cleanup warnings: {warning}");
+            self.message = format!("closed task {task_id} ({warning})");
+        }
     }
 
     fn try_attach_pending(&mut self, ctx: &egui::Context, tasks: &[(u64, String, usize)]) {
@@ -550,7 +749,14 @@ impl App {
         }));
         match outcome {
             Ok(state) => {
-                if let Some(task_id) = requested {
+                if !self.registry.is_attached(state.task_id)
+                    || self.closing.contains(&state.task_id)
+                {
+                    eprintln!(
+                        "ignoring focus result for task {} that is no longer attached",
+                        state.task_id
+                    );
+                } else if let Some(task_id) = requested {
                     if let Some(FocusAction::ActivateHost(task)) =
                         self.focus.focus_confirmed(state.task_id)
                     {
@@ -594,7 +800,9 @@ impl App {
                 let task = self
                     .registry
                     .tasks()
-                    .find(|entry| entry.host_window == Some(handle))
+                    .find(|entry| {
+                        entry.host_window == Some(handle) && !self.closing.contains(&entry.task_id)
+                    })
                     .map(|entry| entry.task_id);
                 if let Some(task_id) = task {
                     if let Some(FocusAction::SendFocus(target)) =
@@ -616,10 +824,10 @@ impl App {
                 }
             }
         }
-        let has_attached = self
-            .registry
-            .tasks()
-            .any(|entry| entry.state == crate::tasks::WindowState::Attached);
+        let has_attached = self.registry.tasks().any(|entry| {
+            entry.state == crate::tasks::WindowState::Attached
+                && !self.closing.contains(&entry.task_id)
+        });
         if has_attached {
             if self.focus_pending.is_none()
                 && self.last_focus_poll.elapsed() >= Duration::from_millis(700)
@@ -628,6 +836,24 @@ impl App {
                 self.dispatch_focus(ctx, None);
             }
             ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn apply_focus_handoff(&mut self, ctx: &egui::Context) {
+        if self.focus_pending.is_some() {
+            return;
+        }
+        let Some(target) = self.focus_handoff.take() else {
+            return;
+        };
+        let survivor = if self.registry.is_attached(target) && !self.closing.contains(&target) {
+            Some(target)
+        } else {
+            focus_handoff_survivor(&self.registry, &self.closing)
+        };
+        if let Some(task_id) = survivor {
+            eprintln!("focus handoff to surviving task {task_id}");
+            self.dispatch_focus(ctx, Some(task_id));
         }
     }
 
@@ -747,7 +973,10 @@ impl App {
         let task_ids: Vec<u64> = self
             .registry
             .tasks()
-            .filter(|entry| entry.state == crate::tasks::WindowState::Attached)
+            .filter(|entry| {
+                entry.state == crate::tasks::WindowState::Attached
+                    && !self.closing.contains(&entry.task_id)
+            })
             .map(|entry| entry.task_id)
             .collect();
         let now = self.resize_now_ms();
@@ -811,7 +1040,7 @@ impl App {
         let now = self.resize_now_ms();
         let due = self.resize.due(now);
         for (task_id, target) in due {
-            if self.resize_in_flight.contains(&task_id) {
+            if self.resize_in_flight.contains(&task_id) || self.closing.contains(&task_id) {
                 continue;
             }
             let attached = self
@@ -880,6 +1109,9 @@ impl App {
         self.resize_in_flight.clear();
         self.resize_retries.clear();
         self.child_sizes.clear();
+        self.closing.clear();
+        self.close_pending.clear();
+        self.focus_handoff = None;
     }
 
     fn shot(&mut self, ctx: &egui::Context) {
@@ -942,10 +1174,16 @@ impl eframe::App for App {
         poll_pending(&mut self.pending, &mut self.message);
         self.poll_launch();
         self.start_next_launch(ctx);
-        let tasks = self.show_task_viewports(ctx);
+        let (tasks, close_requests) = self.show_task_viewports(ctx);
+        self.handle_close_requests(ctx, close_requests);
+        self.poll_close_outcomes();
+        self.apply_focus_handoff(ctx);
         self.try_attach_pending(ctx, &tasks);
         self.sync_resizes(ctx);
         self.sync_focus(ctx);
+        if !self.close_pending.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         if self.launch_pending.is_some() || !self.launch_queue.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -1102,6 +1340,30 @@ mod tests {
             !poll_pending(&mut pending, &mut message),
             "no second result"
         );
+    }
+
+    #[test]
+    fn focus_handoff_picks_a_surviving_attached_task() {
+        let mut registry = crate::tasks::TaskRegistry::with_displays(vec![0, 2, 3]);
+        registry.register(13, "com.android.settings", 0).unwrap();
+        registry.register(14, "dev.serapis.fixture.two", 2).unwrap();
+        registry
+            .register(15, "dev.serapis.fixture.three", 3)
+            .unwrap();
+        registry.set_attached(13, 101, 201).unwrap();
+        registry.set_attached(14, 102, 202).unwrap();
+        registry.set_attached(15, 103, 203).unwrap();
+        let mut closing = HashSet::from([14, 15]);
+        assert_eq!(
+            focus_handoff_survivor(&registry, &closing),
+            Some(13),
+            "a closing task is not a handoff target"
+        );
+        registry.remove(13);
+        closing.remove(&14);
+        assert_eq!(focus_handoff_survivor(&registry, &closing), Some(14));
+        closing.insert(14);
+        assert_eq!(focus_handoff_survivor(&registry, &closing), None);
     }
 
     #[test]

@@ -50,6 +50,22 @@ fn the_resize_task_method_serializes_to_resize_task_and_round_trips() {
 }
 
 #[test]
+fn the_close_task_method_serializes_to_close_task_and_round_trips() {
+    let request = Request {
+        id: 10,
+        method: Method::CloseTask,
+        params: r#"{"task_id":14}"#.to_owned(),
+        deadline_ms: 5_000,
+    };
+
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(json["method"], "close_task");
+
+    let bytes = encode_request(&request).unwrap();
+    assert_eq!(decode_request(&bytes).unwrap(), request);
+}
+
+#[test]
 fn a_response_carries_the_same_id_it_answered() {
     let response = Response {
         id: 7,

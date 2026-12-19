@@ -44,6 +44,42 @@ class WindowBridgeTest {
     }
 
     @Test
+    fun a_close_result_carries_the_task_display_and_cleanup_flags() {
+        assertEquals(
+            "{\"task_id\":14,\"display_id\":2,\"cleared\":true,\"stopped\":true}",
+            WindowBridge.closeResult(WindowBridge.CloseInfo(14, 2, true, true)),
+        )
+        assertEquals(
+            "{\"task_id\":14,\"display_id\":2,\"cleared\":false,\"stopped\":true}",
+            WindowBridge.closeResult(WindowBridge.CloseInfo(14, 2, false, true)),
+        )
+    }
+
+    @Test
+    fun close_verification_reads_the_task_id_and_package_from_dumps() {
+        val activities = """
+            * Task{8f1a #14 type=standard A=10234:dev.serapis.fixture.two U=0 visible=true}
+            * Task{9a2b #13 type=standard A=1000:com.android.settings U=0 visible=true}
+        """.trimIndent()
+        assertEquals(true, WindowBridge.taskPresentInActivities(14, activities))
+        assertEquals(false, WindowBridge.taskPresentInActivities(15, activities))
+        val unrelated = "Transition #15 android.os.BinderProxy\nActivityRecord{abc u0 other.app/.MainActivity t150}"
+        assertEquals(false, WindowBridge.taskPresentInActivities(15, unrelated))
+        val stale = "mLastFocusedRootTask=Task{7a1af13 #15 type=standard A=10124:dev.serapis.fixture.three}"
+        assertEquals(false, WindowBridge.taskPresentInActivities(15, stale))
+        val record = "* Hist  #0: ActivityRecord{abc u0 dev.serapis.fixture.two/.MainActivity t14}"
+        assertEquals(true, WindowBridge.taskPresentInActivities(14, record))
+
+        val surfaces = """
+            com.android.settings/com.android.settings.Settings#0
+            dev.serapis.fixture.three/dev.serapis.fixture.MainActivity#0
+        """.trimIndent()
+        assertEquals(true, WindowBridge.packagePresentInSurfaces("dev.serapis.fixture.three", surfaces))
+        assertEquals(false, WindowBridge.packagePresentInSurfaces("dev.serapis.fixture.two", surfaces))
+        assertEquals(false, WindowBridge.packagePresentInSurfaces("", surfaces))
+    }
+
+    @Test
     fun a_resize_result_carries_the_task_display_size_and_density() {
         assertEquals(
             "{\"task_id\":14,\"display_id\":2,\"width\":335,\"height\":1200,\"dpi\":160}",

@@ -19,7 +19,16 @@ pub struct ResizeState {
     pub dpi: u32,
 }
 
-/// A host-issued focus or resize operation.
+/// The closed guest task display reported by the agent after display cleanup and the stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseState {
+    pub task_id: u64,
+    pub display_id: u32,
+    pub cleared: bool,
+    pub stopped: bool,
+}
+
+/// A host-issued focus, resize or close operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowCommand {
     Focus {
@@ -30,6 +39,9 @@ pub enum WindowCommand {
         width: u32,
         height: u32,
         dpi: u32,
+    },
+    Close {
+        task_id: u64,
     },
 }
 
@@ -50,6 +62,9 @@ impl WindowCommand {
                 "width": width,
                 "height": height,
                 "dpi": dpi,
+            })),
+            Self::Close { task_id } => serde_json::to_string(&serde_json::json!({
+                "task_id": task_id,
             })),
         }
     }
@@ -96,6 +111,33 @@ pub fn parse_resize_state(result: Option<&str>) -> Result<ResizeState, String> {
         width: positive_u32(&value, "width", "resize")?,
         height: positive_u32(&value, "height", "resize")?,
         dpi: positive_u32(&value, "dpi", "resize")?,
+    })
+}
+
+/// Parses the agent's close result, accepting the legacy JSON-string envelope or an object.
+pub fn parse_close_state(result: Option<&str>) -> Result<CloseState, String> {
+    let value = result_object(result, "close")?;
+    let task_id = value
+        .get("task_id")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|task_id| *task_id > 0)
+        .ok_or_else(|| "close result has no positive task_id".to_owned())?;
+    let display_id = value
+        .get("display_id")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|display| u32::try_from(display).ok())
+        .ok_or_else(|| "close result has no valid display_id".to_owned())?;
+    let boolean = |field: &str| {
+        value
+            .get(field)
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(|| format!("close result has no valid {field}"))
+    };
+    Ok(CloseState {
+        task_id,
+        display_id,
+        cleared: boolean("cleared")?,
+        stopped: boolean("stopped")?,
     })
 }
 
@@ -172,6 +214,39 @@ mod tests {
                 "dpi": 160,
             })
         );
+    }
+
+    #[test]
+    fn close_command_encodes_the_task_id() {
+        let params = WindowCommand::Close { task_id: 14 }.params().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&params).unwrap();
+        assert_eq!(value, serde_json::json!({ "task_id": 14 }));
+    }
+
+    #[test]
+    fn close_state_parses_both_wire_shapes_and_rejects_bad_values() {
+        let expected = CloseState {
+            task_id: 14,
+            display_id: 2,
+            cleared: true,
+            stopped: true,
+        };
+        let inner = r#"{"task_id":14,"display_id":2,"cleared":true,"stopped":true}"#;
+        let quoted = serde_json::to_string(inner).unwrap();
+        assert_eq!(parse_close_state(Some(&quoted)).unwrap(), expected);
+        assert_eq!(parse_close_state(Some(inner)).unwrap(), expected);
+
+        for bad in [
+            r#"{"display_id":2,"cleared":true,"stopped":true}"#,
+            r#"{"task_id":0,"display_id":2,"cleared":true,"stopped":true}"#,
+            r#"{"task_id":14,"display_id":-1,"cleared":true,"stopped":true}"#,
+            r#"{"task_id":14,"display_id":2,"cleared":1,"stopped":true}"#,
+            r#"{"task_id":14,"display_id":2,"cleared":true}"#,
+            r#"{"task_id":14,"display_id":2,"cleared":true,"stopped":"yes"}"#,
+        ] {
+            assert!(parse_close_state(Some(bad)).is_err(), "must reject {bad}");
+        }
+        assert!(parse_close_state(None).is_err());
     }
 
     #[test]

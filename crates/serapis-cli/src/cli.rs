@@ -135,6 +135,10 @@ pub enum AppCommand {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(i32::MAX)))]
         dpi: u32,
     },
+    Close {
+        #[arg(value_parser = clap::value_parser!(u64).range(1..=i32::MAX as u64))]
+        task_id: u64,
+    },
     Stop {
         package: String,
     },

@@ -26,6 +26,10 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0014](0014-windows-transport.md) | Windows transport: named pipes and loopback TCP | Proposed |
 | [0015](0015-windows-audio.md) | No audio flag is sent on Windows; the guest's card state is not established | Accepted |
 | [0016](0016-m3-window-bridge-prototype.md) | M3 WindowBridge prototype: display targeting | Accepted |
+| [0017](0017-m3-host-task-windows.md) | M3 host task windows and the fixed scanout pool | Accepted |
+| [0018](0018-m3-focus-and-display-input.md) | M3 focus synchronization and per-display touch input | Accepted |
+| [0019](0019-m3-resize-and-per-window-dpi.md) | M3 resize and per-window DPI | Accepted |
+| [0020](0020-m3-close-task.md) | M3 close task and window cleanup | Accepted |
 
 ## Creating a new ADR
 

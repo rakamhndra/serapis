@@ -33,6 +33,7 @@ class Commands(private val context: Context) {
                 "launch_app" -> launch(request)
                 "focus_task" -> focusTask(request)
                 "resize_task" -> resizeTask(request)
+                "close_task" -> closeTask(request)
                 "stop_app" -> stop(request)
                 "get_screenshot" -> screenshot(request)
                 "list_packages" -> listPackages(request)
@@ -118,6 +119,24 @@ class Commands(private val context: Context) {
             return Json.error(request.id, message)
         }
         return Json.result(request.id, WindowBridge.resizeResult(info))
+    }
+
+    private fun closeTask(request: Json.Request): ByteArray {
+        val taskId = try {
+            if (request.params.isNull("task_id")) {
+                return Json.error(request.id, "task_id is required")
+            }
+            WindowBridge.parsePositiveInt("task_id", request.params.opt("task_id"))
+        } catch (error: IllegalArgumentException) {
+            return Json.error(request.id, error.message ?: "invalid task_id")
+        }
+        val info = try {
+            WindowBridge.close(context, taskId)
+        } catch (error: Throwable) {
+            val cause = error.cause ?: error
+            return Json.error(request.id, cause.message ?: "close failed")
+        }
+        return Json.result(request.id, WindowBridge.closeResult(info))
     }
 
     /** Stops the app; the package stays installed, so `app list` still reports it. */

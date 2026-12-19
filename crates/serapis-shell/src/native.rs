@@ -7,8 +7,9 @@ mod imp {
     use serapis_vmm_control::win32_window::{
         AttachedWindow, activate_window as win32_activate_window, attach_window, client_rect,
         find_unique_by_title, focus_child as win32_focus_child,
-        foreground_window as win32_foreground_window, guest_windows_by_area, move_window,
-        windows_for_process, windows_with_class_prefix,
+        foreground_window as win32_foreground_window, guest_windows_by_area,
+        hide_window as win32_hide_window, move_window, windows_for_process,
+        windows_with_class_prefix,
     };
 
     /// A live attachment that restores the crosvm window when dropped explicitly.
@@ -49,6 +50,10 @@ mod imp {
 
     pub fn resize_child(guest: isize, width: i32, height: i32) -> io::Result<()> {
         move_window(guest, 0, 0, width, height)
+    }
+
+    pub fn hide_window(guest: isize) -> io::Result<()> {
+        win32_hide_window(guest)
     }
 
     pub fn attach(title: &str, guest: isize) -> io::Result<Attachment> {
@@ -119,6 +124,13 @@ mod imp {
         ))
     }
 
+    pub fn hide_window(_guest: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window hiding is implemented for Windows only",
+        ))
+    }
+
     pub fn attach(_title: &str, _guest: isize) -> io::Result<Attachment> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -129,5 +141,5 @@ mod imp {
 
 pub use imp::{
     Attachment, activate_window, attach, client_size, focus_child, foreground_window,
-    guest_windows, resize_child,
+    guest_windows, hide_window, resize_child,
 };
