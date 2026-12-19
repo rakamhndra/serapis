@@ -1,6 +1,7 @@
 package dev.serapis.agent
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Base64
 import java.io.File
 import java.io.FileOutputStream
@@ -34,6 +35,7 @@ class Commands(private val context: Context) {
                 "focus_task" -> focusTask(request)
                 "resize_task" -> resizeTask(request)
                 "close_task" -> closeTask(request)
+                "get_app_icon" -> appIcon(request)
                 "stop_app" -> stop(request)
                 "get_screenshot" -> screenshot(request)
                 "list_packages" -> listPackages(request)
@@ -137,6 +139,35 @@ class Commands(private val context: Context) {
             return Json.error(request.id, cause.message ?: "close failed")
         }
         return Json.result(request.id, WindowBridge.closeResult(info))
+    }
+
+    /** Renders one installed package's icon as a bounded 96x96 BGRA payload. */
+    private fun appIcon(request: Json.Request): ByteArray {
+        val name = packageName(request)
+        if (name.isEmpty()) {
+            return Json.error(request.id, "package is required")
+        }
+        val payload = try {
+            AppIcon.render(context, name)
+        } catch (error: PackageManager.NameNotFoundException) {
+            return Json.error(request.id, "package not found: $name")
+        } catch (error: Throwable) {
+            val cause = error.cause ?: error
+            val detail = cause.message ?: cause.javaClass.simpleName
+            return Json.error(request.id, "icon for $name failed: $detail")
+        }
+        val encoded = Base64.encodeToString(payload.bgra, Base64.NO_WRAP)
+        // The frame limit is 1 MiB, like `screenshot`: an oversized reply desyncs `hvc3`.
+        if (encoded.length + 256 > Frames.MAX_FRAME) {
+            return Json.error(request.id, "app icon too large for one frame")
+        }
+        val result = JSONObject()
+            .put("package_name", name)
+            .put("width", AppIcon.EDGE)
+            .put("height", AppIcon.EDGE)
+            .put("format", "bgra")
+            .put("data", encoded)
+        return Json.result(request.id, result.toString())
     }
 
     /** Stops the app; the package stays installed, so `app list` still reports it. */
