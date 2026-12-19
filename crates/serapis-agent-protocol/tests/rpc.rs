@@ -127,7 +127,10 @@ fn runtime_stats_parse_both_wire_shapes_and_reject_out_of_range_values() {
         "{}".to_owned(),
     ];
     for case in &bad {
-        assert!(parse_runtime_stats(Some(case)).is_err(), "must reject {case}");
+        assert!(
+            parse_runtime_stats(Some(case)).is_err(),
+            "must reject {case}"
+        );
     }
     assert!(parse_runtime_stats(None).is_err());
 }

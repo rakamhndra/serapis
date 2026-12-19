@@ -33,9 +33,7 @@ pub fn parse_runtime_stats(result: Option<&str>) -> Result<RuntimeStats, String>
         .filter(|layers| (1..=u64::from(MAX_SURFACE_LAYERS)).contains(layers))
         .and_then(|layers| u32::try_from(layers).ok())
         .ok_or_else(|| {
-            format!(
-                "runtime stats surface_layers is missing or outside 1..={MAX_SURFACE_LAYERS}"
-            )
+            format!("runtime stats surface_layers is missing or outside 1..={MAX_SURFACE_LAYERS}")
         })?;
     let mem_avail_kb = value
         .get("mem_avail_kb")
