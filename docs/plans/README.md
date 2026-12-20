@@ -33,14 +33,15 @@ purpose: their content depends on the M0 result (the Windows backend) and the M1
 
 Execution order: **M0 → M1 → M3 → M4 → M5**. M2 is off the critical path (ADR-0003).
 
-The first public alpha, `v0.1.0-alpha`, is built on **Windows first**, and it ends the M1 feature
+The first public alpha, `v0.1.0-alpha`, was built on **Windows first**, and it ended the M1 feature
 set: [Windows plan](2026-12-07-windows-v0.1.0-alpha.md) ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md)).
 M1 on Linux is paused until a non-nested KVM host with a GPU exists; its [handoff](2026-12-05-m1-handoff.md)
 remains the resume point. The `v0.1.0-alpha` acceptance is the closure evidence for the M1 feature
-set on Windows, so M1 gating for the next Windows milestone (M3) is satisfied; the M1 acceptance
+set on Windows, so M1 gating for the next Windows milestone (M3) was satisfied; the M1 acceptance
 table on Linux is a separate record and stays open.
+M3 then closed for Windows/WHPX and shipped in the published [v0.2.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha) release.
 
-The remaining M1 work (the shell session, the ownership spike, in-guest audio, a real `adb`
+The remaining Linux x64 M1 work (the shell session, the ownership spike, in-guest audio, a real `adb`
 session and the acceptance run) starts from the [M1 handoff](2026-12-05-m1-handoff.md), which
 lists the measurement host and the open steps in order.
 
@@ -57,10 +58,14 @@ M0 is a decision gate. Three decisions come out of it:
 The gates were written before the measurements so the numbers could not be adjusted once
 they were visible.
 
-The 2026-12-03 result applies those rules. The Windows backend is deferred to v1.5, so M1 is
-Linux x64 only ([ADR-0011](../adr/0011-m1-scope-after-m0.md)). The boot, fps and latency gates
-are re-measured on a non-nested KVM host with a GPU before M1 closes; the nested numbers stay in
-the M0 record. The twenty-port console layout is [ADR-0010](../adr/0010-console-port-layout.md).
+The 2026-12-03 result applied those rules and historically deferred the Windows backend to v1.5,
+which made M1 Linux x64 only at that time ([ADR-0011](../adr/0011-m1-scope-after-m0.md)).
+Windows later became the first alpha target ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md)),
+and the published [v0.1.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.1.0-alpha)
+and [v0.2.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha) releases cover
+Windows/WHPX, with M3 closed for Windows/WHPX. The boot, fps and latency gates are re-measured on a
+non-nested KVM host with a GPU before Linux x64 M1 closes; the nested numbers stay in the M0 record.
+The twenty-port console layout is [ADR-0010](../adr/0010-console-port-layout.md).
 
 ## Start here
 
@@ -70,10 +75,12 @@ Vulkan passthrough for Task 8). The VM lost `/dev/kvm` after Hyper-V was enabled
 non-nested host. Task 1 (Linux crosvm build and CLI verification) is complete
 ([Linux evidence](../evidence/2026-12-01-m0-linux.md)).
 
-On Windows, WHPX is active and the pinned binary boots the guest to the framework, but
-`sys.boot_completed` is not reached and gfxstream is not built. Windows is v1.5
-([ADR-0011](../adr/0011-m1-scope-after-m0.md)); the measurements stay in the
-[Windows evidence](../evidence/2026-12-01-m0-windows.md).
+On Windows, the M0 spike booted the guest to the framework before later boot work closed the path,
+and gfxstream did not present updates; those measurements stay in the
+[Windows evidence](../evidence/2026-12-01-m0-windows.md). The current Windows/WHPX result is
+published in [v0.1.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.1.0-alpha) and
+[v0.2.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha), with M3 closed for
+Windows/WHPX.
 
 For the Linux host, the [M0 host guide](2026-12-01-m0-linux-host.md) lists the machine
 requirements, the host options, and the bootstrap steps; `tools/m0/preflight-linux.sh`
@@ -83,7 +90,8 @@ After that, the first steps:
 
 1. Recheck the §0 prerequisite tables of the M0 plan on the Linux host. Do not continue if
    `/dev/kvm` is missing. The current VM lost it after Hyper-V was enabled; M1 needs a
-   non-nested host with a GPU. Windows Hypervisor Platform is checked in v1.5, not in M1.
+   non-nested host with a GPU. Windows Hypervisor Platform is now the verified Windows path in the
+   published releases, while these Linux steps remain the Linux x64 M1 resume point.
 2. Download `cvd-host_package.tar.gz` and the `aosp_cf_x86_64_phone-userdebug` image from
    <https://ci.android.com>, then record the build ID. This image is for local development
    only.

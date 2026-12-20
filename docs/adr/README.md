@@ -17,13 +17,13 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0005](0005-snapshot-as-separate-mode.md) | Snapshot as a separate mode | Accepted |
 | [0006](0006-shell-egui.md) | Shell uses egui, not Tauri | Accepted |
 | [0007](0007-window-ownership.md) | Guest window ownership | Accepted for Windows/WHPX (Path A + 2D presenter); Linux/KVM undecided |
-| [0008](0008-network-mechanism.md) | User-mode networking mechanism for v1 | Accepted for the Linux path; Windows deferred to v1.5 |
-| [0009](0009-host-sensors-service.md) | Host sensors service for the Cuttlefish guest | Proposed, implemented in M0 |
+| [0008](0008-network-mechanism.md) | User-mode networking mechanism for v1 | Accepted for the Linux path; Q2, Q4, Q6 deferred to v1.5; Windows path stays closed |
+| [0009](0009-host-sensors-service.md) | Host sensors service for the Cuttlefish guest | Proposed; M0 implementation reaches `sys.boot_completed` |
 | [0010](0010-console-port-layout.md) | Virtio-console layout uses twenty ports | Accepted |
 | [0011](0011-m1-scope-after-m0.md) | M1 scope and entry conditions after M0 | Accepted |
 | [0012](0012-rpc-wire-format.md) | RPC wire format over `hvc3` | Accepted |
 | [0013](0013-windows-first-v0.1.0-alpha.md) | Windows is the v0.1.0-alpha target | Accepted |
-| [0014](0014-windows-transport.md) | Windows transport: named pipes and loopback TCP | Proposed |
+| [0014](0014-windows-transport.md) | Windows transport: named pipes and loopback TCP | Accepted (2026-12-07); one-frame Windows round trip passes |
 | [0015](0015-windows-audio.md) | No audio flag is sent on Windows; the guest's card state is not established | Accepted |
 | [0016](0016-m3-window-bridge-prototype.md) | M3 WindowBridge prototype: display targeting | Accepted |
 | [0017](0017-m3-host-task-windows.md) | M3 host task windows and the fixed scanout pool | Accepted |

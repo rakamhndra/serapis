@@ -6,68 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `0.x` versions mean no API
 is stable yet, and `-alpha` marks a build that runs but is not supported.
 
-## [0.1.0-alpha] - 2026-12-09
+## [Unreleased]
 
-The first release you can run. It is **Windows x64 only**, **unsigned**, and it runs a real AOSP
-guest with no Play Services.
+No unreleased changes yet.
 
-### What this release gives you
-
-- Install an APK, launch it in the guest, and retrieve a screenshot: `serapis app install`,
-  `app launch`, `app list`, `app shot`. Screenshots come back as a 720x1080 PNG. The pinned Windows
-  crosvm does not present guest pixels in a visible host window; this is recorded as not established
-  in the [alpha acceptance](docs/evidence/2026-12-07-windows-alpha-acceptance.md) and
-  [ADR-0007 spike](docs/evidence/2026-12-14-windows-adr-0007-spike.md).
-- A session you can stop and recover. `serapis session stop` leaves no `crosvm` process behind,
-  and after the VM is killed the supervisor restarts it and returns to `ready` on its own.
-- `serapis init` downloads an image from a channel or assembles one from a vendor directory,
-  checks the SHA-256, and is safe to re-run.
-- A portable zip with a preflight check and a launcher, so nothing needs installing:
-  `serapis-0.1.0-alpha-win-x64.zip`.
-
-### Not in this release
-
-- **Audio.** The guest runs without sound; there is no Windows audio backend yet.
-- **Play Services, ARM, Widevine, VPN apps.** The image is plain AOSP and x86_64 only.
-- **Windows guest network and `--shared-dir`.** Accepted for the alpha.
-- `app uninstall`, `app stop` and `app launch --wait-ready` are not finished.
-
-An unsigned, early build: verify the download against `SHA256SUMS` before running it. The full
-list is in [the alpha limitations](docs/alpha/limitations.md).
-
-### Added
-
-- One portable Windows package: `serapis.exe`, `serapis-supervisor.exe`, the pinned `crosvm.exe`
-  with the runtime DLLs it loads, the sensors responder, a launcher, a read-only preflight, the
-  licence files, the alpha user docs, and `SHA256SUMS` (`cargo xtask package`).
-- `serapis init --channel <url>` downloads the newest channel entry, verifies its size and
-  SHA-256, and extracts it; `--vendor <dir>` assembles a disk from an image directory.
-- `serapis app list` over a new `list_packages` agent method.
-- The session lifecycle and the Material You controls window (`serapis-shell`).
-- A Windows host guide and `tools/windows/preflight-windows.ps1`, which changes nothing.
-
-### Changed
-
-- `serapis --version` now reports `0.1.0-alpha`, matching the tag and the artifact name.
-- The guest boots with `androidboot.selinux=permissive` so the agent can open `/dev/hvc3`.
-
-### Fixed
-
-- `session stop` could leave `shutting_down` on disk after the supervisor had exited; the CLI now
-  waits for it to exit before it forgets the record.
-- The portable zip did not ship `libslirp-0.dll` and `r8Brain.dll`, so `crosvm` failed to start
-  with `STATUS_DLL_NOT_FOUND`; `xtask package` copies them and starts the packaged binary once.
-- A graceful stop left crosvm's multiprocess workers running; the supervisor now kills the whole
-  process tree.
-- The guest agent could die silently when it opened `hvc` too early; it retries with a bound.
-
-### Known issues
-
-- Snapshots only work in software-graphics mode.
-
-## [0.2.0-alpha] - unreleased
-
-Prepared for packaging on 2026-12-20; not tagged or published yet.
+## [0.2.0-alpha] - 2026-12-20
 
 ### Added
 
@@ -221,6 +164,65 @@ Prepared for packaging on 2026-12-20; not tagged or published yet.
   `failed to create control server ... os error 123`
   ([crosvm-flags](docs/reference/crosvm-flags.md)).
 
+## [0.1.0-alpha] - 2026-12-09
+
+The first release you can run. It is **Windows x64 only**, **unsigned**, and it runs a real AOSP
+guest with no Play Services.
+
+### What this release gives you
+
+- Install an APK, launch it in the guest, and retrieve a screenshot: `serapis app install`,
+  `app launch`, `app list`, `app shot`. Screenshots come back as a 720x1080 PNG. The pinned Windows
+  crosvm does not present guest pixels in a visible host window; this is recorded as not established
+  in the [alpha acceptance](docs/evidence/2026-12-07-windows-alpha-acceptance.md) and
+  [ADR-0007 spike](docs/evidence/2026-12-14-windows-adr-0007-spike.md).
+- A session you can stop and recover. `serapis session stop` leaves no `crosvm` process behind,
+  and after the VM is killed the supervisor restarts it and returns to `ready` on its own.
+- `serapis init` downloads an image from a channel or assembles one from a vendor directory,
+  checks the SHA-256, and is safe to re-run.
+- A portable zip with a preflight check and a launcher, so nothing needs installing:
+  `serapis-0.1.0-alpha-win-x64.zip`.
+
+### Not in this release
+
+- **Audio.** The guest runs without sound; there is no Windows audio backend yet.
+- **Play Services, ARM, Widevine, VPN apps.** The image is plain AOSP and x86_64 only.
+- **Windows guest network and `--shared-dir`.** Accepted for the alpha.
+- `app uninstall`, `app stop` and `app launch --wait-ready` are not finished.
+
+An unsigned, early build: verify the download against `SHA256SUMS` before running it. The full
+list is in [the alpha limitations](docs/alpha/limitations.md).
+
+### Added
+
+- One portable Windows package: `serapis.exe`, `serapis-supervisor.exe`, the pinned `crosvm.exe`
+  with the runtime DLLs it loads, the sensors responder, a launcher, a read-only preflight, the
+  licence files, the alpha user docs, and `SHA256SUMS` (`cargo xtask package`).
+- `serapis init --channel <url>` downloads the newest channel entry, verifies its size and
+  SHA-256, and extracts it; `--vendor <dir>` assembles a disk from an image directory.
+- `serapis app list` over a new `list_packages` agent method.
+- The session lifecycle and the Material You controls window (`serapis-shell`).
+- A Windows host guide and `tools/windows/preflight-windows.ps1`, which changes nothing.
+
+### Changed
+
+- `serapis --version` now reports `0.1.0-alpha`, matching the tag and the artifact name.
+- The guest boots with `androidboot.selinux=permissive` so the agent can open `/dev/hvc3`.
+
+### Fixed
+
+- `session stop` could leave `shutting_down` on disk after the supervisor had exited; the CLI now
+  waits for it to exit before it forgets the record.
+- The portable zip did not ship `libslirp-0.dll` and `r8Brain.dll`, so `crosvm` failed to start
+  with `STATUS_DLL_NOT_FOUND`; `xtask package` copies them and starts the packaged binary once.
+- A graceful stop left crosvm's multiprocess workers running; the supervisor now kills the whole
+  process tree.
+- The guest agent could die silently when it opened `hvc` too early; it retries with a bound.
+
+### Known issues
+
+- Snapshots only work in software-graphics mode.
+
 ## [0.1.0] - 2026-12-01
 
 First release: a **design document**, not software. There is no application to run yet; this
@@ -254,6 +256,6 @@ release sets the specification and the project governance.
 - The logo uses the Android robot head under CC BY 3.0, with attribution and trademark limits
   stated explicitly.
 
-[0.2.0-alpha]: https://github.com/rakamhndra/Serapis/compare/v0.1.0-alpha...HEAD
+[0.2.0-alpha]: https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha
 [0.1.0-alpha]: https://github.com/rakamhndra/Serapis/compare/v0.1.0...v0.1.0-alpha
 [0.1.0]: https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0
