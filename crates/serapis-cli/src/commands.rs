@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::cli::MAX_DISPLAYS;
 use base64::Engine;
@@ -16,8 +16,9 @@ use serapis_core::state::State;
 use serapis_hypervisor::{gpt, image};
 use serapis_provision::channel::Channel;
 
-use crate::cli::{AppCommand, Cli, Command, DevCommand, SessionCommand};
+use crate::cli::{AppCommand, Cli, Command, DevCommand, LogsCommand, SessionCommand};
 use crate::client::{ClientError, call, call_named};
+use crate::diagnostics::{CollectOptions, collect_host_bundle_with, default_output_filename};
 use crate::exit::Exit;
 
 /// Written inside an extracted channel image; its presence means extraction finished.
@@ -546,6 +547,9 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
             force,
             yes,
         } => run_init(cli, vendor.as_deref(), channel.as_deref(), *force, *yes),
+        Command::Logs {
+            command: LogsCommand::Collect { output },
+        } => run_logs_collect(cli, output.as_deref()),
         other => Err(Failure::general(format!("not implemented: {other:?}"))),
     }
 }
@@ -882,6 +886,47 @@ fn extract_archive(archive: &Path, dest: &Path) -> Result<(), Failure> {
                 archive.display()
             ),
         ));
+    }
+    Ok(())
+}
+
+fn run_logs_collect(cli: &Cli, output: Option<&Path>) -> Result<(), Failure> {
+    let data = data_dir(cli);
+    let now = SystemTime::now();
+    let options = CollectOptions {
+        now,
+        ..CollectOptions::default()
+    };
+    let output = output
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(default_output_filename(now)));
+    let report = collect_host_bundle_with(&data, &output, &options).map_err(|error| {
+        Failure::general(format!(
+            "cannot collect diagnostics for {} into {}: {error}",
+            data.display(),
+            output.display()
+        ))
+    })?;
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "output": report.output.display().to_string(),
+                "files": report.collected.len(),
+                "stored_bytes": report.stored_bytes,
+                "archive_bytes": report.archive_bytes,
+                "missing": report.missing.len(),
+                "skipped": report.skipped.len(),
+                "timestamp_utc": report.timestamp_utc,
+            })
+        );
+    } else {
+        println!(
+            "saved {} ({} files, {} bytes)",
+            report.output.display(),
+            report.collected.len(),
+            report.archive_bytes
+        );
     }
     Ok(())
 }

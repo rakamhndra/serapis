@@ -1,5 +1,5 @@
 use clap::Parser;
-use serapis_cli::cli::{AppCommand, Cli, Command, DevCommand, SessionCommand};
+use serapis_cli::cli::{AppCommand, Cli, Command, DevCommand, LogsCommand, SessionCommand};
 use serapis_cli::exit::Exit;
 use serapis_core::error::AppError;
 use std::path::PathBuf;
@@ -219,6 +219,30 @@ fn the_documented_dev_command_and_globals_parse() {
     assert_eq!(cli.log_level, "warn");
     assert!(cli.no_window);
     assert!(matches!(cli.command, Command::Dev { .. }));
+}
+
+#[test]
+fn logs_collect_parses_output_and_data_dir() {
+    let cli = Cli::try_parse_from([
+        "serapis",
+        "logs",
+        "collect",
+        "--data-dir",
+        "diag-data",
+        "--output",
+        "diag.zip",
+        "--json",
+    ])
+    .unwrap();
+
+    assert!(cli.json);
+    assert_eq!(cli.data_dir, Some(PathBuf::from("diag-data")));
+    match cli.command {
+        Command::Logs {
+            command: LogsCommand::Collect { output },
+        } => assert_eq!(output, Some(PathBuf::from("diag.zip"))),
+        _ => panic!("expected command: logs collect"),
+    }
 }
 
 #[test]

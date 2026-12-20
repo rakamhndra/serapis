@@ -32,6 +32,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0020](0020-m3-close-task.md) | M3 close task and window cleanup | Accepted |
 | [0021](0021-m3-taskbar-icons.md) | M3 taskbar identity and per-app window icons | Accepted |
 | [0022](0022-m3-runtime-stats.md) | M3 runtime stats and surface leak telemetry | Accepted |
+| [0024](0024-diagnostics-bundle-contract.md) | Diagnostics bundle contract | Accepted |
 
 ## Creating a new ADR
 

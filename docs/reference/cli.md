@@ -19,6 +19,7 @@ serapis <group> <command> [options]
 | `container` | `start`, `stop`, `restart` | Android lifecycle inside the VM, without touching the window |
 | `app` | `list`, `install`, `uninstall`, `launch`, `focus`, `resize`, `stop`, `shot` | application operations |
 | `log` | `log` | stream `logcat` or the supervisor log |
+| `logs` | `collect [--output <path>]` | collect a host diagnostics bundle without contacting the VM |
 | `prop` | `prop` | read the active `androidboot.serapis_*` properties |
 | `image` | `list`, `verify`, `prune` | manage local images |
 
@@ -90,6 +91,14 @@ project root:
 archive, so `init` reuses an already verified `<data-dir>/images/<id>` instead of downloading it
 again. A download that fails verification leaves no file behind ([images](images.md) §3). An
 HTTPS URL is required, except a loopback HTTP address used by local tests.
+
+### 3.2 `logs collect` options
+
+`serapis logs collect` writes a host diagnostics bundle without contacting the supervisor or guest.
+It works when the session is stopped or failed to boot.
+`--data-dir` selects the directory to inspect, `--output` selects the ZIP path, and without
+`--output` the file is `serapis-diag-<timestamp>.zip` in the current directory.
+The archive contract, caps, redaction, and allow-list are in [ADR-0024](../adr/0024-diagnostics-bundle-contract.md).
 
 ## 4. Idempotence
 
