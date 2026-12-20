@@ -3,6 +3,19 @@
 This is the Windows x64 alpha of Serapis: run Android apps as native per-app windows from a real AOSP guest in a lightweight VM.
 It is **unsigned** and **early**.
 
+## 0. Install
+
+Choose either the per-user installer (`serapis-<version>-win-x64-setup.exe`) or the portable zip (`serapis-<version>-win-x64.zip`).
+
+The installer is per-user and needs no administrator rights.
+It installs program files to `%LOCALAPPDATA%\Programs\Serapis\`, creates a Start Menu shortcut named **Serapis**, and writes only `HKCU` registry keys.
+Your Android images, session state, and logs stay in `%LOCALAPPDATA%\Serapis\` and are preserved across upgrades.
+The installer is unsigned, so Windows SmartScreen may show an unknown-publisher warning; choose **More info** then **Run anyway** only if you trust the downloaded file.
+The components page offers an optional, unchecked-by-default **Associate .apk files with Serapis** checkbox.
+When enabled it registers `.apk` under `HKCU\Software\Classes` and opens APKs with `serapis-shell.exe --install-apk "%1"`, which prefills the launcher's Install APK field; an existing non-Serapis `.apk` default is left unchanged.
+Uninstalling keeps your data unless you tick **Also remove Serapis data and Android images**.
+The portable zip still works without installation; see [uninstall](uninstall.md) for both paths.
+
 ## 1. Check the host
 
 The GUI launcher runs the preflight automatically and shows the parsed PASS, WARN, and FAIL rows.
@@ -12,7 +25,7 @@ Run the preflight manually only for CLI development or troubleshooting:
 powershell -ExecutionPolicy Bypass -File preflight-windows.ps1
 ```
 
-The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, a DirectX 11 GPU, and the **Microsoft Visual C++ 2015-2022 Redistributable (x64)**; the zip does not bundle the runtime.
+The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, a DirectX 11 GPU, and the **Microsoft Visual C++ 2015-2022 Redistributable (x64)**; neither the zip nor the installer bundles the runtime.
 No Python runtime is needed: the sensors responder is built into `serapis-supervisor.exe`.
 The preflight prints `PASS` or `FAIL` for those required checks.
 After `init`, pass `-DataDir .\data` when you run the preflight yourself: the free-disk floor is 20 GB before the install and 5 GB once the data directory is complete.
@@ -47,15 +60,19 @@ A stock AOSP image boots Android but the session never reaches `ready`: the gues
 
 ## 3. Open the launcher
 
+From the installed copy, open **Serapis** from the Start Menu.
+From the portable zip, run:
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File launcher.ps1
 ```
 
 The GUI launcher shows the session status and preflight summary, and provides **Start Serapis**, **Stop**, **Collect Diagnostics**, **Open Data Folder**, the installed apps list with **Launch**, and the **Install APK** path or drag-and-drop row.
-On first run without an image, use `launcher.ps1 -Vendor <image-dir>` or `serapis init` once; the GUI Start button reports the missing session config clearly.
+On first run without an image, use `serapis init --vendor <image-dir>` once or `launcher.ps1 -Vendor <image-dir>` from the portable zip; the GUI Start button reports the missing session config clearly.
+Passing an APK from the optional file association opens the launcher with the **Install APK** path prefilled and asks you to click Install APK once the session is ready.
 The shell hosts per-app task windows: launch an app from the installed apps list, or pass `--launch <package>` when starting the shell directly.
-Closing `serapis-shell.exe` leaves the guest session running; use **Stop** in the launcher or `serapis.exe --data-dir .\data session stop`.
-`launcher.ps1 -DataDir .\data` reuses the install.
+Closing `serapis-shell.exe` leaves the guest session running; use **Stop** in the launcher or `serapis.exe --data-dir <data-dir> session stop`.
+`launcher.ps1 -DataDir .\data` reuses the portable install, and the installed copy uses `%LOCALAPPDATA%\Serapis` by default.
 
 To open the shell directly, run `.\serapis-shell.exe --data-dir .\data` (optionally with `--launch com.android.settings`).
 The guest's capped crosvm stderr log is `<data-dir>\crosvm.err.log` (8 MiB cap), with the previous run rotated to `<data-dir>\crosvm.err.log.1`.

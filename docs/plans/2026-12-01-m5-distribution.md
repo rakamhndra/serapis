@@ -25,7 +25,7 @@ compiler, and without undocumented manual steps, on Windows 10/11 x64 and Linux 
 |---|---|
 | Image builder | builds the image from source, signs it, publishes a SHA-256 manifest |
 | Release channels | `stable` and `beta`, with a verifiable JSON manifest |
-| Windows installer | MSI or `winget`, without WebView2 (ADR-0006) |
+| Windows installer | Per-user NSIS installer reusing the portable zip staging, plus the portable ZIP, without WebView2 (ADR-0006, ADR-0026) |
 | Linux packages | `.deb`, `.rpm`, Flatpak; runtime dependencies documented |
 | Updates | check the manifest, download a delta if there is one, verify the signature |
 | Diagnostics | `serapis log --bundle`, which collects data without personal information |
@@ -36,7 +36,7 @@ compiler, and without undocumented manual steps, on Windows 10/11 x64 and Linux 
 |---|---|---|---|
 | 1 | Reproducible image build | 1 wk | two builds produce the same SHA-256 |
 | 2 | Release manifest plus signature | 4 days | a forged manifest is rejected by the client |
-| 3 | Windows installer | 4 days | installed on a clean Windows VM |
+| 3 | Windows installer (per-user NSIS plus portable ZIP) | 4 days | installed on a clean Windows VM |
 | 4 | Linux packages (.deb/.rpm/Flatpak) | 1 wk | installed in a clean distro container |
 | 5 | `serapis update check` plus verification | 4 days | an old version rejects an unsigned manifest |
 | 6 | `serapis log --bundle` | 3 days | the bundle contains no user paths |
@@ -67,3 +67,4 @@ compiler, and without undocumented manual steps, on Windows 10/11 x64 and Linux 
 | Date | Change | Reason |
 |---|---|---|
 | 2026-12-01 | Initial outline | sets the distribution gates before the first build |
+| 2026-12-21 | Windows installer row and task now name the per-user NSIS installer plus portable ZIP | ADR-0026 replaces the MSI/winget direction |

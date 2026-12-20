@@ -6,6 +6,54 @@ use std::path::{Path, PathBuf};
 use serapis_core::session::SessionRecord;
 use serapis_core::state::State;
 
+/// AppUserModelID shared by the Start Menu shortcut and the launcher's main window.
+pub const LAUNCHER_APP_USER_MODEL_ID: &str = "Serapis.Launcher";
+
+/// Main window title shared by `run_native` and the taskbar-identity lookup.
+pub const LAUNCHER_WINDOW_TITLE: &str = "Serapis";
+
+/// Command-line arguments accepted by the `serapis-shell` binary.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ShellArgs {
+    pub launches: Vec<String>,
+    pub data_dir: Option<PathBuf>,
+    pub install_apk: Option<PathBuf>,
+}
+
+/// Parse shell flags without touching the filesystem or starting a window.
+pub fn parse_shell_args<I, S>(args: I) -> Result<ShellArgs, String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString>,
+{
+    let mut parsed = ShellArgs::default();
+    let mut args = args.into_iter().map(Into::into);
+    while let Some(argument) = args.next() {
+        match argument.to_string_lossy().as_ref() {
+            "--launch" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--launch requires a package name".to_owned())?;
+                parsed.launches.push(value.to_string_lossy().into_owned());
+            }
+            "--data-dir" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--data-dir requires a path".to_owned())?;
+                parsed.data_dir = Some(PathBuf::from(value));
+            }
+            "--install-apk" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--install-apk requires an APK path".to_owned())?;
+                parsed.install_apk = Some(PathBuf::from(value));
+            }
+            other => return Err(format!("unrecognized argument: {other}")),
+        }
+    }
+    Ok(parsed)
+}
+
 /// The coarse session phase shown by the launcher status card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LauncherPhase {
@@ -367,5 +415,45 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn launcher_app_user_model_id_is_explicit() {
+        assert_eq!(LAUNCHER_APP_USER_MODEL_ID, "Serapis.Launcher");
+    }
+
+    #[test]
+    fn the_installer_script_uses_the_same_launcher_aumid() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/windows/serapis.nsi");
+        let script = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert!(script.contains(&format!("\"{LAUNCHER_APP_USER_MODEL_ID}\"")));
+    }
+
+    #[test]
+    fn install_apk_argument_is_parsed() {
+        let parsed = parse_shell_args(["--install-apk", "samples/app.apk"]).unwrap();
+        assert_eq!(parsed.install_apk, Some(PathBuf::from("samples/app.apk")));
+        assert!(parsed.launches.is_empty());
+        assert!(parsed.data_dir.is_none());
+    }
+
+    #[test]
+    fn missing_install_apk_value_is_an_error() {
+        let error = parse_shell_args(["--install-apk"]).unwrap_err();
+        assert!(error.contains("--install-apk"), "{error}");
+    }
+
+    #[test]
+    fn no_install_apk_flag_leaves_the_prefill_empty() {
+        let parsed = parse_shell_args(["--launch", "com.example"]).unwrap();
+        assert_eq!(parsed.install_apk, None);
+        assert_eq!(parsed.launches, vec!["com.example".to_owned()]);
+    }
+
+    #[test]
+    fn unknown_shell_argument_is_rejected() {
+        let error = parse_shell_args(["--install_apk", "samples/app.apk"]).unwrap_err();
+        assert!(error.contains("unrecognized argument"), "{error}");
     }
 }

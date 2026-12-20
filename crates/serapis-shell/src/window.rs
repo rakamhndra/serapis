@@ -197,7 +197,31 @@ impl Default for App {
 
 impl App {
     pub fn with_launches(data_dir: PathBuf, launches: Vec<String>) -> Self {
+        Self::with_launches_and_apk(data_dir, launches, None)
+    }
+
+    pub fn with_launches_and_apk(
+        data_dir: PathBuf,
+        launches: Vec<String>,
+        install_apk: Option<PathBuf>,
+    ) -> Self {
         let (launcher_events, launcher_receiver) = std::sync::mpsc::channel();
+        let mut launcher = LauncherView::default();
+        if let Some(path) = &install_apk {
+            if is_apk_path(path) {
+                launcher.install_path = path.display().to_string();
+            }
+        }
+        let message = match &install_apk {
+            Some(path) if !is_apk_path(path) => {
+                format!(
+                    "{} is not an .apk; pick a .apk file to install",
+                    path.display()
+                )
+            }
+            Some(_) => "APK selected; start the session and click Install APK".to_owned(),
+            None => String::new(),
+        };
         Self {
             data_dir,
             theme_applied: false,
@@ -205,7 +229,7 @@ impl App {
             state: None,
             profile: None,
             package: String::new(),
-            message: String::new(),
+            message,
             pending: None,
             registry: TaskRegistry::default(),
             launch_queue: launches.into(),
@@ -228,7 +252,7 @@ impl App {
             focus_handoff: None,
             icons: HashMap::new(),
             icon_pending: HashMap::new(),
-            launcher: LauncherView::default(),
+            launcher,
             launcher_events,
             launcher_receiver,
             launcher_polled: Instant::now(),
@@ -1672,6 +1696,14 @@ fn hide_child_console(command: &mut ProcessCommand) {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.theme_applied {
+            match crate::native::set_launcher_app_user_model_id() {
+                Ok(()) => eprintln!(
+                    "launcher uses taskbar identity {}",
+                    crate::launcher::LAUNCHER_APP_USER_MODEL_ID
+                ),
+                Err(error) => eprintln!("launcher keeps the default taskbar identity: {error}"),
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             crate::theme::apply(ctx, self.dark);
             self.theme_applied = true;
             self.refresh_launcher_state(ctx);

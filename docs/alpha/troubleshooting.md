@@ -18,6 +18,11 @@
 | guest log contains `com.android.bluetooth` native `am_crash` | pre-existing guest-image noise with no SystemUI crash | ignore it for this alpha; see [limitations](limitations.md) |
 | `crosvm.err.log` ends with a truncation marker | crosvm stderr reached the 8 MiB cap | expected; the log is at `<data-dir>\crosvm.err.log` and further output is discarded while the session continues |
 | closing `serapis-shell.exe` did not stop the guest | closing the shell leaves the session running by design | use **Stop** in the launcher, or run `.\serapis.exe --data-dir .\data session stop` |
-| **Collect Diagnostics** reports a save error | the data directory is not writable or the sibling `serapis.exe` is missing | check folder permissions and re-extract the package; the launcher shows the CLI error text |
+| **Collect Diagnostics** reports a save error | the data directory is not writable or the sibling `serapis.exe` is missing | check folder permissions and re-extract or reinstall the package; the launcher shows the CLI error text |
+| Windows SmartScreen blocks the installer | the alpha installer is unsigned | choose **More info** then **Run anyway** only if you trust the file; portable-zip users can keep using the zip |
+| the installer says Serapis is still running | `serapis-shell.exe`, `crosvm.exe`, or `serapis-supervisor.exe` is still active | close the Serapis window, stop the session, and rerun the installer; it does not force-kill processes |
+| the `.apk` association did not change | another app owns the `.apk` default or Windows `UserChoice` | keep the existing association or change it in Windows Default apps; Serapis never overwrites a non-Serapis default |
+| double-clicking an APK only fills in the launcher path | the association runs `serapis-shell.exe --install-apk "%1"`, which prefills the Install APK field | start or confirm the session is ready, then click **Install APK** |
+| uninstall kept the images after installing/upgrading | install and upgrade never touch `%LOCALAPPDATA%\Serapis` | rerun the uninstaller and tick **Also remove Serapis data and Android images** to delete the data directory |
 
 The serial log is at `<data-dir>\serial.log`; the session state is at `<data-dir>\state.json`; the capped crosvm stderr log is at `<data-dir>\crosvm.err.log`, with the previous run kept as `<data-dir>\crosvm.err.log.1`.
