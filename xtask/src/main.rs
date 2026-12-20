@@ -339,8 +339,8 @@ fn run_package() -> ExitCode {
 
     let readme = std::format!(
         "Serapis {version} (Windows x64, unsigned)\n\n\
-This is an early alpha. Run preflight-windows.ps1 first, then launcher.ps1.\n\
-The launcher starts the VM and opens serapis-shell.exe; per-app windows are hosted by the shell.\n\
+This is an early alpha. Run launcher.ps1 (or serapis-shell.exe) to open the GUI launcher, then use Start Serapis.\n\
+The launcher also collects diagnostics, opens the data folder, lists apps, and installs APKs; per-app windows are hosted by the shell.\n\
 The guest image is provided separately: `serapis init --channel <url>` (or --vendor <image-dir>).\n\
 No Play Services, no ARM, no Widevine, no audio playback; see docs/limitations.md and docs/quickstart.md.\n"
     );

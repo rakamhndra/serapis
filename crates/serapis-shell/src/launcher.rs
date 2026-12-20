@@ -1,0 +1,371 @@
+//! Pure launcher state, parsers, and command specifications.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serapis_core::session::SessionRecord;
+use serapis_core::state::State;
+
+/// The coarse session phase shown by the launcher status card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LauncherPhase {
+    #[default]
+    Stopped,
+    Booting,
+    Ready,
+    Error,
+}
+
+impl LauncherPhase {
+    /// Map the supervisor state file to the launcher's status card.
+    pub fn from_record(record: Option<&SessionRecord>) -> Self {
+        match record.map(|record| record.state) {
+            None | Some(State::Unprovisioned | State::Cold | State::ShuttingDown) => Self::Stopped,
+            Some(State::Provisioning | State::Booting | State::Restarting) => Self::Booting,
+            Some(State::Ready | State::Dozing) => Self::Ready,
+            Some(State::Failed) => Self::Error,
+        }
+    }
+
+    /// Human-readable status card label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stopped => "Stopped",
+            Self::Booting => "Booting",
+            Self::Ready => "Ready",
+            Self::Error => "Error",
+        }
+    }
+}
+
+/// In-flight launcher jobs used to disable conflicting actions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LauncherBusy {
+    pub start_stop: bool,
+    pub apps: bool,
+    pub install: bool,
+    pub diagnostics: bool,
+    pub preflight: bool,
+}
+
+/// Which launcher actions are currently enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionAvailability {
+    pub start: bool,
+    pub stop: bool,
+    pub collect_diagnostics: bool,
+    pub open_data_folder: bool,
+    pub list_apps: bool,
+    pub install_apk: bool,
+    pub launch_app: bool,
+}
+
+/// Decide action enablement from the session phase, recorded PID, and busy flags.
+pub fn action_availability(
+    phase: LauncherPhase,
+    has_pid: bool,
+    busy: &LauncherBusy,
+) -> ActionAvailability {
+    let in_session = phase != LauncherPhase::Stopped;
+    ActionAvailability {
+        start: matches!(phase, LauncherPhase::Stopped | LauncherPhase::Error) && !busy.start_stop,
+        stop: in_session && has_pid && !busy.start_stop,
+        collect_diagnostics: !busy.diagnostics,
+        open_data_folder: true,
+        list_apps: phase == LauncherPhase::Ready && !busy.apps,
+        install_apk: phase == LauncherPhase::Ready && !busy.install,
+        launch_app: phase == LauncherPhase::Ready,
+    }
+}
+
+/// One parsed preflight check line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreflightCheck {
+    pub level: PreflightLevel,
+    pub name: String,
+    pub detail: String,
+}
+
+/// Severity tags printed by `preflight-windows.ps1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreflightLevel {
+    Pass,
+    Warn,
+    Fail,
+}
+
+/// Parsed output of the existing preflight script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreflightSummary {
+    pub available: bool,
+    pub checks: Vec<PreflightCheck>,
+    pub passed: usize,
+    pub warnings: usize,
+    pub failed: usize,
+    pub error: Option<String>,
+}
+
+impl PreflightSummary {
+    /// Parse the script's fixed-column `PASS`/`WARN`/`FAIL` lines, accepting CRLF or LF.
+    pub fn parse(output: &str) -> Self {
+        let checks: Vec<PreflightCheck> = output.lines().filter_map(parse_preflight_line).collect();
+        let passed = checks
+            .iter()
+            .filter(|check| check.level == PreflightLevel::Pass)
+            .count();
+        let warnings = checks
+            .iter()
+            .filter(|check| check.level == PreflightLevel::Warn)
+            .count();
+        let failed = checks
+            .iter()
+            .filter(|check| check.level == PreflightLevel::Fail)
+            .count();
+        if checks.is_empty() {
+            return Self::unavailable("no preflight checks found in script output");
+        }
+        Self {
+            available: true,
+            checks,
+            passed,
+            warnings,
+            failed,
+            error: None,
+        }
+    }
+
+    /// Build a summary for a missing script or a non-Windows host.
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            available: false,
+            checks: Vec::new(),
+            passed: 0,
+            warnings: 0,
+            failed: 0,
+            error: Some(reason.into()),
+        }
+    }
+}
+
+fn parse_preflight_line(line: &str) -> Option<PreflightCheck> {
+    let line = line.trim_end_matches('\r');
+    let mut characters = line.chars();
+    let tag: String = characters.by_ref().take(4).collect();
+    if characters.next() != Some(' ') {
+        return None;
+    }
+    let level = match tag.as_str() {
+        "PASS" => PreflightLevel::Pass,
+        "WARN" => PreflightLevel::Warn,
+        "FAIL" => PreflightLevel::Fail,
+        _ => return None,
+    };
+    let rest: String = characters.collect();
+    let name: String = rest.chars().take(26).collect::<String>().trim().to_owned();
+    if name.is_empty() {
+        return None;
+    }
+    let detail: String = rest.chars().skip(27).collect::<String>().trim().to_owned();
+    Some(PreflightCheck {
+        level,
+        name,
+        detail,
+    })
+}
+
+/// Parse `serapis app list --json` output into sorted package names.
+pub fn parse_app_list(stdout: &str) -> Result<Vec<String>, String> {
+    let outer: serde_json::Value = serde_json::from_str(stdout.trim())
+        .map_err(|error| format!("invalid app list JSON: {error}"))?;
+    let value = match outer {
+        serde_json::Value::String(inner) => serde_json::from_str(&inner)
+            .map_err(|error| format!("invalid app list JSON string: {error}"))?,
+        other => other,
+    };
+    let packages = value
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "the app list has no packages array".to_owned())?;
+    let mut result = Vec::with_capacity(packages.len());
+    for package in packages {
+        let Some(name) = package.as_str() else {
+            return Err("the app list contains a non-string package".to_owned());
+        };
+        if !name.is_empty() {
+            result.push(name.to_owned());
+        }
+    }
+    Ok(result)
+}
+
+/// Parsed `serapis logs collect --json` result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticsOutput {
+    pub output: PathBuf,
+    pub files: u64,
+    pub stored_bytes: u64,
+    pub archive_bytes: u64,
+}
+
+/// Parse the saved archive path and counts from `serapis logs collect --json`.
+pub fn parse_diagnostics_output(stdout: &str) -> Result<DiagnosticsOutput, String> {
+    let value: serde_json::Value = serde_json::from_str(stdout.trim())
+        .map_err(|error| format!("invalid diagnostics JSON: {error}"))?;
+    let output = value
+        .get("output")
+        .and_then(serde_json::Value::as_str)
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| "diagnostics output has no archive path".to_owned())?;
+    Ok(DiagnosticsOutput {
+        output: PathBuf::from(output),
+        files: value
+            .get("files")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        stored_bytes: value
+            .get("stored_bytes")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        archive_bytes: value
+            .get("archive_bytes")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+    })
+}
+
+/// Sibling CLI commands launched by the launcher worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LauncherCommand {
+    Start,
+    Stop,
+    AppList,
+    LogsCollect,
+    InstallApk(PathBuf),
+}
+
+/// Complete specification for one sibling CLI invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliCommandSpec {
+    pub args: Vec<OsString>,
+    pub working_dir: Option<PathBuf>,
+}
+
+/// Build the documented CLI arguments for one launcher action.
+pub fn cli_command_spec(
+    command: &LauncherCommand,
+    data_dir: &Path,
+) -> Result<CliCommandSpec, String> {
+    if data_dir.as_os_str().is_empty() {
+        return Err("data directory must not be empty".to_owned());
+    }
+    let mut args = vec![
+        OsString::from("--data-dir"),
+        data_dir.as_os_str().to_os_string(),
+    ];
+    let working_dir = match command {
+        LauncherCommand::Start => {
+            push_args(&mut args, &["session", "start", "--json"]);
+            None
+        }
+        LauncherCommand::Stop => {
+            push_args(&mut args, &["session", "stop", "--json"]);
+            None
+        }
+        LauncherCommand::AppList => {
+            push_args(&mut args, &["app", "list", "--json"]);
+            None
+        }
+        LauncherCommand::LogsCollect => {
+            push_args(&mut args, &["logs", "collect", "--json"]);
+            Some(data_dir.to_path_buf())
+        }
+        LauncherCommand::InstallApk(apk) => {
+            if apk.as_os_str().is_empty() {
+                return Err("APK path must not be empty".to_owned());
+            }
+            args.push(OsString::from("app"));
+            args.push(OsString::from("install"));
+            args.push(apk.as_os_str().to_os_string());
+            args.push(OsString::from("--json"));
+            None
+        }
+    };
+    Ok(CliCommandSpec { args, working_dir })
+}
+
+fn push_args(arguments: &mut Vec<OsString>, values: &[&str]) {
+    arguments.extend(values.iter().map(OsString::from));
+}
+
+/// Host platform used to choose the folder-opening program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetOs {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+/// Program and arguments that open a folder in the host file manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderOpenSpec {
+    pub program: String,
+    pub args: Vec<OsString>,
+}
+
+/// Choose the folder-opening command for a target OS without spawning it.
+pub fn folder_open_command(target: TargetOs, path: &Path) -> FolderOpenSpec {
+    let program = match target {
+        TargetOs::Windows => "explorer.exe",
+        TargetOs::MacOs => "open",
+        TargetOs::Linux => "xdg-open",
+    };
+    FolderOpenSpec {
+        program: program.to_owned(),
+        args: vec![path.as_os_str().to_os_string()],
+    }
+}
+
+/// Return the current host target for folder opening.
+pub fn current_target_os() -> TargetOs {
+    if cfg!(windows) {
+        TargetOs::Windows
+    } else if cfg!(target_os = "macos") {
+        TargetOs::MacOs
+    } else {
+        TargetOs::Linux
+    }
+}
+
+/// Accept `.apk` paths in any letter case, matching the drag-and-drop filter.
+pub fn is_apk_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("apk"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crlf_and_lf_produce_the_same_preflight_summary() {
+        let sample =
+            "PASS os                         WSL host\nFAIL disk free >= 20 GB        too little\n";
+        assert_eq!(
+            PreflightSummary::parse(sample),
+            PreflightSummary::parse(&sample.replace('\n', "\r\n"))
+        );
+    }
+
+    #[test]
+    fn empty_data_dir_is_rejected_before_spawning() {
+        assert!(cli_command_spec(&LauncherCommand::Start, Path::new("")).is_err());
+        assert!(
+            cli_command_spec(
+                &LauncherCommand::InstallApk(PathBuf::new()),
+                Path::new("data")
+            )
+            .is_err()
+        );
+    }
+}

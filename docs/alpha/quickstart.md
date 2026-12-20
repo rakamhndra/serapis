@@ -5,7 +5,8 @@ It is **unsigned** and **early**.
 
 ## 1. Check the host
 
-Run the preflight (it changes nothing):
+The GUI launcher runs the preflight automatically and shows the parsed PASS, WARN, and FAIL rows.
+Run the preflight manually only for CLI development or troubleshooting:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File preflight-windows.ps1
@@ -14,7 +15,7 @@ powershell -ExecutionPolicy Bypass -File preflight-windows.ps1
 The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, a DirectX 11 GPU, and the **Microsoft Visual C++ 2015-2022 Redistributable (x64)**; the zip does not bundle the runtime.
 No Python runtime is needed: the sensors responder is built into `serapis-supervisor.exe`.
 The preflight prints `PASS` or `FAIL` for those required checks.
-After `init`, pass `-DataDir .\data` when you run the preflight yourself: the free-disk floor is 20 GB before the install and 5 GB once the data directory is complete, and `launcher.ps1` selects the phase for you and stops if the preflight fails.
+After `init`, pass `-DataDir .\data` when you run the preflight yourself: the free-disk floor is 20 GB before the install and 5 GB once the data directory is complete.
 The tools it also looks for (`rustup`, `cargo`, `cmake`, `ninja`, `protoc`, `git`) and `ANDROID_HOME` are needed only to build from source or to run the developer examples; without them those rows print `WARN` and the check still exits 0.
 
 ## 2. Provide the guest image
@@ -34,31 +35,31 @@ The M3 build artifacts are identified by these SHA-256 hashes:
 Use the official channel when one is published, or put the extracted image set (`boot.img`, `init_boot.img`, `vendor_boot.img`, `super.img`, the `vbmeta*.img` files) in a directory and use that instead:
 
 ```powershell
-$env:SERAPIS_CROSVM = ".\crosvm.exe"
-.\serapis.exe --data-dir .\data init --channel https://<channel>/channel.json
-# or, with an extracted image directory:
-.\serapis.exe --data-dir .\data init --vendor <image-dir>
+powershell -ExecutionPolicy Bypass -File launcher.ps1 -Vendor <image-dir>
 ```
 
-`--channel` downloads the newest entry, verifies its size and SHA-256, and extracts it.
+For later runs without `-Vendor`, `launcher.ps1` opens the GUI launcher directly.
+To download from a channel instead, set `$env:SERAPIS_CROSVM = ".\crosvm.exe"` and run `.\serapis.exe --data-dir .\data init --channel https://<channel>/channel.json`.
 `init` assembles `kernel.bin`, `initramfs.img`, `super.raw`, and a 12 GiB `gpt.raw`.
 It is safe to run again: a correct install reports `already-initialized`, and a verified download is not repeated.
 
 A stock AOSP image boots Android but the session never reaches `ready`: the guest agent that signals boot completion is not in it, so use an agent-injected M3 image (see [limitations](limitations.md)).
 
-## 3. Start a session
+## 3. Open the launcher
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File launcher.ps1
 ```
 
-The launcher runs the preflight, optionally runs `init`, starts the session, waits for `ready`, and then opens `serapis-shell.exe` against the same data directory.
-The shell hosts per-app task windows: launch an app from the shell, or pass `--launch <package>` when starting the shell directly.
-Closing `serapis-shell.exe` leaves the guest session running; stop the session with `serapis.exe --data-dir .\data session stop`.
+The GUI launcher shows the session status and preflight summary, and provides **Start Serapis**, **Stop**, **Collect Diagnostics**, **Open Data Folder**, the installed apps list with **Launch**, and the **Install APK** path or drag-and-drop row.
+On first run without an image, use `launcher.ps1 -Vendor <image-dir>` or `serapis init` once; the GUI Start button reports the missing session config clearly.
+The shell hosts per-app task windows: launch an app from the installed apps list, or pass `--launch <package>` when starting the shell directly.
+Closing `serapis-shell.exe` leaves the guest session running; use **Stop** in the launcher or `serapis.exe --data-dir .\data session stop`.
 `launcher.ps1 -DataDir .\data` reuses the install.
 
-To start the shell yourself, run `.\serapis-shell.exe --data-dir .\data` (optionally with `--launch com.android.settings`).
+To open the shell directly, run `.\serapis-shell.exe --data-dir .\data` (optionally with `--launch com.android.settings`).
 The guest's capped crosvm stderr log is `<data-dir>\crosvm.err.log` (8 MiB cap), with the previous run rotated to `<data-dir>\crosvm.err.log.1`.
+The manual package-name and Screenshot controls remain under the collapsed **Developer** section.
 
 ## 4. Use the apps
 

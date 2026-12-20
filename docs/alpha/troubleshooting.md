@@ -13,9 +13,11 @@
 | `session start` says the sensors script is missing | an older build still launched `sensors_host_win.py` | upgrade to this build; the Windows sensors responder is built into `serapis-supervisor.exe` and needs no Python script |
 | `session start` hangs when a script captures its output | an older build let the detached supervisor inherit the caller's pipe, so the script kept waiting for EOF | use this build; the supervisor no longer inherits the CLI's standard handles ([evidence](../evidence/2026-12-13-windows-session-start-inheritance.md)) |
 | `session start` says host GPU mode cannot start | Windows host GPU mode remains unsupported; the patched Windows crosvm uses the 2D presenter in guest mode | use `guest` or `none`; the launcher's init config uses `guest` |
-| `launcher.ps1` exits without opening the shell | the session did not reach `ready` within 120 s or `serapis-shell.exe` is missing | check `data\state.json`, `data\serial.log`, and `data\crosvm.err.log`; re-extract the package if `serapis-shell.exe` is absent |
+| `launcher.ps1` exits before the GUI opens | `serapis-shell.exe` is missing beside the script, or `init --vendor` failed | re-extract the package; check the `serapis init` error shown before the launcher window |
+| the GUI Start button says no session config or a prerequisite failed | the image was not initialized, or preflight still has a FAIL row | initialize with `launcher.ps1 -Vendor <image-dir>` or `serapis init`; fix the failed preflight row and click Recheck |
 | guest log contains `com.android.bluetooth` native `am_crash` | pre-existing guest-image noise with no SystemUI crash | ignore it for this alpha; see [limitations](limitations.md) |
 | `crosvm.err.log` ends with a truncation marker | crosvm stderr reached the 8 MiB cap | expected; the log is at `<data-dir>\crosvm.err.log` and further output is discarded while the session continues |
-| closing `serapis-shell.exe` did not stop the guest | closing the shell leaves the session running by design | run `.\serapis.exe --data-dir .\data session stop` |
+| closing `serapis-shell.exe` did not stop the guest | closing the shell leaves the session running by design | use **Stop** in the launcher, or run `.\serapis.exe --data-dir .\data session stop` |
+| **Collect Diagnostics** reports a save error | the data directory is not writable or the sibling `serapis.exe` is missing | check folder permissions and re-extract the package; the launcher shows the CLI error text |
 
 The serial log is at `<data-dir>\serial.log`; the session state is at `<data-dir>\state.json`; the capped crosvm stderr log is at `<data-dir>\crosvm.err.log`, with the previous run kept as `<data-dir>\crosvm.err.log.1`.
