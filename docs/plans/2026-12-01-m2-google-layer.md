@@ -32,7 +32,7 @@ a single byte owned by Google.
 
 | # | Task | Estimate | Completion evidence |
 |---|---|---|---|
-| 1 | Own image build path (AOSP 15, target `serapis_x86_64`) | 1 wk | own-built image boots in M1 |
+| 1 | Own image build path (Android 17, target `serapis_x86_64`) | 1 wk | own-built image boots in M1 |
 | 2 | `serapis image import <zip>` with signature verification | 3 days | an unsigned zip is rejected |
 | 3 | A `google` profile that enables one additional partition | 3 days | other profiles are unaffected |
 | 4 | BYO guide: a document explaining how users build/provide it themselves | 3 days | the guide is tested by one person outside the project |

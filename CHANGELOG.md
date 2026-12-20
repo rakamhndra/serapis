@@ -133,6 +133,7 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Changed
 
+- Active design, plan and README wording now names the measured Android 17 guest and GKI 6.12 kernel; historical evidence and research notes stay unchanged.
 - The Windows preflight separates required runtime checks (OS, WHPX, CPU virtualization, 20 GB disk,
   and the Visual C++ 2015-2022 x64 runtime) from developer checks (Rust, CMake, Ninja, protoc, git,
   and the Android SDK): the developer rows print `WARN` and no longer change the exit code, so a
@@ -182,6 +183,7 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Fixed
 
+- crosvm stderr is drained on a background thread into `<data-dir>/crosvm.err.log`, capped at 8 MiB with one truncation marker; each restart keeps the previous log as `crosvm.err.log.1`, output past the cap is discarded so a noisy crosvm cannot fill the disk, and log failures are reported without stopping supervision.
 - The Windows preflight no longer requires the Visual C++ **debug** runtime (`ucrtbased.dll`,
   `vcruntime140d.dll`); it checks `vcruntime140.dll` and `vcruntime140_1.dll`, which is what the
   release-CRT `r8Brain.dll` and `crosvm.exe` import
