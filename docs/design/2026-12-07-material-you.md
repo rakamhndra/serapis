@@ -92,6 +92,6 @@ desktop; otherwise use the baseline `#6750A4`.
 |---|---|
 | shell window chrome | themed title and status bar; the guest surface is the content |
 | settings | clipboard sync, GPU mode, data directory; one scrollable column |
-| launcher | a single "Start Serapis" action plus the prerequisite status from the preflight checks |
+| launcher | status card, preflight summary, Start Serapis, Stop, Collect Diagnostics, Open Data Folder, installed apps with Launch, Install APK row, and a collapsed Developer section |
 
 Every surface follows this reference; a new surface adds tokens here before it is themed.

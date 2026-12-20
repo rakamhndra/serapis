@@ -34,7 +34,8 @@ pub fn map_pointer(
 }
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, TextEdit};
@@ -46,6 +47,11 @@ use serapis_agent_protocol::window::{
 use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
 use serapis_core::state::State;
 
+use crate::launcher::{
+    DiagnosticsOutput, LauncherCommand, LauncherPhase, PreflightSummary, cli_command_spec,
+    current_target_os, folder_open_command, is_apk_path, parse_app_list, parse_diagnostics_output,
+};
+use crate::launcher_ui::{LauncherIntent, LauncherView};
 use crate::native::Attachment;
 use crate::tasks::{
     BASE_DPI, FocusAction, FocusCoordinator, RESIZE_DEBOUNCE_MS, ResizeTarget, ResizeTracker,
@@ -67,6 +73,16 @@ struct LaunchOutcome {
 type FocusResult = Result<FocusState, String>;
 type PendingFocus = (Option<u64>, std::sync::mpsc::Receiver<FocusResult>);
 type IconOutcome = Result<AppIcon, String>;
+
+#[derive(Debug)]
+enum LauncherEvent {
+    Preflight(PreflightSummary),
+    Start(Result<(), String>),
+    Stop(Result<(), String>),
+    Apps(Result<Vec<String>, String>),
+    Install(Result<String, String>),
+    Diagnostics(Result<DiagnosticsOutput, String>),
+}
 
 #[derive(Debug)]
 struct ResizeJob {
@@ -167,6 +183,10 @@ pub struct App {
     /// Taskbar icons created for task windows; the shell is their only owner.
     icons: HashMap<u64, crate::native::IconHandle>,
     icon_pending: HashMap<u64, std::sync::mpsc::Receiver<IconOutcome>>,
+    launcher: LauncherView,
+    launcher_events: std::sync::mpsc::Sender<LauncherEvent>,
+    launcher_receiver: std::sync::mpsc::Receiver<LauncherEvent>,
+    launcher_polled: Instant,
 }
 
 impl Default for App {
@@ -177,6 +197,7 @@ impl Default for App {
 
 impl App {
     pub fn with_launches(data_dir: PathBuf, launches: Vec<String>) -> Self {
+        let (launcher_events, launcher_receiver) = std::sync::mpsc::channel();
         Self {
             data_dir,
             theme_applied: false,
@@ -207,6 +228,10 @@ impl App {
             focus_handoff: None,
             icons: HashMap::new(),
             icon_pending: HashMap::new(),
+            launcher: LauncherView::default(),
+            launcher_events,
+            launcher_receiver,
+            launcher_polled: Instant::now(),
         }
     }
 }
@@ -259,6 +284,14 @@ impl App {
         self.profile = SessionConfig::read(&config_path(&dir))
             .ok()
             .map(|config| config.profile);
+        self.launcher.phase = LauncherPhase::from_record(self.state.as_ref());
+        self.launcher.pid = self.state.as_ref().map(|record| record.pid);
+        self.launcher.profile = self.profile.clone();
+        if self.launcher.phase != LauncherPhase::Ready {
+            self.launcher.apps.clear();
+            self.launcher.apps_error = None;
+            self.launcher.apps_loading = false;
+        }
         let inactive = match self.state.as_ref() {
             None => true,
             Some(record) => matches!(
@@ -1234,6 +1267,224 @@ impl App {
         self.focus_handoff = None;
     }
 
+    fn refresh_launcher_state(&mut self, ctx: &egui::Context) {
+        let previous = self.launcher.phase;
+        self.refresh();
+        self.launcher_polled = Instant::now();
+        if self.launcher.phase == LauncherPhase::Ready
+            && previous != LauncherPhase::Ready
+            && !self.launcher.busy.apps
+        {
+            self.fetch_apps(ctx);
+        }
+    }
+
+    fn spawn_launcher_job<F>(&self, ctx: &egui::Context, work: F)
+    where
+        F: FnOnce() -> LauncherEvent + Send + 'static,
+    {
+        let sender = self.launcher_events.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let event = work();
+            let _ = sender.send(event);
+            ctx.request_repaint();
+        });
+    }
+
+    fn dispatch_preflight(&mut self, ctx: &egui::Context) {
+        if self.launcher.busy.preflight {
+            return;
+        }
+        self.launcher.busy.preflight = true;
+        self.launcher.preflight_running = true;
+        let data_dir = self.data_dir.clone();
+        self.spawn_launcher_job(ctx, move || {
+            LauncherEvent::Preflight(run_preflight(&data_dir))
+        });
+    }
+
+    fn start_session(&mut self, ctx: &egui::Context) {
+        if self.launcher.busy.start_stop {
+            return;
+        }
+        self.launcher.busy.start_stop = true;
+        self.message = "starting Serapis...".to_owned();
+        let data_dir = self.data_dir.clone();
+        self.spawn_launcher_job(ctx, move || {
+            let result = run_launcher_command(LauncherCommand::Start, &data_dir).map(|_| ());
+            LauncherEvent::Start(result)
+        });
+    }
+
+    fn stop_session(&mut self, ctx: &egui::Context) {
+        if self.launcher.busy.start_stop {
+            return;
+        }
+        self.launcher.busy.start_stop = true;
+        self.message = "stopping Serapis...".to_owned();
+        let data_dir = self.data_dir.clone();
+        self.spawn_launcher_job(ctx, move || {
+            let result = run_launcher_command(LauncherCommand::Stop, &data_dir).map(|_| ());
+            LauncherEvent::Stop(result)
+        });
+    }
+
+    fn fetch_apps(&mut self, ctx: &egui::Context) {
+        if self.launcher.busy.apps || self.launcher.phase != LauncherPhase::Ready {
+            return;
+        }
+        self.launcher.busy.apps = true;
+        self.launcher.apps_loading = true;
+        self.launcher.apps_error = None;
+        let data_dir = self.data_dir.clone();
+        self.spawn_launcher_job(ctx, move || {
+            let result = run_launcher_command(LauncherCommand::AppList, &data_dir)
+                .and_then(|output| parse_app_list(&output));
+            LauncherEvent::Apps(result)
+        });
+    }
+
+    fn collect_diagnostics(&mut self, ctx: &egui::Context) {
+        if self.launcher.busy.diagnostics {
+            return;
+        }
+        self.launcher.busy.diagnostics = true;
+        self.message = "collecting diagnostics...".to_owned();
+        let data_dir = absolute_data_dir(&self.data_dir);
+        self.spawn_launcher_job(ctx, move || {
+            let result = (|| {
+                std::fs::create_dir_all(&data_dir)
+                    .map_err(|error| format!("cannot create data folder: {error}"))?;
+                let output = run_launcher_command(LauncherCommand::LogsCollect, &data_dir)?;
+                parse_diagnostics_output(&output)
+            })();
+            LauncherEvent::Diagnostics(result)
+        });
+    }
+
+    fn install_apk(&mut self, ctx: &egui::Context, apk: PathBuf) {
+        if self.launcher.busy.install || !is_apk_path(&apk) {
+            return;
+        }
+        self.launcher.busy.install = true;
+        self.message = format!("installing {}...", apk.display());
+        let data_dir = self.data_dir.clone();
+        self.spawn_launcher_job(ctx, move || {
+            let result = (|| {
+                std::fs::create_dir_all(&data_dir)
+                    .map_err(|error| format!("cannot create data folder: {error}"))?;
+                run_launcher_command(LauncherCommand::InstallApk(apk), &data_dir)
+            })();
+            LauncherEvent::Install(result)
+        });
+    }
+
+    fn open_data_folder(&mut self) {
+        let dir = absolute_data_dir(&self.data_dir);
+        if let Err(error) = std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("cannot create data folder: {error}"))
+            .and_then(|()| {
+                let spec = folder_open_command(current_target_os(), &dir);
+                ProcessCommand::new(&spec.program)
+                    .args(&spec.args)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|error| format!("cannot open data folder: {error}"))
+            })
+        {
+            self.message = error;
+        }
+    }
+
+    fn handle_launcher_intent(&mut self, ctx: &egui::Context, intent: LauncherIntent) {
+        match intent {
+            LauncherIntent::Start => self.start_session(ctx),
+            LauncherIntent::Stop => self.stop_session(ctx),
+            LauncherIntent::CollectDiagnostics => self.collect_diagnostics(ctx),
+            LauncherIntent::OpenDataFolder => self.open_data_folder(),
+            LauncherIntent::RecheckPreflight => self.dispatch_preflight(ctx),
+            LauncherIntent::RefreshStatus => self.refresh_launcher_state(ctx),
+            LauncherIntent::RefreshApps => self.fetch_apps(ctx),
+            LauncherIntent::InstallApk(apk) => self.install_apk(ctx, apk),
+            LauncherIntent::LaunchApp(package) => {
+                self.package = package;
+                self.launch(ctx);
+            }
+            LauncherIntent::ToggleTheme => {
+                self.launcher.dark = !self.launcher.dark;
+                self.dark = self.launcher.dark;
+                crate::theme::apply(ctx, self.dark);
+            }
+        }
+    }
+
+    fn poll_launcher_events(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.launcher_receiver.try_recv() {
+            match event {
+                LauncherEvent::Preflight(summary) => {
+                    self.launcher.busy.preflight = false;
+                    self.launcher.preflight_running = false;
+                    self.launcher.preflight = Some(summary);
+                }
+                LauncherEvent::Start(result) => {
+                    self.launcher.busy.start_stop = false;
+                    match result {
+                        Ok(()) => {
+                            self.message = "session start requested".to_owned();
+                            self.refresh_launcher_state(ctx);
+                        }
+                        Err(error) => self.message = error,
+                    }
+                }
+                LauncherEvent::Stop(result) => {
+                    self.launcher.busy.start_stop = false;
+                    match result {
+                        Ok(()) => {
+                            self.message = "session stopped".to_owned();
+                            self.refresh_launcher_state(ctx);
+                        }
+                        Err(error) => self.message = error,
+                    }
+                }
+                LauncherEvent::Apps(result) => {
+                    self.launcher.busy.apps = false;
+                    self.launcher.apps_loading = false;
+                    match result {
+                        Ok(apps) => {
+                            self.launcher.apps = apps;
+                            self.launcher.apps_error = None;
+                        }
+                        Err(error) => self.launcher.apps_error = Some(error),
+                    }
+                }
+                LauncherEvent::Install(result) => {
+                    self.launcher.busy.install = false;
+                    match result {
+                        Ok(_) => {
+                            self.message = "APK installed".to_owned();
+                            self.fetch_apps(ctx);
+                        }
+                        Err(error) => self.message = error,
+                    }
+                }
+                LauncherEvent::Diagnostics(result) => {
+                    self.launcher.busy.diagnostics = false;
+                    match result {
+                        Ok(output) => {
+                            self.message = format!(
+                                "saved {} ({} bytes)",
+                                output.output.display(),
+                                output.archive_bytes
+                            );
+                        }
+                        Err(error) => self.message = error,
+                    }
+                }
+            }
+        }
+    }
+
     fn shot(&mut self, ctx: &egui::Context) {
         let request = Request {
             id: 3,
@@ -1283,15 +1534,174 @@ impl App {
     }
 }
 
+fn run_launcher_command(command: LauncherCommand, data_dir: &Path) -> Result<String, String> {
+    let spec = cli_command_spec(&command, data_dir)?;
+    run_cli(&spec)
+}
+
+fn absolute_data_dir(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
+fn sibling_cli() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("cannot find the shell binary: {error}"))?;
+    let parent = executable
+        .parent()
+        .ok_or_else(|| "the shell binary has no parent directory".to_owned())?;
+    let name = if cfg!(windows) {
+        "serapis.exe"
+    } else {
+        "serapis"
+    };
+    let path = parent.join(name);
+    if !path.is_file() {
+        return Err(format!(
+            "serapis CLI not found beside the shell at {}",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+fn run_cli(spec: &crate::launcher::CliCommandSpec) -> Result<String, String> {
+    let cli = sibling_cli()?;
+    let mut command = ProcessCommand::new(cli);
+    command.args(&spec.args);
+    if let Some(directory) = &spec.working_dir {
+        command.current_dir(directory);
+    }
+    hide_child_console(&mut command);
+    let output = command
+        .output()
+        .map_err(|error| format!("cannot run serapis: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if !stderr.trim().is_empty() {
+            Err(stderr.trim().to_owned())
+        } else if !stdout.trim().is_empty() {
+            Err(stdout.trim().to_owned())
+        } else {
+            Err(format!("serapis exited with {}", output.status))
+        }
+    }
+}
+
+fn preflight_script() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("SERAPIS_PREFLIGHT") {
+        return Some(PathBuf::from(path));
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(parent) = executable.parent() {
+            let candidate = parent.join("preflight-windows.ps1");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let candidate = PathBuf::from("tools")
+        .join("windows")
+        .join("preflight-windows.ps1");
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn run_preflight(data_dir: &Path) -> PreflightSummary {
+    if !cfg!(windows) {
+        return PreflightSummary::unavailable("preflight is available on Windows only");
+    }
+    let Some(script) = preflight_script() else {
+        return PreflightSummary::unavailable("preflight-windows.ps1 not found");
+    };
+    let mut command = ProcessCommand::new("powershell.exe");
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script)
+        .arg("-DataDir")
+        .arg(data_dir);
+    hide_child_console(&mut command);
+    match command.output() {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let summary = PreflightSummary::parse(&stdout);
+            if summary.available {
+                summary
+            } else {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let reason = if stderr.trim().is_empty() {
+                    "preflight script produced no checks".to_owned()
+                } else {
+                    stderr.trim().to_owned()
+                };
+                PreflightSummary::unavailable(reason)
+            }
+        }
+        Err(error) => PreflightSummary::unavailable(format!("cannot run preflight: {error}")),
+    }
+}
+
+fn hide_child_console(command: &mut ProcessCommand) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.theme_applied {
             crate::theme::apply(ctx, self.dark);
             self.theme_applied = true;
-            self.refresh();
+            self.refresh_launcher_state(ctx);
         }
         // Pick up a finished background action; the worker requested a repaint when it sent.
         poll_pending(&mut self.pending, &mut self.message);
+        self.poll_launcher_events(ctx);
+        if self.launcher.preflight.is_none() && !self.launcher.busy.preflight {
+            self.dispatch_preflight(ctx);
+        }
+        if self.launcher.phase == LauncherPhase::Booting
+            && self.launcher_polled.elapsed() >= Duration::from_secs(1)
+        {
+            self.refresh_launcher_state(ctx);
+        }
+        if self.launcher.phase == LauncherPhase::Booting {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        let dropped_apk = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .find(|path| is_apk_path(path))
+        });
+        if let Some(path) = dropped_apk {
+            self.launcher.install_path = path.display().to_string();
+            self.message = "APK dropped; click Install APK to install".to_owned();
+        }
         self.poll_launch();
         self.start_next_launch(ctx);
         let (tasks, close_requests) = self.show_task_viewports(ctx);
@@ -1308,16 +1718,6 @@ impl eframe::App for App {
         if self.launch_pending.is_some() || !self.launch_queue.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        let error = crate::theme::roles(self.dark).error;
-        let failed = self
-            .state
-            .as_ref()
-            .is_some_and(|record| record.state == State::Failed);
-        let state = self
-            .state
-            .as_ref()
-            .map(|record| record.state.as_str())
-            .unwrap_or("stopped");
 
         egui::TopBottomPanel::top("title").show(ctx, |ui| {
             ui.add_space(crate::theme::SPACE[2]);
@@ -1325,63 +1725,40 @@ impl eframe::App for App {
             ui.add_space(crate::theme::SPACE[1]);
         });
 
+        let mut intents = Vec::new();
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.label("Session");
-            ui.horizontal(|ui| {
-                if failed {
-                    ui.colored_label(error, state);
-                } else {
-                    ui.strong(state);
-                }
-                if let Some(record) = &self.state {
-                    ui.weak(format!("pid {}", record.pid));
-                }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                intents = crate::launcher_ui::show(ui, &mut self.launcher, &self.message);
+                ui.add_space(crate::theme::SPACE[3]);
+                egui::CollapsingHeader::new("Developer")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.label("Application");
+                        ui.add(TextEdit::singleline(&mut self.package).hint_text("package name"));
+                        ui.horizontal(|ui| {
+                            // One control call at a time: the buttons stay disabled until the worker answers.
+                            let can_run = !self.package.is_empty() && self.pending.is_none();
+                            if ui
+                                .add_enabled(can_run, egui::Button::new("Launch"))
+                                .clicked()
+                            {
+                                self.launch(ctx);
+                            }
+                            if ui
+                                .add_enabled(can_run, egui::Button::new("Screenshot"))
+                                .clicked()
+                            {
+                                self.shot(ctx);
+                            }
+                        });
+                        ui.add_space(crate::theme::SPACE[3]);
+                        ui.weak("The Android surface is shown in crosvm's own window.");
+                    });
             });
-            if let Some(profile) = &self.profile {
-                ui.label(format!("profile: {profile}"));
-            }
-            if ui.button("Refresh").clicked() {
-                self.refresh();
-            }
-
-            ui.add_space(crate::theme::SPACE[3]);
-            ui.separator();
-            ui.add_space(crate::theme::SPACE[2]);
-
-            ui.label("Application");
-            ui.add(TextEdit::singleline(&mut self.package).hint_text("package name"));
-            ui.horizontal(|ui| {
-                // One control call at a time: the buttons stay disabled until the worker answers.
-                let can_run = !self.package.is_empty() && self.pending.is_none();
-                if ui
-                    .add_enabled(can_run, egui::Button::new("Launch"))
-                    .clicked()
-                {
-                    self.launch(ctx);
-                }
-                if ui
-                    .add_enabled(can_run, egui::Button::new("Screenshot"))
-                    .clicked()
-                {
-                    self.shot(ctx);
-                }
-                if ui
-                    .button(if self.dark { "Light" } else { "Dark" })
-                    .clicked()
-                {
-                    self.dark = !self.dark;
-                    crate::theme::apply(ctx, self.dark);
-                }
-            });
-
-            if !self.message.is_empty() {
-                ui.add_space(crate::theme::SPACE[2]);
-                ui.label(&self.message);
-            }
-
-            ui.add_space(crate::theme::SPACE[4]);
-            ui.weak("The Android surface is shown in crosvm's own window.");
         });
+        for intent in intents {
+            self.handle_launcher_intent(ctx, intent);
+        }
     }
 }
 
@@ -1504,5 +1881,12 @@ mod tests {
         assert!(poll_pending(&mut pending, &mut message));
         assert!(pending.is_none());
         assert!(message.contains("stopped"), "{message}");
+    }
+
+    #[test]
+    fn a_relative_data_dir_is_absolute_for_child_working_directory() {
+        let resolved = absolute_data_dir(Path::new("data"));
+        assert!(resolved.is_absolute(), "{}", resolved.display());
+        assert!(resolved.ends_with("data"), "{}", resolved.display());
     }
 }
