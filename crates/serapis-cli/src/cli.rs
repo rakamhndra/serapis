@@ -72,6 +72,10 @@ pub enum Command {
         #[arg(long, default_value = "info")]
         level: String,
     },
+    Logs {
+        #[command(subcommand)]
+        command: LogsCommand,
+    },
     Prop {
         keys: Vec<String>,
     },
@@ -151,6 +155,15 @@ pub enum AppCommand {
         package: String,
         #[arg(short, long)]
         output: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LogsCommand {
+    Collect {
+        /// Output ZIP path; defaults to serapis-diag-<timestamp>.zip in the current directory.
+        #[arg(long)]
+        output: Option<PathBuf>,
     },
 }
 
