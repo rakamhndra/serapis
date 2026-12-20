@@ -338,7 +338,11 @@ fn file_count_cap_skips_the_remaining_candidates_with_a_reason() {
 fn user_home_and_data_dir_prefixes_are_redacted_in_text_logs() {
     let data = TempDir::new("redact-data");
     let out = TempDir::new("redact-out");
-    let home = PathBuf::from(r"C:\Users\Alice Example");
+    let home = if cfg!(windows) {
+        PathBuf::from(r"C:\Users\Alice Example")
+    } else {
+        PathBuf::from("/home/alice/Alice Example")
+    };
     let data_text = data.path().display().to_string();
     let forward = data_text.replace('\\', "/");
     let escaped = data_text.replace('\\', "\\\\");
