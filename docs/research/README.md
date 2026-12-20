@@ -20,6 +20,7 @@ links to the primary sources.
 |---|---|
 | [2026-12-01-prior-art.md](2026-12-01-prior-art.md) | What can be taken from the nine existing Android projects? |
 | [2026-12-01-open-questions.md](2026-12-01-open-questions.md) | Answers to five open questions, with the quality of their evidence |
+| [2026-12-20-post-alpha-reference-audit.md](2026-12-20-post-alpha-reference-audit.md) | What can Serapis reuse or learn from DSA, WSA-AOSP, and wsa-next after `v0.2.0-alpha`? |
 
 ## Research not yet done
 
