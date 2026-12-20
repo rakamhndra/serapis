@@ -12,6 +12,8 @@ git -C <crosvm-dir> apply --check <repo>/tools/crosvm/0002-windows-multi-display
 git -C <crosvm-dir> apply <repo>/tools/crosvm/0002-windows-multi-display.patch
 git -C <crosvm-dir> apply --check <repo>/tools/crosvm/0003-windows-per-scanout-touch-device.patch
 git -C <crosvm-dir> apply <repo>/tools/crosvm/0003-windows-per-scanout-touch-device.patch
+git -C <crosvm-dir> apply --check <repo>/tools/crosvm/0004-windows-virtio-input-nonblocking-read.patch
+git -C <crosvm-dir> apply <repo>/tools/crosvm/0004-windows-virtio-input-nonblocking-read.patch
 git -C <crosvm-dir> status --porcelain
 ```
 

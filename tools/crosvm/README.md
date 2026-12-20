@@ -60,6 +60,21 @@ It applies on top of the `0001` tree and not on the pristine pin.
 
 This delta applies after `0002`. For every multi-touch device index it derives missing width and height from the matching GPU display parameters instead of using 1280x1024 for indices above 0.
 
+## `0004-windows-virtio-input-nonblocking-read.patch`
+
+| Item | Value |
+|---|---|
+| crosvm pin | `80376d9fc557e3d6a43de84f43a93e49e535d5dd` |
+| base patch | `0003-windows-per-scanout-touch-device.patch` |
+| size | 3,413 B |
+| diff stat | 1 file, `+63/-4` |
+| SHA-256 | `215da3ccaad022f5b69ddc0705eda85bc5639ac060b6ca63c2d550acd11ac4eb` |
+| license | BSD-3-Clause, matching crosvm |
+| evidence | [2026-12-21-issue16-crosvm-virtio-input-stderr.md](../../docs/evidence/2026-12-21-issue16-crosvm-virtio-input-stderr.md) |
+| decision | issue #16; [ADR-0018](../../docs/adr/0018-m3-focus-and-display-input.md) Windows input path |
+
+This delta applies after `0003`. It changes `devices/src/virtio/input/event_source.rs` so a `WouldBlock` read from a Windows non-blocking input pipe is treated as an empty read (`Ok(0)`) instead of `EventsReadError`, `Interrupted` retries the read, and other read errors still fail; two unit tests cover the `WouldBlock` and fatal-error cases.
+
 ## Apply
 
 ```text
@@ -70,10 +85,13 @@ git -C <crosvm-dir> apply --check <repo>/tools/crosvm/0002-windows-multi-display
 git -C <crosvm-dir> apply <repo>/tools/crosvm/0002-windows-multi-display.patch
 git -C <crosvm-dir> apply --check <repo>/tools/crosvm/0003-windows-per-scanout-touch-device.patch
 git -C <crosvm-dir> apply <repo>/tools/crosvm/0003-windows-per-scanout-touch-device.patch
+git -C <crosvm-dir> apply --check <repo>/tools/crosvm/0004-windows-virtio-input-nonblocking-read.patch
+git -C <crosvm-dir> apply <repo>/tools/crosvm/0004-windows-virtio-input-nonblocking-read.patch
 ```
 
 `0001` touches `gpu_display/src/gpu_display_win/mod.rs` and `gpu_display/src/gpu_display_win/surface.rs`.
 `0002` touches `gpu_display/src/gpu_display_win/surface.rs`, `src/crosvm/cmdline.rs` and `src/crosvm/gpu_config.rs`.
+`0004` touches `devices/src/virtio/input/event_source.rs`.
 
 A clean `git status --porcelain` in `<crosvm-dir>` after each `--check` means the check did not
 mutate the tree.
@@ -95,6 +113,7 @@ Expected output in `<build-dir>/release/`:
 |---|---|---|
 | `crosvm.exe` after `0001` only | 7,949,824 B | `15399c8078d667a4d6cbb9842a46878d5c04eac0b47e22c9efbdacfba1c915cc` |
 | `crosvm.exe` after `0001` and `0002` | 7,949,824 B | `905b4b571965f404695a32acf7cfb29b854216962aea2c49cd70614c4cb63928` |
+| `crosvm.exe` after `0001` through `0004` | 7,930,880 B | `6a5b29cb441ea8347496fdeb99901c2f5fb1eb7d0d4c8b424839bdacdc390129` |
 
 Stage `crosvm.exe` with the DLLs the build emits beside it: `libslirp-0.dll`, `r8Brain.dll`,
 `ucrtbased.dll` and `vcruntime140d.dll`.
@@ -156,6 +175,14 @@ No crate is added and no `Cargo.toml` or lock file is changed by the patch.
 
 - Import-order and `matches!` formatting only; no behavior change.
 
+## What `0004` changes
+
+`devices/src/virtio/input/event_source.rs`:
+
+- `EventSourceImpl::receive_events` loops on `ErrorKind::Interrupted` and treats `ErrorKind::WouldBlock` as an empty read (`Ok(0)`), because Windows non-blocking named pipes report `ERROR_NO_DATA` as `WouldBlock` when no input is pending.
+- Other read errors still map to `InputError::EventsReadError`, so real failures and disconnects keep their existing logging and exit behavior.
+- Unit tests cover a `WouldBlock` read returning zero events and a fatal read error still being reported.
+
 ## License
 
 The patched files are crosvm sources, so these patches are **BSD-3-Clause**, not Apache-2.0.
@@ -187,6 +214,8 @@ above.
 
 `0002` carries the upstream `b/332910955` TODO: the single-display restriction on Windows. It
 goes upstream with the same patch series.
+
+`0004` is an independent Windows input fix and should go upstream with the same patch series.
 
 If upstream declines the CPU presenter, or if Route 2 (`gfxstream` plus `aemu`) lands first, this
 patch is retired; Route 2 replaces the CPU blit rather than tuning it.
