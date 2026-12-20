@@ -15,13 +15,12 @@
 <p align="center">Runs Android apps as native windows on Windows 10/11 and Linux x64, from one codebase.</p>
 
 > [!IMPORTANT]
-> **Project stage: `v0.2.0-alpha` release prep, Windows x64 only.** The v0.2.0-alpha package adds per-app windows hosted by `serapis-shell.exe`, the patched Windows crosvm (`0001`-`0003`), and the bounded `<data-dir>/crosvm.err.log` fix.
-> It is being prepared and is not tagged or published yet; the latest published build is the [v0.1.0-alpha release page](https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0-alpha), a portable unsigned zip that boots a real AOSP guest under WHPX, installs an APK, launches it, and screenshots it.
-> Neither release has **audio**: the pinned crosvm refuses `--virtio-snd` on Windows, so no host audio device is created and nothing reaches the host speakers ([ADR-0015](docs/adr/0015-windows-audio.md)).
+> **Project stage: `v0.2.0-alpha`, latest published Windows x64 pre-release (2026-12-20).** The [v0.2.0-alpha release page](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha) ships a portable, unsigned zip with M3 per-app windows complete on Windows/WHPX, hosted by `serapis-shell.exe`, the patched Windows crosvm (`0001`-`0003`), and the bounded `<data-dir>/crosvm.err.log` fix.
+> It has **no audio**: the pinned crosvm refuses `--virtio-snd` on Windows, so no host audio device is created and nothing reaches the host speakers ([ADR-0015](docs/adr/0015-windows-audio.md)).
 > The alpha also has no Play Services and no ARM, and it needs a WHPX-capable Windows 10 22H2+ or Windows 11 host (with no Python runtime requirement).
 > Start with the [quickstart](docs/alpha/quickstart.md) and read the [limitations](docs/alpha/limitations.md) first.
 >
-> Linux is still at M1 and paused until a non-nested KVM host with a GPU exists ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)); the older `v0.1.0` release holds only the design documents.
+> Linux x64 remains at M1: the guest control plane is proven, but the shell, audio, and acceptance rows are not accepted and the work is paused until a non-nested KVM host with a GPU exists ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
 > Task status and open gates are tracked in [docs/plans/](docs/plans/).
 
 ## Contents
@@ -123,31 +122,31 @@ The full design, including the state machine and data flow, is in the
 | M | Name | Evidence |
 |---|---|---|
 | **M0** | Feasibility spike | the Android home screen appears in a host window |
-| **M1** | Single-window MVP | APK → install → run → audio → close, on Linux x64; Windows is v1.5 |
+| **M1** | Single-window MVP | Windows M1 feature set closed by `v0.1.0-alpha` and superseded by M3 in `v0.2.0-alpha`; Linux x64 M1 remains unaccepted |
 | **M2** | Google layer (optional) | the Play Store can install one app |
 | **M3** | Per-app windows | 3 apps = 3 native windows, snappable |
 | **M4** | Container backend on Linux | the same apps, lower CPU overhead |
 | **M5** | Distribution | the installer works on a clean machine |
 
-**M3** is complete for Windows/WHPX on `main` and is included in the `v0.2.0-alpha` package prep ([M3 acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); the `v0.1.0-alpha` zip does not contain it, and Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
+**M3** is complete for Windows/WHPX and published in [`v0.2.0-alpha`](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha) ([M3 acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); the `v0.1.0-alpha` zip predates M3, and Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
 
 **Execution order:** M0 → M1 → M3 → M4 → M5. M2 (Google layer) is off the critical path,
 because developers test their own APK and do not need the Play Store.
 
-The first public alpha, `v0.1.0-alpha`, is built on **Windows first** and ends the M1 feature set
+The first public alpha, `v0.1.0-alpha`, was built on **Windows first** and ended the M1 feature set
 ([ADR-0013](docs/adr/0013-windows-first-v0.1.0-alpha.md), [Windows plan](docs/plans/2026-12-07-windows-v0.1.0-alpha.md)).
 M1 on Linux is paused until a non-nested KVM host with a GPU exists.
 
 M0 has **kill criteria** fixed in advance: if crosvm/WHPX cannot boot within five working
 days, the Windows backend moves to QEMU; if gfxstream cannot be embedded, v1 ships
-Linux-only. M0 applied the second criterion: Windows moves to v1.5. The detail is in
-[design §2](docs/design/2026-12-01-serapis-design.md) and
-[ADR-0011](docs/adr/0011-m1-scope-after-m0.md).
+Linux-only. The initial nested-host M0 result deferred Windows to v1.5, which is historical context
+in [design §2](docs/design/2026-12-01-serapis-design.md) and
+[ADR-0011](docs/adr/0011-m1-scope-after-m0.md); [ADR-0013](docs/adr/0013-windows-first-v0.1.0-alpha.md)
+later made Windows the first alpha target, and `v0.2.0-alpha` now ships M3 per-app windows on Windows/WHPX.
 
 Runnable plans live in [docs/plans/](docs/plans/). M0 and M1 are written down to the
-command, and M2-M5 are outlines with gates fixed in advance. A contributor picking up the
-remaining M1 work starts from the
-[M1 handoff](docs/plans/2026-12-05-m1-handoff.md).
+command, and M2-M5 are outlines with gates fixed in advance. The Linux x64 M1 resume point remains the
+[M1 handoff](docs/plans/2026-12-05-m1-handoff.md), while post-M3 work is tracked in [docs/plans/](docs/plans/).
 
 ## What we do not build
 
@@ -171,9 +170,9 @@ These limits are stated in the UI and the FAQ, so users do not have to discover 
 
 ```
 assets/brand/     identity assets (SVG + PNG)
-crates/           Rust workspace: hypervisor, agent protocol, and the M1 crates
-guest/            Guest Agent (Kotlin), created during M1
-xtask/            development commands (docs, fmt, ci, vm-test)
+crates/           Rust workspace: hypervisor, agent protocol, supervisor, CLI, shell, and supporting crates across M1-M3
+guest/            Guest Agent (Kotlin) and M3 window bridge across M1-M3
+xtask/            development commands (docs, fmt, ci, vm-test, package)
 docs/design/      technical specification
 docs/plans/       per-milestone plans; M0 and M1 down to the command
 docs/evidence/    raw numbers and gate verdicts
@@ -181,7 +180,7 @@ docs/adr/         architecture decision records
 docs/reference/   contracts: boot properties, CLI, control API, images
 docs/research/    evidence and prior art that changed a decision
 profiles/         device profiles (phone, tablet, desktop, snapshot)
-tools/            documentation checks, M0 probes, and the M1 image tools
+tools/            documentation checks, M0-M3 probes, and M1 image tools
 ```
 
 Crates that exist today: `serapis-hypervisor` (the `LaunchSpec` model, the GPT and image
@@ -189,7 +188,8 @@ builders, and the M0 hypothesis classifier), `serapis-agent-protocol` (the `hvc`
 codec), `serapis-core` (profiles and the supervisor state machine), `serapis-supervisor`,
 `serapis-cli`, `serapis-shell` (the Material You controls window), `serapis-provision` (channel
 downloads and digests), `serapis-vmm-control`, and `xtask`. The guest agent is Kotlin under
-`guest/agent`. The M1 detail is in the [M1 plan](docs/plans/2026-12-01-m1-single-window.md).
+`guest/agent`. The M1 and M3 details are in the [M1 plan](docs/plans/2026-12-01-m1-single-window.md)
+and [M3 plan](docs/plans/2026-12-01-m3-per-app-windows.md).
 
 ## Documentation
 
@@ -208,9 +208,7 @@ downloads and digests), `serapis-vmm-control`, and `xtask`. The guest agent is K
 
 ## Contributing
 
-The project is still in design and early implementation, so the most useful contribution
-right now is **criticism of the specification**, especially any part you believe is
-technically or legally wrong.
+The project is an active Windows x64 `v0.2.0-alpha` alpha. The most useful contributions right now are testing on Windows 10/11 with WHPX and clear bug reports, Linux x64 backend work, and fixes for the remaining alpha limitations listed in [docs/alpha/limitations.md](docs/alpha/limitations.md).
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request. All
 participation falls under the [Code of Conduct](CODE_OF_CONDUCT.md).
