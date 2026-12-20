@@ -20,6 +20,44 @@ cargo xtask <task>
   package  build the portable Windows alpha zip under dist/ (needs SERAPIS_CROSVM)
   help   print this message";
 
+const PACKAGE_DOCS: [&str; 4] = [
+    "quickstart.md",
+    "limitations.md",
+    "troubleshooting.md",
+    "uninstall.md",
+];
+
+const PACKAGE_TOP_LEVEL_FILES: [&str; 12] = [
+    "serapis.exe",
+    "serapis-supervisor.exe",
+    "serapis-shell.exe",
+    "crosvm.exe",
+    "libslirp-0.dll",
+    "r8Brain.dll",
+    "launcher.ps1",
+    "preflight-windows.ps1",
+    "README.txt",
+    "LICENSE",
+    "NOTICE",
+    "ATTRIBUTION.md",
+];
+
+fn required_package_files() -> Vec<String> {
+    let mut files: Vec<String> = PACKAGE_TOP_LEVEL_FILES
+        .iter()
+        .map(|file| (*file).to_owned())
+        .collect();
+    files.extend(PACKAGE_DOCS.iter().map(|file| std::format!("docs/{file}")));
+    files
+}
+
+fn missing_package_files(stage: &Path) -> Vec<String> {
+    required_package_files()
+        .into_iter()
+        .filter(|file| !stage.join(file).is_file())
+        .collect()
+}
+
 fn main() -> ExitCode {
     let task = env::args().nth(1).unwrap_or_else(|| "help".to_owned());
     match task.as_str() {
@@ -184,10 +222,11 @@ fn run_vm_test() -> ExitCode {
 
 /// Build the portable Windows alpha zip under `dist/`.
 ///
-/// Needs the pinned `crosvm.exe` at `SERAPIS_CROSVM`. Ships the two Serapis binaries, crosvm and
-/// the two runtime DLLs it loads from its own directory, the launcher and preflight, the licence
-/// files, a short README, and a `SHA256SUMS`. The packaged crosvm is started once (`version`) so a
-/// missing runtime library fails the package instead of the user.
+/// Needs the patched `crosvm.exe` at `SERAPIS_CROSVM`. Ships the three Serapis binaries, crosvm
+/// and the two runtime DLLs it loads from its own directory, the launcher and preflight, the
+/// licence files, a short README, the alpha docs, and a `SHA256SUMS` covering every packed file.
+/// The packaged crosvm is started once (`version`) so a missing runtime library fails the package
+/// instead of the user.
 fn run_package() -> ExitCode {
     let root = root();
     let version = env!("CARGO_PKG_VERSION");
@@ -219,6 +258,8 @@ fn run_package() -> ExitCode {
             "serapis",
             "--bin",
             "serapis-supervisor",
+            "--bin",
+            "serapis-shell",
         ],
     ) != 0
     {
@@ -232,12 +273,13 @@ fn run_package() -> ExitCode {
     }
 
     let release = root.join("target").join("release");
-    let entries: [(PathBuf, &str); 7] = [
+    let entries: [(PathBuf, &str); 8] = [
         (release.join("serapis.exe"), "serapis.exe"),
         (
             release.join("serapis-supervisor.exe"),
             "serapis-supervisor.exe",
         ),
+        (release.join("serapis-shell.exe"), "serapis-shell.exe"),
         (crosvm, "crosvm.exe"),
         (root.join("tools/windows/launcher.ps1"), "launcher.ps1"),
         (
@@ -253,7 +295,10 @@ fn run_package() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let _ = fs::copy(root.join("ATTRIBUTION.md"), stage.join("ATTRIBUTION.md"));
+    if let Err(error) = fs::copy(root.join("ATTRIBUTION.md"), stage.join("ATTRIBUTION.md")) {
+        eprintln!("cannot copy ATTRIBUTION.md: {error}");
+        return ExitCode::FAILURE;
+    }
 
     // crosvm loads these two libraries from its own directory; without them Windows fails it with
     // STATUS_DLL_NOT_FOUND before it prints anything. Copy them, then prove the packaged crosvm
@@ -280,13 +325,11 @@ fn run_package() -> ExitCode {
 
     // Ship the alpha user docs beside the README.
     let docs_stage = stage.join("docs");
-    let _ = fs::create_dir_all(&docs_stage);
-    for file in [
-        "quickstart.md",
-        "limitations.md",
-        "troubleshooting.md",
-        "uninstall.md",
-    ] {
+    if let Err(error) = fs::create_dir_all(&docs_stage) {
+        eprintln!("cannot create {}: {error}", docs_stage.display());
+        return ExitCode::FAILURE;
+    }
+    for file in PACKAGE_DOCS {
         let source = root.join("docs/alpha").join(file);
         if let Err(error) = fs::copy(&source, docs_stage.join(file)) {
             eprintln!("cannot copy {}: {error}", source.display());
@@ -297,6 +340,7 @@ fn run_package() -> ExitCode {
     let readme = std::format!(
         "Serapis {version} (Windows x64, unsigned)\n\n\
 This is an early alpha. Run preflight-windows.ps1 first, then launcher.ps1.\n\
+The launcher starts the VM and opens serapis-shell.exe; per-app windows are hosted by the shell.\n\
 The guest image is provided separately: `serapis init --channel <url>` (or --vendor <image-dir>).\n\
 No Play Services, no ARM, no Widevine, no audio playback; see docs/limitations.md and docs/quickstart.md.\n"
     );
@@ -305,19 +349,16 @@ No Play Services, no ARM, no Widevine, no audio playback; see docs/limitations.m
         return ExitCode::FAILURE;
     }
 
-    let mut files: Vec<String> = Vec::new();
-    if let Ok(read) = fs::read_dir(&stage) {
-        for entry in read.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if entry
-                .file_type()
-                .map(|kind| kind.is_file())
-                .unwrap_or(false)
-                && name != "SHA256SUMS"
-            {
-                files.push(name);
-            }
-        }
+    let missing = missing_package_files(&stage);
+    if !missing.is_empty() {
+        eprintln!("packaged file(s) missing: {}", missing.join(", "));
+        return ExitCode::FAILURE;
+    }
+
+    let mut files = Vec::new();
+    if let Err(error) = collect_files(&stage, "", &mut files) {
+        eprintln!("cannot list {}: {error}", stage.display());
+        return ExitCode::FAILURE;
     }
     files.sort();
     let mut lines = String::new();
@@ -363,6 +404,25 @@ No Play Services, no ARM, no Widevine, no audio playback; see docs/limitations.m
     }
 }
 
+fn collect_files(dir: &Path, prefix: &str, files: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let relative = if prefix.is_empty() {
+            name
+        } else {
+            std::format!("{prefix}/{name}")
+        };
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            collect_files(&entry.path(), &relative, files)?;
+        } else if kind.is_file() && relative != "SHA256SUMS" {
+            files.push(relative);
+        }
+    }
+    Ok(())
+}
+
 fn sha256(path: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
@@ -391,5 +451,88 @@ fn run(program: &str, args: &[&str]) -> i32 {
             eprintln!("failed to run {program}: {error}");
             3
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::{collect_files, missing_package_files, required_package_files};
+
+    struct TempStage(PathBuf);
+
+    impl Drop for TempStage {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_package_manifest_lists_every_required_file() {
+        let files = required_package_files();
+        for required in [
+            "serapis.exe",
+            "serapis-supervisor.exe",
+            "serapis-shell.exe",
+            "crosvm.exe",
+            "libslirp-0.dll",
+            "r8Brain.dll",
+            "launcher.ps1",
+            "preflight-windows.ps1",
+            "README.txt",
+            "LICENSE",
+            "NOTICE",
+            "ATTRIBUTION.md",
+            "docs/quickstart.md",
+            "docs/limitations.md",
+            "docs/troubleshooting.md",
+            "docs/uninstall.md",
+        ] {
+            assert!(
+                files.iter().any(|file| file == required),
+                "missing package file {required}"
+            );
+        }
+        let mut deduped = files.clone();
+        deduped.sort();
+        deduped.dedup();
+        assert_eq!(deduped.len(), files.len(), "duplicate package entries");
+    }
+
+    #[test]
+    fn missing_package_files_detects_an_incomplete_stage() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let stage = TempStage(std::env::temp_dir().join(std::format!(
+            "serapis-xtask-package-test-{}-{unique}",
+            std::process::id()
+        )));
+        for file in required_package_files() {
+            let path = stage.0.join(&file);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&path, b"x").unwrap();
+        }
+        assert!(missing_package_files(&stage.0).is_empty());
+
+        let mut collected = Vec::new();
+        collect_files(&stage.0, "", &mut collected).unwrap();
+        assert!(collected.iter().any(|file| file == "docs/quickstart.md"));
+
+        fs::write(stage.0.join("SHA256SUMS"), b"x").unwrap();
+        collected.clear();
+        collect_files(&stage.0, "", &mut collected).unwrap();
+        assert!(!collected.iter().any(|file| file == "SHA256SUMS"));
+
+        fs::remove_file(stage.0.join("serapis-shell.exe")).unwrap();
+        assert_eq!(
+            missing_package_files(&stage.0),
+            vec!["serapis-shell.exe".to_owned()]
+        );
     }
 }

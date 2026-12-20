@@ -65,11 +65,14 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 - Snapshots only work in software-graphics mode.
 
-## [Unreleased]
+## [0.2.0-alpha] - unreleased
+
+Prepared for packaging on 2026-12-20; not tagged or published yet.
 
 ### Added
 
-- M3 per-app windows is accepted for Windows/WHPX on `main` with all five exit gates met and a passing live single-window M1 regression on `efd9196` ([acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); the feature is unreleased and not part of the `v0.1.0-alpha` zip, and Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
+- The portable `serapis-0.2.0-alpha-win-x64.zip` builds and ships `serapis-shell.exe` beside `serapis.exe` and `serapis-supervisor.exe`, plus the patched crosvm (`0001`-`0003`), `libslirp-0.dll`, `r8Brain.dll`, the launcher, preflight, docs, licence files, and a `SHA256SUMS` that covers every packed file.
+- M3 per-app windows is accepted for Windows/WHPX on `main` with all five exit gates met and a passing live single-window M1 regression on `efd9196` ([acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); this package includes M3, the `v0.1.0-alpha` zip does not, and Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
 - `serapis app stop <pkg>`: the CLI sends `stopApp` to the guest, which runs `am force-stop` after
   checking that the package is installed. The request carries both `package_name` (the control-api
   field) and `package`, so an image built before the rename still answers. The package stays
@@ -133,6 +136,9 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Changed
 
+- `serapis --version` and the package name report `0.2.0-alpha`.
+- `launcher.ps1` waits for the session to reach `ready` and then opens `serapis-shell.exe` against the same data directory.
+- Alpha quickstart, limitations, troubleshooting, and uninstall docs describe per-app windows, the bounded crosvm log, the M3 image component hashes, and the pre-existing Bluetooth crash.
 - Active design, plan and README wording now names the measured Android 17 guest and GKI 6.12 kernel; historical evidence and research notes stay unchanged.
 - The Windows preflight separates required runtime checks (OS, WHPX, CPU virtualization, 20 GB disk,
   and the Visual C++ 2015-2022 x64 runtime) from developer checks (Rust, CMake, Ninja, protoc, git,
@@ -183,6 +189,7 @@ list is in [the alpha limitations](docs/alpha/limitations.md).
 
 ### Fixed
 
+- The portable package checksum manifest now includes the `docs/` files, so every packed file is verifiable.
 - crosvm stderr is drained on a background thread into `<data-dir>/crosvm.err.log`, capped at 8 MiB with one truncation marker; each restart keeps the previous log as `crosvm.err.log.1`, output past the cap is discarded so a noisy crosvm cannot fill the disk, and log failures are reported without stopping supervision.
 - The Windows preflight no longer requires the Visual C++ **debug** runtime (`ucrtbased.dll`,
   `vcruntime140d.dll`); it checks `vcruntime140.dll` and `vcruntime140_1.dll`, which is what the
@@ -247,6 +254,6 @@ release sets the specification and the project governance.
 - The logo uses the Android robot head under CC BY 3.0, with attribution and trademark limits
   stated explicitly.
 
-[Unreleased]: https://github.com/rakamhndra/Serapis/compare/v0.1.0-alpha...HEAD
+[0.2.0-alpha]: https://github.com/rakamhndra/Serapis/compare/v0.1.0-alpha...HEAD
 [0.1.0-alpha]: https://github.com/rakamhndra/Serapis/compare/v0.1.0...v0.1.0-alpha
 [0.1.0]: https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0

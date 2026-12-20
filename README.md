@@ -8,29 +8,21 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <img alt="Release: v0.1.0-alpha" src="https://img.shields.io/badge/release-v0.1.0--alpha-blueviolet">
+  <img alt="Release: v0.2.0-alpha" src="https://img.shields.io/badge/release-v0.2.0--alpha-blueviolet">
   <img alt="Platforms: Windows, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey">
 </p>
 
 <p align="center">Runs Android apps as native windows on Windows 10/11 and Linux x64, from one codebase.</p>
 
 > [!IMPORTANT]
-> **Project stage: `v0.1.0-alpha`, Windows x64 only.** There is a working build on the
-> [v0.1.0-alpha release page](https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0-alpha):
-> a portable, unsigned zip that boots a real AOSP guest under WHPX, installs an APK, launches it,
-> and screenshots it. It has **no audio**: the pinned crosvm refuses `--virtio-snd` on Windows, so
-> no host audio device is created and nothing reaches the host speakers
-> ([ADR-0015](docs/adr/0015-windows-audio.md)). It also has no Play Services, no ARM,
-> and it needs a WHPX-capable Windows 10 22H2+ or Windows 11 host (with no Python runtime
-> requirement). Start with the [quickstart](docs/alpha/quickstart.md) and read the
-> [limitations](docs/alpha/limitations.md) first.
+> **Project stage: `v0.2.0-alpha` release prep, Windows x64 only.** The v0.2.0-alpha package adds per-app windows hosted by `serapis-shell.exe`, the patched Windows crosvm (`0001`-`0003`), and the bounded `<data-dir>/crosvm.err.log` fix.
+> It is being prepared and is not tagged or published yet; the latest published build is the [v0.1.0-alpha release page](https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0-alpha), a portable unsigned zip that boots a real AOSP guest under WHPX, installs an APK, launches it, and screenshots it.
+> Neither release has **audio**: the pinned crosvm refuses `--virtio-snd` on Windows, so no host audio device is created and nothing reaches the host speakers ([ADR-0015](docs/adr/0015-windows-audio.md)).
+> The alpha also has no Play Services and no ARM, and it needs a WHPX-capable Windows 10 22H2+ or Windows 11 host (with no Python runtime requirement).
+> Start with the [quickstart](docs/alpha/quickstart.md) and read the [limitations](docs/alpha/limitations.md) first.
 >
-> On GitHub, `v0.1.0` still holds the "Latest release" slot while this build is marked
-> pre-release, so use the tag link above rather than the Latest link.
->
-> Linux is still at M1 and paused until a non-nested KVM host with a GPU exists
-> ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)); the older `v0.1.0` release holds only the
-> design documents. Task status and open gates are tracked in [docs/plans/](docs/plans/).
+> Linux is still at M1 and paused until a non-nested KVM host with a GPU exists ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)); the older `v0.1.0` release holds only the design documents.
+> Task status and open gates are tracked in [docs/plans/](docs/plans/).
 
 ## Contents
 
@@ -137,7 +129,7 @@ The full design, including the state machine and data flow, is in the
 | **M4** | Container backend on Linux | the same apps, lower CPU overhead |
 | **M5** | Distribution | the installer works on a clean machine |
 
-**M3** is complete for Windows/WHPX on `main` but is not part of the `v0.1.0-alpha` zip ([M3 acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
+**M3** is complete for Windows/WHPX on `main` and is included in the `v0.2.0-alpha` package prep ([M3 acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); the `v0.1.0-alpha` zip does not contain it, and Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
 
 **Execution order:** M0 → M1 → M3 → M4 → M5. M2 (Google layer) is off the critical path,
 because developers test their own APK and do not need the Play Store.
