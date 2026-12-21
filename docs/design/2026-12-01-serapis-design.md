@@ -5,7 +5,7 @@
 **Date:** 2026-12-01
 **Status:** Draft v0.8.1. Sections 1-4 complete; project decisions settled (§9.9, §9.10); control channel and snapshot revised after the prior art research ([ADR-0004](../adr/0004-hvc-control-channel.md), [ADR-0005](../adr/0005-snapshot-as-separate-mode.md)); five technical questions closed (§7.1); M0-M5 execution plans available in [docs/plans/](../plans/) with gates written before the measurements. M0 returned **fail** on boot time, gfxstream fps and Windows, while the Linux direct kernel boot, `boot_completed` and the sensors host service are proven ([M0 verdict](../evidence/2026-12-01-m0-decision.md)); v1 stays Linux first, M1 is Linux x64 only and Windows moves to v1.5 ([ADR-0011](../adr/0011-m1-scope-after-m0.md)). M1 is not accepted yet: the guest control plane (handshake, status, launch, shot, install) is proven, while the shell window, audio, the `session` lifecycle and the acceptance gates wait for the shell wiring and the non-nested GPU host ([M1 acceptance](../evidence/2026-12-01-m1-acceptance.md))
 **Chosen approach:** C, one lightweight VM for both operating systems
-**Logo:** `assets/brand/serapis-lockup.svg` · `assets/brand/serapis-symbol.svg` (white + `#3DDC84`, designed for a dark background), with light-surface variants `assets/brand/serapis-lockup-light.svg` · `assets/brand/serapis-symbol-light.svg` (`#1A1C1B` + `#3DDC84`)
+**Logo:** primary `assets/brand/serapis-symbol-background.svg` · `assets/brand/serapis-lockup-background.svg`; transparent `assets/brand/serapis-symbol.svg` · `assets/brand/serapis-lockup.svg`
 
 ---
 

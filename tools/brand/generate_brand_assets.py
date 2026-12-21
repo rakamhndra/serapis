@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Generate the multi-resolution ICO and raw RGBA icon from the original symbol.
+"""Generate the multi-resolution ICO and raw RGBA icon from the primary SVG logo.
 
-The original `assets/brand/serapis-symbol.png` is the 256x256 RGBA export of
-`serapis-symbol.svg`. The icon places that shape unchanged on a dark rounded
-tile so the white artwork stays visible on both light and dark Windows surfaces.
-This generator requires Pillow and uses only the Python standard library for
-PNG and ICO containers.
+The source is `assets/brand/serapis-symbol-background.svg`; each ICO frame and
+the 64x64 RGBA asset are rendered directly at explicit target dimensions so no
+SVG file needs editing. This generator requires Pillow and resvg-py, and uses
+only the Python standard library for PNG and ICO containers.
 
 Run from the repository root:
     python tools/brand/generate_brand_assets.py
@@ -17,32 +16,26 @@ from __future__ import annotations
 import struct
 import sys
 import zlib
+from io import BytesIO
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image
+import resvg_py
 
 ROOT = Path(__file__).resolve().parents[2]
 BRAND = ROOT / "assets" / "brand"
-SOURCE = BRAND / "serapis-symbol.png"
+SOURCE = BRAND / "serapis-symbol-background.svg"
 
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
 RGBA_SIZE = 64
-TILE_COLOR = (16, 20, 18, 255)
-TILE_RADIUS = 56
-MARK_INSET = 24
 
 
-def master_icon() -> Image.Image:
-    source = Image.open(SOURCE).convert("RGBA")
-    if source.size != (256, 256):
-        raise ValueError(f"expected a 256x256 source symbol, got {source.size}")
-    master = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(master)
-    draw.rounded_rectangle((0, 0, 255, 255), radius=TILE_RADIUS, fill=TILE_COLOR)
-    edge = 256 - MARK_INSET * 2
-    mark = source.resize((edge, edge), Image.Resampling.LANCZOS)
-    master.alpha_composite(mark, (MARK_INSET, MARK_INSET))
-    return master
+def render_icon(size: int) -> Image.Image:
+    png = resvg_py.svg_to_bytes(svg_path=str(SOURCE), width=size, height=size)
+    image = Image.open(BytesIO(png)).convert("RGBA")
+    if image.size != (size, size):
+        raise ValueError(f"expected {size}x{size} render, got {image.size}")
+    return image
 
 
 def png_chunk(kind: bytes, payload: bytes) -> bytes:
@@ -85,7 +78,6 @@ def dib_bytes(image: Image.Image) -> bytes:
         for x in range(width):
             if row[x * 4 + 3] == 0:
                 mask[(height - 1 - y) * mask_stride + x // 8] |= 0x80 >> (x % 8)
-    mask = bytes(mask)
     header = struct.pack(
         "<IiiHHIIiiII",
         40,
@@ -100,13 +92,13 @@ def dib_bytes(image: Image.Image) -> bytes:
         0,
         0,
     )
-    return header + bytes(xor) + mask
+    return header + bytes(xor) + bytes(mask)
 
 
-def ico_bytes(master: Image.Image) -> bytes:
+def ico_bytes() -> bytes:
     blobs: list[tuple[int, bytes]] = []
     for size in ICO_SIZES:
-        frame = master.resize((size, size), Image.Resampling.LANCZOS)
+        frame = render_icon(size)
         blob = png_bytes(frame) if size == 256 else dib_bytes(frame)
         blobs.append((size, blob))
 
@@ -172,10 +164,9 @@ def verify_ico(data: bytes) -> None:
 
 
 def outputs() -> dict[Path, bytes]:
-    master = master_icon()
-    ico = ico_bytes(master)
+    ico = ico_bytes()
     verify_ico(ico)
-    rgba = master.resize((RGBA_SIZE, RGBA_SIZE), Image.Resampling.LANCZOS).tobytes()
+    rgba = render_icon(RGBA_SIZE).tobytes()
     if len(rgba) != RGBA_SIZE * RGBA_SIZE * 4:
         raise ValueError("RGBA byte length does not match geometry")
     return {

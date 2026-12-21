@@ -11,7 +11,7 @@ Attribution 3.0 License (CC BY 3.0)**.
 | **Original work** | Android robot, <https://developer.android.com/distribute/marketing-tools/brand-guidelines?hl=id#android_robot> |
 | **License** | CC BY 3.0, <https://creativecommons.org/licenses/by/3.0/> |
 | **Copyright holder** | Google LLC |
-| **Used in** | [`assets/brand/serapis-lockup.svg`](assets/brand/serapis-lockup.svg), [`assets/brand/serapis-lockup-light.svg`](assets/brand/serapis-lockup-light.svg), [`assets/brand/serapis-symbol.svg`](assets/brand/serapis-symbol.svg), [`assets/brand/serapis-symbol-light.svg`](assets/brand/serapis-symbol-light.svg), and the derived icon assets |
+| **Used in** | [`assets/brand/serapis-lockup-background.svg`](assets/brand/serapis-lockup-background.svg), [`assets/brand/serapis-lockup.svg`](assets/brand/serapis-lockup.svg), [`assets/brand/serapis-symbol-background.svg`](assets/brand/serapis-symbol-background.svg), [`assets/brand/serapis-symbol.svg`](assets/brand/serapis-symbol.svg), and the derived icon assets |
 
 ### Changes made
 
@@ -22,8 +22,7 @@ original work:
 2. Combined with the Apis horn motif (two circular arcs curving in opposite directions) into one mark.
 3. Recolored to `#3DDC84` and white, following the project palette.
 4. Recomposed geometrically so it stays legible at 16 to 256 px.
-5. Placed as an SVG path inside the Serapis logo files.
-6. White fills were recolored to `#1A1C1B` in the light-surface variants without changing any geometry.
+5. Placed as an SVG path and styled with gradients and an optional background inside the Serapis logo files.
 
 No other part of the original work is used.
 
@@ -42,7 +41,7 @@ Serapis logo must not be read as a sign that Serapis is an official Android prod
 |---|---|
 | Wordmark and the "Serapis" composition in the lockup | original work of this project |
 | The name "Serapis" | a deity's name from the Greco-Egyptian tradition. No other party's trademark is claimed, but using it as a product mark still needs review before a public release; see design document §9.7 |
-| Palette `#FFFFFF` / `#3DDC84` and light-surface ink `#1A1C1B` | cannot be claimed as exclusive property |
+| Palette `#FFFFFF` / `#3DDC84` and dark background tones | cannot be claimed as exclusive property |
 
 ## Software components
 
