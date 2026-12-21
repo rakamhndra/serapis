@@ -7,6 +7,7 @@ This directory holds the Windows launcher wrapper, preflight script, and per-use
 - `launcher.ps1` is the portable-zip launcher wrapper (ADR-0023).
 - `preflight-windows.ps1` is the host preflight script called by the shell and by hand.
 - `serapis.nsi` is the per-user NSIS installer script (ADR-0026).
+- `build_target.rs` is the shared target and version helper included by the Windows resource build scripts for `serapis-shell` and `serapis-cli`; both embed `assets/brand/serapis.ico` through `winresource`.
 
 ## Installer prerequisites
 
