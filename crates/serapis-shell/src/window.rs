@@ -1705,6 +1705,7 @@ impl eframe::App for App {
                 Err(error) => eprintln!("launcher keeps the default taskbar identity: {error}"),
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            crate::theme::install_fonts(ctx);
             crate::theme::apply(ctx, self.dark);
             self.theme_applied = true;
             self.refresh_launcher_state(ctx);
