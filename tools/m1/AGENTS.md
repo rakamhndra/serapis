@@ -8,6 +8,8 @@ Image repack tools: put the platform-signed guest agent and the desktop-mode RRO
 # Linux half (WSL or Codespace), run as root from the repo root:
 sudo tools/m1/build-agent-image.sh --vendor <vendor-dir> --apk <build-dir>/serapis-agent-platform.apk \
     --key external/avb/test/data/testkey_rsa4096.pem --salt <hex> --rollback <decimal> \
+    --source-origin local-user-supplied \
+    --profile tools/m1/desktop-profile.json \
     --out <build-dir>/artifacts --work <temp-dir>
 ```
 
@@ -15,7 +17,7 @@ sudo tools/m1/build-agent-image.sh --vendor <vendor-dir> --apk <build-dir>/serap
 # Windows half:
 python tools\m1\assemble_agent_disk.py --artifacts <build-dir>\artifacts --vendor <vendor-dir> `
     --work <build-dir>\work --out <build-dir>\gpt-agent.raw
-python -m unittest discover -s tools/m1 -t . -p "test_*.py"
+python -m unittest discover -s tools/m1 -v
 ```
 
 Full procedure, flags and hashes: `tools/m1/README.md`.
@@ -35,3 +37,6 @@ Full procedure, flags and hashes: `tools/m1/README.md`.
   Keep exactly one 12.88 GB `gpt-agent.raw`; delete a throwaway copy after comparing its hash.
 - Extract with a loop mount plus `cp -a`; `fsck.erofs --extract` drops `security.selinux`.
 - `mkfs.erofs` must run as root or the extracted tree loses its owners.
+- `--source-origin` is required: only `self-built-aosp` with `--aosp-tag` and `--build-recipe` is `distribution_eligible`; local and AOSP CI inputs are development-only.
+- `--profile` is opt-in and runs after agent/RRO injection and before `mkfs.erofs`; the profile deny-list protects the agent, desktop overlay, injected paths, Settings, SystemUI, WebView, PackageInstaller, PermissionController, launcher, telephony/input stubs and Bluetooth.
+- Allowed compression values are `lz4`, `lz4hc,9` (default), and `lz4hc,12`; keep `LC_ALL=C`, `TZ=UTC`, `umask 022`, `-T 0 --all-time -U clear` and the label/contexts rules unchanged.

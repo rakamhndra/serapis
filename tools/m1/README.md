@@ -36,9 +36,13 @@ sudo tools/m1/build-agent-image.sh \
     --key external/avb/test/data/testkey_rsa4096.pem \
     --salt 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
     --rollback 1780617600 \
+    --source-origin local-user-supplied \
     --out /path/to/artifacts \
     --work /path/to/work            # optional; defaults to a temp dir and is deleted
 ```
+
+`--source-origin` is required: `self-built-aosp` (also requires `--aosp-tag` and `--build-recipe`), `local-user-supplied`, or `aosp-ci-development-only`.
+Only `self-built-aosp` sets `distribution_eligible` to true; local and CI inputs remain development-only under `docs/reference/images.md`.
 
 `--salt` and `--rollback` are required. `avbtool` defaults the salt to `/dev/urandom`, so without
 it every run produces a different image; the rollback index has no discoverable default and must
@@ -71,10 +75,18 @@ Android 17 only scans overlay folders on vendor, odm, oem, product and system_ex
 copied into `--out` as `plat_file_contexts`, so the hash recorded in the manifest still matches a
 file that survives the run.
 
-Three optional flags record where the image set came from, because a local extract does not
-carry that information: `--build-id`, `--ci-branch`, and `--kernel-version`. When they are absent
-the manifest writes `null`, and the kernel banner is still read from `cf-img` when the file
-`kernel_version.txt` exists.
+`--profile FILE` is opt-in and applies the declarative desktop profile to the extracted `system_root` and `product_root` trees after agent/RRO injection and before `mkfs.erofs`.
+The initial `tools/m1/desktop-profile.json` removes nothing; its strict deny-list protects the agent, desktop-mode overlay, injected init/permission paths, Settings, SystemUI, WebView, PackageInstaller, PermissionController, launcher fallbacks, core telephony/input packages, and Bluetooth.
+Allow-list entries must name a package plus partition-relative paths strictly below `system_root/` or `product_root/`; absolute paths, `..`, symlinks, escapes, empty entries, duplicates, and deny-list collisions are rejected or skipped.
+The applier writes a report that records removed, missing, skipped, and applied tuning entries, and the manifest records the profile SHA-256 plus those results.
+Tuning is allowlisted separately; currently only `debug.sf.nobootanimation=1` is applied and `zram`/`ro.lmk.*` are inspection-only metadata until the runtime spike chooses values.
+
+`--compression` selects `lz4`, `lz4hc,9` (default), or `lz4hc,12`; the script rejects any other value and records it in the manifest.
+The deterministic environment pins `LC_ALL=C`, `TZ=UTC`, and `umask 022` in addition to the `mkfs.erofs` and `avbtool` flags below.
+
+Three optional flags record where the image set came from: `--build-id`, `--ci-branch`, and `--kernel-version`.
+When they are absent the manifest writes `null`, and the kernel banner is still read from `cf-img` when the file `kernel_version.txt` exists.
+The required `--source-origin` and its optional `--aosp-tag`/`--build-recipe` fields are recorded under `provenance` in `artifacts.json`.
 
 Determinism comes from documented flags:
 
@@ -84,17 +96,16 @@ Determinism comes from documented flags:
 | `mkfs.erofs` | `--all-time` | "set all files to the fixed timestamp", the documented default with `-T`, stated explicitly |
 | `mkfs.erofs` | `-U clear` | "clear the file system UUID" (`mkfs.erofs.1`) |
 | `mkfs.erofs` | `-L system` | kept on purpose: the guest looks the partition up by label |
+| `mkfs.erofs` | `-z lz4\|lz4hc,9\|lz4hc,12` | selected compression; changed only through `--compression` and recorded in the manifest |
+| environment | `LC_ALL=C`, `TZ=UTC`, `umask 022` | keeps locale, timezone, and copied-tree modes pinned |
 | `avbtool` | `--salt <hex>` | the `add_hashtree_footer` path reads `/dev/urandom` when `--salt` is absent (`avbtool.py`) |
 
-**One known non-determinism:** `vbmeta_system.img` is signed, and the RSA padding is randomised,
-so the file hash can differ between runs with identical inputs. Audit a rebuild with
-`avbtool info_image` (descriptors, salt, rollback index), not by comparing the file hash. The
-manifest records this under `caveats`.
+**One known non-determinism:** `vbmeta_system.img` is signed, and the RSA padding is randomised, so the file hash can differ between runs with identical inputs.
+Audit a rebuild with `avbtool info_image` (descriptors, salt, rollback index), not by comparing the file hash.
+The manifest records this under `caveats`.
 
-`artifacts.json` records the input `super.img` hash, the SHA-256 of both outputs, the tool
-versions, the deterministic parameters, and the guest provenance: build id, AOSP branch, kernel
-banner, and the parsed `android-info.txt`. Pass `--build-id`, `--ci-branch` and `--kernel-version`
-if you have them; otherwise they are written as `null` rather than guessed.
+`artifacts.json` records the input `super.img` hash, the SHA-256 of both outputs, the tool versions, the deterministic parameters, the guest provenance, and the required `source_origin` provenance block.
+Pass `--build-id`, `--ci-branch` and `--kernel-version` if you have them; otherwise they are written as `null` rather than guessed.
 
 ### Windows half
 
@@ -130,10 +141,10 @@ that was deleted afterwards, so the image had to be rebuilt from scratch to test
 
 ## Tests
 
-`tools/m1` has standard-library tests for the sparse expansion, the manifest, the artifact and
-offset checks, and the vbmeta slot. Run them from the repository root:
+`tools/m1` has standard-library tests for the sparse expansion, the manifest, the artifact and offset checks, the vbmeta slot, and the desktop profile validator/applier.
+Run them from the repository root:
 
-    python -m unittest discover -s tools/m1 -t . -p "test_*.py"
+    python -m unittest discover -s tools/m1 -v
 
 ## `lp_tool.py`
 

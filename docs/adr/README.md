@@ -34,6 +34,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0022](0022-m3-runtime-stats.md) | M3 runtime stats and surface leak telemetry | Accepted |
 | [0023](0023-launcher-gui-egui-shell.md) | Launcher GUI uses egui and lives in serapis-shell | Accepted |
 | [0024](0024-diagnostics-bundle-contract.md) | Diagnostics bundle contract | Accepted |
+| [0025](0025-guest-image-repack-provenance.md) | Official guest image repack, provenance, and filesystem | Proposed |
 | [0026](0026-per-user-nsis-windows-installer.md) | Per-user NSIS Windows installer | Accepted |
 
 ## Creating a new ADR

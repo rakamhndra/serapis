@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "profile": "desktop",
+  "deny_packages": [
+    "dev.serapis.agent",
+    "dev.serapis.overlay.desktopmode",
+    "com.android.settings",
+    "com.android.systemui",
+    "com.android.webview",
+    "com.android.packageinstaller",
+    "com.android.permissioncontroller",
+    "com.android.launcher3",
+    "com.android.launcher",
+    "com.android.launcher2",
+    "com.android.phone",
+    "com.android.providers.telephony",
+    "com.android.inputmethod.latin",
+    "com.android.inputdevices",
+    "com.android.server.telecom",
+    "com.android.bluetooth"
+  ],
+  "deny_paths": [
+    "system_root/system/priv-app/SerapisAgent",
+    "system_root/system/etc/init/serapis-hvc.rc",
+    "system_root/system/etc/permissions/privapp-permissions-serapis.xml",
+    "product_root/overlay/SerapisDesktopMode"
+  ],
+  "remove": [],
+  "remove_apex": [],
+  "tuning": {
+    "properties": {
+      "debug.sf.nobootanimation": "1"
+    },
+    "inspect_only": [
+      "zram",
+      "ro.lmk.*"
+    ]
+  }
+}

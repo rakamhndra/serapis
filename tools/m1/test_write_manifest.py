@@ -82,6 +82,7 @@ class ProvenanceTests(unittest.TestCase):
                 "--out", str(manifest_path),
                 "--vendor", str(vendor),
                 "--out-dir", str(out),
+                "--source-origin", "local-user-supplied",
                 "--build-id", "16968706",
                 "--ci-branch", "aosp-android-latest-release",
             ]
@@ -112,6 +113,7 @@ class ProvenanceTests(unittest.TestCase):
                 "--out", str(manifest_path),
                 "--vendor", str(vendor),
                 "--out-dir", str(out),
+                "--source-origin", "local-user-supplied",
                 "--overlay-apk", str(overlay),
             ]
             self.assertEqual(write_manifest.main(), 0)
@@ -138,12 +140,173 @@ class ProvenanceTests(unittest.TestCase):
                 "--out", str(manifest_path),
                 "--vendor", str(vendor),
                 "--out-dir", str(out),
+                "--source-origin", "local-user-supplied",
             ]
             self.assertEqual(write_manifest.main(), 0)
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertNotIn("desktop_mode_overlay", manifest["agent_payload"])
             self.assertNotIn("product_new.img", manifest["artifacts"])
             self.assertNotIn("product", manifest["determinism"])
+
+    def test_provenance_origin_controls_distribution_eligibility(self):
+        cases = [
+            (
+                ["--source-origin", "self-built-aosp",
+                 "--aosp-tag", "android-17.0.0_r1",
+                 "--build-recipe", "tools/release/build-aosp.sh@abc123"],
+                True,
+            ),
+            (["--source-origin", "local-user-supplied"], False),
+            (["--source-origin", "aosp-ci-development-only"], False),
+        ]
+        for extra, eligible in cases:
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                out = root / "out"
+                vendor = root / "vendor"
+                out.mkdir()
+                vendor.mkdir()
+                (vendor / "super.img").write_bytes(b"super")
+                for name in write_manifest.ARTIFACTS:
+                    (out / name).write_bytes(name.encode())
+                manifest_path = out / "artifacts.json"
+                sys.argv = [
+                    "write_manifest.py",
+                    "--out", str(manifest_path),
+                    "--vendor", str(vendor),
+                    "--out-dir", str(out),
+                    *extra,
+                ]
+                self.assertEqual(write_manifest.main(), 0)
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual(manifest["provenance"]["source_origin"], extra[1])
+                self.assertEqual(manifest["provenance"]["distribution_eligible"], eligible)
+
+    def test_self_built_origin_requires_tag_and_recipe(self):
+        for extra in (
+            ["--source-origin", "self-built-aosp"],
+            ["--source-origin", "self-built-aosp", "--aosp-tag", "android-17.0.0_r1"],
+        ):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                out = root / "out"
+                vendor = root / "vendor"
+                out.mkdir()
+                vendor.mkdir()
+                (vendor / "super.img").write_bytes(b"super")
+                for name in write_manifest.ARTIFACTS:
+                    (out / name).write_bytes(name.encode())
+                sys.argv = [
+                    "write_manifest.py",
+                    "--out", str(out / "artifacts.json"),
+                    "--vendor", str(vendor),
+                    "--out-dir", str(out),
+                    *extra,
+                ]
+                with self.assertRaises(SystemExit):
+                    write_manifest.main()
+
+    def test_invalid_source_origin_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            vendor = root / "vendor"
+            out.mkdir()
+            vendor.mkdir()
+            (vendor / "super.img").write_bytes(b"super")
+            for name in write_manifest.ARTIFACTS:
+                (out / name).write_bytes(name.encode())
+            sys.argv = [
+                "write_manifest.py",
+                "--out", str(out / "artifacts.json"),
+                "--vendor", str(vendor),
+                "--out-dir", str(out),
+                "--source-origin", "google-ci-cuttlefish",
+            ]
+            with self.assertRaises(SystemExit):
+                write_manifest.main()
+
+    def test_manifest_records_profile_hash_removals_and_tuning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            vendor = root / "vendor"
+            out.mkdir()
+            vendor.mkdir()
+            (vendor / "super.img").write_bytes(b"super")
+            for name in write_manifest.ARTIFACTS:
+                (out / name).write_bytes(name.encode())
+            profile = HERE / "desktop-profile.json"
+            report = root / "profile-report.json"
+            report.write_text(
+                json.dumps({
+                    "removed": ["system_root/system/app/Demo"],
+                    "missing": ["system_root/system/app/Missing"],
+                    "skipped": [{"path": "system_root/system/app/Sym", "reason": "symlink"}],
+                }),
+                encoding="utf-8",
+            )
+            manifest_path = out / "artifacts.json"
+            sys.argv = [
+                "write_manifest.py",
+                "--out", str(manifest_path),
+                "--vendor", str(vendor),
+                "--out-dir", str(out),
+                "--source-origin", "local-user-supplied",
+                "--profile", str(profile),
+                "--profile-report", str(report),
+                "--compression", "lz4hc,12",
+                "--block-size", "4096",
+                "--mtime", "0",
+                "--uuid", "00000000-0000-0000-0000-000000000000",
+            ]
+            self.assertEqual(write_manifest.main(), 0)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            recorded = manifest["image_profile"]
+            self.assertEqual(recorded["path"], "desktop-profile.json")
+            self.assertEqual(recorded["bytes"], profile.stat().st_size)
+            self.assertEqual(recorded["sha256"], write_manifest.sha256(profile))
+            self.assertEqual(recorded["removed"], ["system_root/system/app/Demo"])
+            self.assertEqual(recorded["missing"], ["system_root/system/app/Missing"])
+            self.assertEqual(recorded["skipped"][0]["reason"], "symlink")
+            self.assertEqual(
+                recorded["tuning"]["properties"],
+                {"debug.sf.nobootanimation": "1"},
+            )
+            determinism = manifest["determinism"]["mkfs_erofs"]
+            self.assertEqual(determinism["compression"], "lz4hc,12")
+            self.assertEqual(
+                determinism["environment"],
+                {"LC_ALL": "C", "TZ": "UTC", "umask": "022"},
+            )
+
+    def test_profile_without_report_or_with_bad_report_is_rejected(self):
+        for report_payload in (None, "not-json", "[]"):
+            with self.subTest(report_payload=report_payload), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                out = root / "out"
+                vendor = root / "vendor"
+                out.mkdir()
+                vendor.mkdir()
+                (vendor / "super.img").write_bytes(b"super")
+                for name in write_manifest.ARTIFACTS:
+                    (out / name).write_bytes(name.encode())
+                profile = HERE / "desktop-profile.json"
+                args = [
+                    "write_manifest.py",
+                    "--out", str(out / "artifacts.json"),
+                    "--vendor", str(vendor),
+                    "--out-dir", str(out),
+                    "--source-origin", "local-user-supplied",
+                    "--profile", str(profile),
+                ]
+                if report_payload is not None:
+                    report = root / "report.json"
+                    report.write_text(report_payload, encoding="utf-8")
+                    args += ["--profile-report", str(report)]
+                sys.argv = args
+                with self.assertRaises(SystemExit):
+                    write_manifest.main()
 
     def test_the_manifest_records_the_product_image_and_geometry(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -164,6 +327,7 @@ class ProvenanceTests(unittest.TestCase):
                 "--out", str(manifest_path),
                 "--vendor", str(vendor),
                 "--out-dir", str(out),
+                "--source-origin", "local-user-supplied",
                 "--product-image", str(product),
                 "--product-size", "292118528",
                 "--product-offset", "2048",
