@@ -153,7 +153,7 @@ fn collection_writes_a_valid_stored_zip_with_summary() {
 
     let summary = String::from_utf8(entries["summary.txt"].clone()).unwrap();
     assert!(
-        summary.contains("serapis_version: 0.2.0-alpha"),
+        summary.contains(concat!("serapis_version: ", env!("CARGO_PKG_VERSION"))),
         "{summary}"
     );
     assert!(
