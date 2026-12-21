@@ -18,7 +18,10 @@ cargo xtask <task>
   ci     run the same gate as CI: fmt, clippy, test, docs, language
   vm-test  run the CLI acceptance steps against a booted VM (needs a KVM host)
   package  build the portable Windows alpha zip under dist/ (needs SERAPIS_CROSVM)
+  installer  build the per-user Windows installer setup exe under dist/ (needs SERAPIS_CROSVM and makensis)
   help   print this message";
+
+const INSTALLER_SCRIPT: &str = "tools/windows/serapis.nsi";
 
 const PACKAGE_DOCS: [&str; 4] = [
     "quickstart.md",
@@ -66,6 +69,7 @@ fn main() -> ExitCode {
         "ci" => run_ci(),
         "vm-test" => run_vm_test(),
         "package" => run_package(),
+        "installer" => run_installer(),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -220,27 +224,20 @@ fn run_vm_test() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Build the portable Windows alpha zip under `dist/`.
+/// The shared package staging directory, reused as the installer payload.
 ///
 /// Needs the patched `crosvm.exe` at `SERAPIS_CROSVM`. Ships the three Serapis binaries, crosvm
 /// and the two runtime DLLs it loads from its own directory, the launcher and preflight, the
 /// licence files, a short README, the alpha docs, and a `SHA256SUMS` covering every packed file.
 /// The packaged crosvm is started once (`version`) so a missing runtime library fails the package
 /// instead of the user.
-fn run_package() -> ExitCode {
-    let root = root();
-    let version = env!("CARGO_PKG_VERSION");
-    let name = std::format!("serapis-{version}-win-x64");
-    let dist = root.join("dist");
-    let stage = dist.join(&name);
-
+fn stage_release(root: &Path, version: &str, name: &str) -> Result<PathBuf, String> {
+    let stage = root.join("dist").join(name);
     let Some(crosvm) = env::var_os("SERAPIS_CROSVM").map(PathBuf::from) else {
-        eprintln!("set SERAPIS_CROSVM to the pinned crosvm.exe");
-        return ExitCode::FAILURE;
+        return Err("set SERAPIS_CROSVM to the pinned crosvm.exe".to_owned());
     };
     if !crosvm.is_file() {
-        eprintln!("crosvm not found at {}", crosvm.display());
-        return ExitCode::FAILURE;
+        return Err(std::format!("crosvm not found at {}", crosvm.display()));
     }
     // crosvm loads its runtime libraries from its own directory; remember it before the path is
     // moved into the copy list below.
@@ -263,14 +260,12 @@ fn run_package() -> ExitCode {
         ],
     ) != 0
     {
-        return ExitCode::FAILURE;
+        return Err("release build failed".to_owned());
     }
 
     let _ = fs::remove_dir_all(&stage);
-    if let Err(error) = fs::create_dir_all(&stage) {
-        eprintln!("cannot create {}: {error}", stage.display());
-        return ExitCode::FAILURE;
-    }
+    fs::create_dir_all(&stage)
+        .map_err(|error| std::format!("cannot create {}: {error}", stage.display()))?;
 
     let release = root.join("target").join("release");
     let entries: [(PathBuf, &str); 8] = [
@@ -290,15 +285,11 @@ fn run_package() -> ExitCode {
         (root.join("NOTICE"), "NOTICE"),
     ];
     for (source, file) in &entries {
-        if let Err(error) = fs::copy(source, stage.join(file)) {
-            eprintln!("cannot copy {}: {error}", source.display());
-            return ExitCode::FAILURE;
-        }
+        fs::copy(source, stage.join(file))
+            .map_err(|error| std::format!("cannot copy {}: {error}", source.display()))?;
     }
-    if let Err(error) = fs::copy(root.join("ATTRIBUTION.md"), stage.join("ATTRIBUTION.md")) {
-        eprintln!("cannot copy ATTRIBUTION.md: {error}");
-        return ExitCode::FAILURE;
-    }
+    fs::copy(root.join("ATTRIBUTION.md"), stage.join("ATTRIBUTION.md"))
+        .map_err(|error| std::format!("cannot copy ATTRIBUTION.md: {error}"))?;
 
     // crosvm loads these two libraries from its own directory; without them Windows fails it with
     // STATUS_DLL_NOT_FOUND before it prints anything. Copy them, then prove the packaged crosvm
@@ -306,35 +297,27 @@ fn run_package() -> ExitCode {
     for dll in ["libslirp-0.dll", "r8Brain.dll"] {
         let source = crosvm_dir.join(dll);
         if !source.is_file() {
-            eprintln!(
+            return Err(std::format!(
                 "crosvm runtime {dll} is missing next to {}",
                 crosvm_dir.display()
-            );
-            return ExitCode::FAILURE;
+            ));
         }
-        if let Err(error) = fs::copy(&source, stage.join(dll)) {
-            eprintln!("cannot copy {}: {error}", source.display());
-            return ExitCode::FAILURE;
-        }
+        fs::copy(&source, stage.join(dll))
+            .map_err(|error| std::format!("cannot copy {}: {error}", source.display()))?;
     }
     let packaged_crosvm = stage.join("crosvm.exe").display().to_string();
     if run(&packaged_crosvm, &["version"]) != 0 {
-        eprintln!("the packaged crosvm does not start; check its runtime libraries");
-        return ExitCode::FAILURE;
+        return Err("the packaged crosvm does not start; check its runtime libraries".to_owned());
     }
 
     // Ship the alpha user docs beside the README.
     let docs_stage = stage.join("docs");
-    if let Err(error) = fs::create_dir_all(&docs_stage) {
-        eprintln!("cannot create {}: {error}", docs_stage.display());
-        return ExitCode::FAILURE;
-    }
+    fs::create_dir_all(&docs_stage)
+        .map_err(|error| std::format!("cannot create {}: {error}", docs_stage.display()))?;
     for file in PACKAGE_DOCS {
         let source = root.join("docs/alpha").join(file);
-        if let Err(error) = fs::copy(&source, docs_stage.join(file)) {
-            eprintln!("cannot copy {}: {error}", source.display());
-            return ExitCode::FAILURE;
-        }
+        fs::copy(&source, docs_stage.join(file))
+            .map_err(|error| std::format!("cannot copy {}: {error}", source.display()))?;
     }
 
     let readme = std::format!(
@@ -344,37 +327,45 @@ The launcher also collects diagnostics, opens the data folder, lists apps, and i
 The guest image is provided separately: `serapis init --channel <url>` (or --vendor <image-dir>).\n\
 No Play Services, no ARM, no Widevine, no audio playback; see docs/limitations.md and docs/quickstart.md.\n"
     );
-    if let Err(error) = fs::write(stage.join("README.txt"), readme) {
-        eprintln!("cannot write README.txt: {error}");
-        return ExitCode::FAILURE;
-    }
+    fs::write(stage.join("README.txt"), readme)
+        .map_err(|error| std::format!("cannot write README.txt: {error}"))?;
 
     let missing = missing_package_files(&stage);
     if !missing.is_empty() {
-        eprintln!("packaged file(s) missing: {}", missing.join(", "));
-        return ExitCode::FAILURE;
+        return Err(std::format!(
+            "packaged file(s) missing: {}",
+            missing.join(", ")
+        ));
     }
 
     let mut files = Vec::new();
-    if let Err(error) = collect_files(&stage, "", &mut files) {
-        eprintln!("cannot list {}: {error}", stage.display());
-        return ExitCode::FAILURE;
-    }
+    collect_files(&stage, "", &mut files)
+        .map_err(|error| std::format!("cannot list {}: {error}", stage.display()))?;
     files.sort();
     let mut lines = String::new();
     for file in &files {
-        match sha256(&stage.join(file)) {
-            Ok(hash) => lines.push_str(&std::format!("{hash}  {file}\n")),
-            Err(error) => {
-                eprintln!("cannot hash {file}: {error}");
-                return ExitCode::FAILURE;
-            }
+        let hash = sha256(&stage.join(file))
+            .map_err(|error| std::format!("cannot hash {file}: {error}"))?;
+        lines.push_str(&std::format!("{hash}  {file}\n"));
+    }
+    fs::write(stage.join("SHA256SUMS"), lines)
+        .map_err(|error| std::format!("cannot write SHA256SUMS: {error}"))?;
+    Ok(stage)
+}
+
+/// Build the portable Windows alpha zip under `dist/`.
+fn run_package() -> ExitCode {
+    let root = root();
+    let version = env!("CARGO_PKG_VERSION");
+    let name = package_stage_name(version);
+    let dist = root.join("dist");
+    let stage = match stage_release(&root, version, &name) {
+        Ok(stage) => stage,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
         }
-    }
-    if let Err(error) = fs::write(stage.join("SHA256SUMS"), lines) {
-        eprintln!("cannot write SHA256SUMS: {error}");
-        return ExitCode::FAILURE;
-    }
+    };
 
     let zip = dist.join(std::format!("{name}.zip"));
     let _ = fs::remove_file(&zip);
@@ -399,6 +390,124 @@ No Play Services, no ARM, no Widevine, no audio playback; see docs/limitations.m
                 "cannot run tar: {error}; compress {} yourself",
                 stage.display()
             );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+fn installer_script() -> PathBuf {
+    root().join(INSTALLER_SCRIPT)
+}
+
+fn package_stage_name(version: &str) -> String {
+    std::format!("serapis-{version}-win-x64")
+}
+
+fn installer_output_name(version: &str) -> String {
+    std::format!("{}-setup.exe", package_stage_name(version))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CommandSpec {
+    program: PathBuf,
+    args: Vec<String>,
+}
+
+fn installer_command_spec(
+    makensis: &Path,
+    root: &Path,
+    stage: &Path,
+    version: &str,
+    output: &Path,
+) -> CommandSpec {
+    CommandSpec {
+        program: makensis.to_path_buf(),
+        args: vec![
+            std::format!("/DVERSION={version}"),
+            std::format!("/DSTAGE_DIR={}", stage.display()),
+            std::format!("/DOUT_FILE={}", output.display()),
+            std::format!("/DREPO_ROOT={}", root.display()),
+            root.join(INSTALLER_SCRIPT).display().to_string(),
+        ],
+    }
+}
+
+fn find_makensis() -> Result<PathBuf, String> {
+    if let Some(path) = env::var_os("MAKENSIS").map(PathBuf::from) {
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(std::format!(
+            "MAKENSIS={} does not point to makensis.exe",
+            path.display()
+        ));
+    }
+    if let Ok(output) = Command::new("makensis").arg("/VERSION").output() {
+        if output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .starts_with('v')
+        {
+            return Ok(PathBuf::from("makensis"));
+        }
+    }
+    for variable in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(base) = env::var_os(variable) {
+            let candidate = PathBuf::from(base).join("NSIS").join("makensis.exe");
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err("makensis not found; install pinned NSIS 3.x or set MAKENSIS to makensis.exe, then rerun `cargo xtask installer`".to_owned())
+}
+
+/// Build the per-user Windows installer under `dist/` from the shared package stage.
+fn run_installer() -> ExitCode {
+    let makensis = match find_makensis() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let root = root();
+    let version = env!("CARGO_PKG_VERSION");
+    let name = package_stage_name(version);
+    let output = root.join("dist").join(installer_output_name(version));
+    let stage = match stage_release(&root, version, &name) {
+        Ok(stage) => stage,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let spec = installer_command_spec(&makensis, &root, &stage, version, &output);
+    let _ = fs::remove_file(&output);
+    println!("$ {} {}", spec.program.display(), spec.args.join(" "));
+    match Command::new(&spec.program)
+        .args(&spec.args)
+        .current_dir(&root)
+        .status()
+    {
+        Ok(status) if status.success() && output.is_file() => {
+            println!("built {}", output.display());
+            ExitCode::SUCCESS
+        }
+        Ok(status) if status.success() => {
+            eprintln!(
+                "makensis succeeded but {} was not written",
+                output.display()
+            );
+            ExitCode::FAILURE
+        }
+        Ok(status) => {
+            eprintln!("makensis exited {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("cannot run makensis: {error}");
             ExitCode::FAILURE
         }
     }
@@ -459,7 +568,10 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use super::{collect_files, missing_package_files, required_package_files};
+    use super::{
+        collect_files, installer_command_spec, installer_output_name, installer_script,
+        missing_package_files, required_package_files,
+    };
 
     struct TempStage(PathBuf);
 
@@ -534,5 +646,148 @@ mod tests {
             missing_package_files(&stage.0),
             vec!["serapis-shell.exe".to_owned()]
         );
+    }
+
+    fn read_serapis_nsi() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("tools/windows/serapis.nsi");
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    }
+
+    #[test]
+    fn installer_output_name_is_the_setup_exe_beside_the_zip() {
+        assert_eq!(
+            installer_output_name("0.2.0-alpha"),
+            "serapis-0.2.0-alpha-win-x64-setup.exe"
+        );
+    }
+
+    #[test]
+    fn installer_command_spec_passes_stage_version_and_output_to_makensis() {
+        let root = std::path::Path::new("repo-root");
+        let stage = root.join("dist/serapis-0.2.0-alpha-win-x64");
+        let output = root.join("dist/serapis-0.2.0-alpha-win-x64-setup.exe");
+        let spec = installer_command_spec(
+            std::path::Path::new("makensis"),
+            root,
+            &stage,
+            "0.2.0-alpha",
+            &output,
+        );
+        assert_eq!(spec.program, std::path::PathBuf::from("makensis"));
+        assert!(spec.args.contains(&"/DVERSION=0.2.0-alpha".to_owned()));
+        assert!(
+            spec.args
+                .contains(&format!("/DSTAGE_DIR={}", stage.display()))
+        );
+        assert!(
+            spec.args
+                .contains(&format!("/DOUT_FILE={}", output.display()))
+        );
+        assert!(
+            spec.args
+                .contains(&format!("/DREPO_ROOT={}", root.display()))
+        );
+        assert_eq!(
+            spec.args.last().map(String::as_str),
+            Some(
+                root.join("tools/windows/serapis.nsi")
+                    .display()
+                    .to_string()
+                    .as_str()
+            )
+        );
+        assert!(installer_script().ends_with("tools/windows/serapis.nsi"));
+    }
+
+    #[test]
+    fn the_installer_script_is_per_user_and_consumes_the_shared_stage() {
+        let script = read_serapis_nsi();
+        for required in [
+            "RequestExecutionLevel user",
+            "InstallDir \"$LOCALAPPDATA\\Programs\\Serapis\"",
+            "InstallDirRegKey HKCU \"Software\\Serapis\" \"InstallDir\"",
+            "ReadRegStr $0 HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Serapis\" \"InstallLocation\"",
+            "File /r \"${STAGE_DIR}\\*\"",
+            "HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Serapis\"",
+        ] {
+            assert!(script.contains(required), "missing {required:?}");
+        }
+        for line in script.lines() {
+            let code = line.trim_start();
+            if code.starts_with(';') || code.starts_with('#') {
+                continue;
+            }
+            assert!(
+                !code.contains("$PROGRAMFILES") && !code.contains("HKLM"),
+                "installer must stay per-user and touch no HKLM: {line}"
+            );
+            assert!(
+                !code.contains("RequestExecutionLevel admin"),
+                "installer must not request elevation"
+            );
+        }
+    }
+
+    #[test]
+    fn the_installer_preserves_data_and_uninstall_data_is_opt_in() {
+        let script = read_serapis_nsi();
+        assert!(!script.contains("SetOutPath \"$LOCALAPPDATA\\Serapis\""));
+        assert!(
+            !script.contains("Delete \"$LOCALAPPDATA\\Serapis\""),
+            "installer must never delete the data directory"
+        );
+        let removals: Vec<&str> = script
+            .lines()
+            .filter(|line| line.contains("RMDir") && line.contains("$LOCALAPPDATA\\Serapis"))
+            .collect();
+        assert_eq!(removals.len(), 1, "exactly one guarded data removal");
+        assert!(removals[0].contains("RMDir /r \"$LOCALAPPDATA\\Serapis\""));
+        assert!(
+            script.contains("Also remove Serapis data and Android images"),
+            "uninstall checkbox label is missing"
+        );
+        assert!(
+            script.contains("${NSD_SetState} $RemoveDataCheckbox ${BST_UNCHECKED}"),
+            "uninstall checkbox must default to unchecked"
+        );
+        assert!(
+            script.contains("StrCmp $RemoveData \"1\""),
+            "data removal must be guarded by the unchecked-by-default checkbox"
+        );
+    }
+
+    #[test]
+    fn the_installer_creates_the_start_menu_shortcut_with_the_launcher_aumid() {
+        let script = read_serapis_nsi();
+        assert!(script.contains(
+            "CreateShortcut \"$SMPROGRAMS\\Serapis.lnk\" \"$INSTDIR\\serapis-shell.exe\""
+        ));
+        assert!(script.contains("\"Serapis.Launcher\""));
+        assert!(script.contains("set-shortcut-aumid.ps1"));
+    }
+
+    #[test]
+    fn the_apk_association_is_opt_in_hkcu_only_and_does_not_overwrite() {
+        let script = read_serapis_nsi();
+        assert!(
+            script.contains("Section /o "),
+            "the .apk association section must be optional and unchecked by default"
+        );
+        assert!(script.contains("HKCU \"Software\\Classes\\.apk\""));
+        assert!(script.contains("HKCU \"Software\\Classes\\Serapis.APK\\shell\\open\\command\""));
+        assert!(script.contains("--install-apk \"%1\""));
+        assert!(script.contains("ReadRegStr $0 HKCR \".apk\""));
+        assert!(script.contains("Leaving it unchanged") || script.contains("leaving it unchanged"));
+        assert!(script.contains("DeleteRegValue HKCU \"Software\\Classes\\.apk\" \"\""));
+        assert!(script.contains("DeleteRegKey HKCU \"Software\\Classes\\Serapis.APK\""));
+        for deferred in [".apks", ".apkm", ".xapk"] {
+            assert!(
+                !script.contains(deferred),
+                "deferred extension {deferred} present"
+            );
+        }
     }
 }

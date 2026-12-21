@@ -1131,7 +1131,8 @@ pub const MIN_ICON_EDGE: u32 = 32;
 /// Largest icon edge [`set_window_icon`] accepts, in pixels.
 pub const MAX_ICON_EDGE: u32 = 256;
 
-const APP_USER_MODEL_PREFIX: &str = "Serapis.App.";
+const APP_USER_MODEL_PREFIX: &str = "Serapis.";
+const TASK_APP_USER_MODEL_PREFIX: &str = "Serapis.App.";
 const WM_SETICON: Uint = 0x0080;
 const WM_GETICON: Uint = 0x007F;
 const ICON_SMALL: usize = 0;
@@ -1384,7 +1385,7 @@ pub fn task_app_user_model_id(package: &str) -> io::Result<String> {
             "package must not be empty",
         ));
     }
-    let app_id = format!("{APP_USER_MODEL_PREFIX}{package}");
+    let app_id = format!("{TASK_APP_USER_MODEL_PREFIX}{package}");
     validate_app_user_model_id(&app_id)?;
     Ok(app_id)
 }
@@ -1393,6 +1394,7 @@ fn validate_app_user_model_id(app_id: &str) -> io::Result<()> {
     let valid = app_id.len() <= MAX_APP_USER_MODEL_ID
         && app_id.len() > APP_USER_MODEL_PREFIX.len()
         && app_id.starts_with(APP_USER_MODEL_PREFIX)
+        && !app_id.ends_with('.')
         && app_id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
@@ -1402,8 +1404,8 @@ fn validate_app_user_model_id(app_id: &str) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "the AppUserModelID must be {APP_USER_MODEL_PREFIX}<package> with at most \
-                 {MAX_APP_USER_MODEL_ID} characters of [A-Za-z0-9._-]"
+                "the AppUserModelID must start with {APP_USER_MODEL_PREFIX} and not end with a dot, \
+                 with at most {MAX_APP_USER_MODEL_ID} characters of [A-Za-z0-9._-]"
             ),
         ))
     }
@@ -1411,9 +1413,9 @@ fn validate_app_user_model_id(app_id: &str) -> io::Result<()> {
 
 /// Gives `window` its own taskbar identity so Windows stops grouping it with the shell.
 ///
-/// `PKEY_AppUserModel_PreventPinning` is committed before `PKEY_AppUserModel_ID`: once the
-/// explicit id lands the shell can pin or group the window under that identity, so the refusal
-/// has to be in place first.
+/// Task identities (`Serapis.App.<package>`) commit `PKEY_AppUserModel_PreventPinning` before
+/// `PKEY_AppUserModel_ID`, so the guest window cannot be pinned as a separate app; the launcher
+/// identity (`Serapis.Launcher`) stays pinnable so it matches its Start Menu shortcut.
 pub fn set_app_user_model_id(window: isize, app_id: &str) -> io::Result<()> {
     require_window(window)?;
     validate_app_user_model_id(app_id)?;
@@ -1432,17 +1434,19 @@ pub fn set_app_user_model_id(window: isize, app_id: &str) -> io::Result<()> {
     }
     let guard = PropertyStoreGuard::new(store);
 
-    let prevent_pinning = PropVariant {
-        value_type: VT_BOOL,
-        reserved1: 0,
-        reserved2: 0,
-        reserved3: 0,
-        value: PropVariantValue {
-            bool_val: VARIANT_TRUE,
-        },
-    };
-    guard.set_value(&PKEY_APP_USER_MODEL_PREVENT_PINNING, &prevent_pinning)?;
-    guard.commit()?;
+    if app_id.starts_with(TASK_APP_USER_MODEL_PREFIX) {
+        let prevent_pinning = PropVariant {
+            value_type: VT_BOOL,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+            value: PropVariantValue {
+                bool_val: VARIANT_TRUE,
+            },
+        };
+        guard.set_value(&PKEY_APP_USER_MODEL_PREVENT_PINNING, &prevent_pinning)?;
+        guard.commit()?;
+    }
 
     let units: Vec<u16> = app_id.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = units
@@ -1876,9 +1880,11 @@ mod tests {
     #[test]
     fn the_app_user_model_id_validator_enforces_the_prefix_and_charset() {
         assert!(validate_app_user_model_id("Serapis.App.com.example").is_ok());
+        assert!(validate_app_user_model_id("Serapis.Launcher").is_ok());
         for bad in [
             "",
             "Serapis.App.",
+            "Serapis.",
             "Other.App.com.example",
             "Serapis.App.com example",
             "Serapis.App.com/example",

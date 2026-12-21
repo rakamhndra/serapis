@@ -16,6 +16,13 @@ mod imp {
     /// An icon owned by one task window; clear it before that window is destroyed.
     pub type IconHandle = OwnedIcon;
 
+    /// Gives the management window the explicit `Serapis.Launcher` taskbar identity.
+    pub fn set_launcher_app_user_model_id() -> io::Result<()> {
+        let windows = windows_for_process(std::process::id())?;
+        let main = find_unique_by_title(&windows, crate::launcher::LAUNCHER_WINDOW_TITLE)?;
+        win32_set_app_id(main.handle, crate::launcher::LAUNCHER_APP_USER_MODEL_ID)
+    }
+
     pub fn set_window_icon(
         host: isize,
         bgra: &[u8],
@@ -141,6 +148,13 @@ mod imp {
         ))
     }
 
+    pub fn set_launcher_app_user_model_id() -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "launcher taskbar identities are implemented for Windows only",
+        ))
+    }
+
     pub fn guest_windows() -> io::Result<Vec<isize>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -198,5 +212,5 @@ mod imp {
 pub use imp::{
     Attachment, IconHandle, activate_window, attach, clear_window_icon, client_size, focus_child,
     foreground_window, guest_windows, hide_window, resize_child, set_app_user_model_id,
-    set_window_icon,
+    set_launcher_app_user_model_id, set_window_icon,
 };
