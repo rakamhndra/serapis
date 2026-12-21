@@ -36,6 +36,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0024](0024-diagnostics-bundle-contract.md) | Diagnostics bundle contract | Accepted |
 | [0025](0025-guest-image-repack-provenance.md) | Official guest image repack, provenance, and filesystem | Accepted |
 | [0026](0026-per-user-nsis-windows-installer.md) | Per-user NSIS Windows installer | Accepted |
+| [0028](0028-windows-audio-transport.md) | Windows audio reuses crosvm's vhost-user virtio-snd and win_audio; no second transport or unsafe crate | Proposed |
 
 ## Creating a new ADR
 
