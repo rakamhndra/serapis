@@ -8,14 +8,16 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <img alt="Release: v0.2.0-alpha" src="https://img.shields.io/badge/release-v0.2.0--alpha-blueviolet">
+  <img alt="Release: v0.3.0-alpha" src="https://img.shields.io/badge/release-v0.3.0--alpha-blueviolet">
   <img alt="Platforms: Windows, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey">
 </p>
 
 <p align="center">Runs Android apps as native windows on Windows 10/11 and Linux x64, from one codebase.</p>
 
 > [!IMPORTANT]
-> **Project stage: `v0.2.0-alpha`, latest published Windows x64 pre-release (2026-12-20).** The [v0.2.0-alpha release page](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha) ships a portable, unsigned zip with M3 per-app windows complete on Windows/WHPX, hosted by `serapis-shell.exe`, the patched Windows crosvm (`0001`-`0003`), and the bounded `<data-dir>/crosvm.err.log` fix.
+> **Project stage: `v0.3.0-alpha` is prepared on the `release/v0.3.0-alpha` branch (2026-12-21) and is not tagged or published yet.**
+> The [v0.2.0-alpha release page](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha) remains the latest published Windows x64 pre-release (2026-12-20) and ships a portable, unsigned zip with M3 per-app windows complete on Windows/WHPX, hosted by `serapis-shell.exe`, the patched Windows crosvm (`0001`-`0003`), and the bounded `<data-dir>/crosvm.err.log` fix.
+> The prepared `v0.3.0-alpha` package adds the Launcher GUI, diagnostics bundle, desktop image polish, NSIS installer, Windows playback-only audio, and crosvm patch `0004`.
 > It has **Windows playback-only audio**: crosvm's automatic vhost-user `virtio-snd` + `win_audio`/WASAPI path plays 48 kHz stereo S16 PCM, while microphone/capture, volume UI, and device picker are not implemented ([ADR-0028](docs/adr/0028-windows-audio-transport.md)).
 > The alpha also has no Play Services and no ARM, and it needs a WHPX-capable Windows 10 22H2+ or Windows 11 host (with no Python runtime requirement).
 > Start with the [quickstart](docs/alpha/quickstart.md) and read the [limitations](docs/alpha/limitations.md) first.

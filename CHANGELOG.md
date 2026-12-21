@@ -8,13 +8,27 @@ is stable yet, and `-alpha` marks a build that runs but is not supported.
 
 ## [Unreleased]
 
+No unreleased changes yet.
+
+## 0.3.0-alpha - 2026-12-21
+
+Prepared for packaging on `release/v0.3.0-alpha`; not tagged or published yet.
+
 ### Added
 
-- Windows playback-only audio through crosvm's automatic vhost-user `virtio-snd` + `win_audio`/WASAPI path: WHPX `AudioMode::Default` emits no `--virtio-snd` flag, while explicit `AudioMode::Null` is rejected before launch; Linux/KVM keeps `backend=file` and `backend=null` ([ADR-0028](docs/adr/0028-windows-audio-transport.md), [evidence](docs/evidence/2026-12-21-windows-audio-default-path.md)).
+- **Launcher GUI (ADR-0023):** the `egui`/`accesskit` Launcher GUI MVP inside `serapis-shell` ([ADR-0023](docs/adr/0023-launcher-gui-egui-shell.md)).
+- **Diagnostics bundle (ADR-0024):** `serapis logs collect` writes a deterministic stored-ZIP diagnostics bundle with caps, redaction, and a summary ([ADR-0024](docs/adr/0024-diagnostics-bundle-contract.md)).
+- **Windows installer (ADR-0026):** the per-user NSIS 3.10 installer `serapis-*-win-x64-setup.exe`, with the `Serapis.Launcher` AUMID and opt-in HKCU `.apk` association ([ADR-0026](docs/adr/0026-per-user-nsis-windows-installer.md), [evidence](docs/evidence/2026-12-21-windows-nsis-installer.md)).
+- **Windows playback-only audio (ADR-0028, #5):** crosvm's automatic `vhost-user virtio-snd` + `win_audio`/WASAPI path plays 48 kHz stereo S16 PCM; WHPX `AudioMode::Default` emits no `--virtio-snd`, while explicit `AudioMode::Null` is rejected before launch, and Linux/KVM keeps `backend=file`/`backend=null` ([ADR-0028](docs/adr/0028-windows-audio-transport.md), [evidence](docs/evidence/2026-12-21-windows-audio-default-path.md)). Automated evidence verifies guest cards, `AudioTrack` completion, and host WASAPI initialization; human-audible confirmation is pending, and microphone/capture, volume UI, and device picker remain deferred.
 
 ### Changed
 
-- Windows audio moves from unsupported to playback-only (48 kHz stereo S16); microphone/capture, volume UI, and device picker remain deferred, and the automated spike verifies guest cards, `AudioTrack` completion, and host WASAPI initialization without claiming human-audible confirmation ([ADR-0028](docs/adr/0028-windows-audio-transport.md)).
+- **Desktop guest image repack (ADR-0025):** guest repack provenance, deterministic EROFS with `lz4hc,9`, and seven verified safe debloat removals, with median boot reduced by 12.65% ([ADR-0025](docs/adr/0025-guest-image-repack-provenance.md), [evidence](docs/evidence/2026-12-21-guest-repack-desktop.md)).
+- **Windows audio status:** Windows audio moved from unsupported to playback-only; the v0.2.0-alpha no-audio limitation no longer applies ([ADR-0028](docs/adr/0028-windows-audio-transport.md)).
+
+### Fixed
+
+- **Windows `virtio-input` stderr flood (#16):** crosvm patch `0004` treats Windows non-blocking `virtio-input` `WouldBlock` reads as empty reads instead of `EventsReadError` ([evidence](docs/evidence/2026-12-21-issue16-crosvm-virtio-input-stderr.md)).
 
 ## [0.2.0-alpha] - 2026-12-20
 

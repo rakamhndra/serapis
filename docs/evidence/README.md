@@ -70,6 +70,7 @@ that produced them, not a comfortable summary.
 | `2026-12-21-windows-nsis-installer.md` | ADR-0026 | per-user NSIS installer build with NSIS 3.10, PE/SHA-256 check, silent install/upgrade/uninstall smoke with preserved `%LOCALAPPDATA%\Serapis`, shortcut AUMID `Serapis.Launcher`, opt-in `.apk` association guard, and unchanged portable zip hash |
 | `2026-12-21-guest-repack-desktop.md` | ADR-0025 | guest image repack provenance and desktop profile; pre-AVB `lz4hc,9` champion over `lz4hc,12`/`lz4`, seven verified debloat removals, baseline vs candidate boot/memory/app-list/screenshot/crash checks, `debug.sf.nobootanimation=1` rejected, zram inspection, cleanup |
 | `2026-12-21-windows-audio-default-path.md` | ADR-0028 | no audio flag: 16 guest `virtio-snd` cards and 33 `/dev/snd` entries, 240,000-frame 48 kHz stereo S16 `AudioTrack` playback, host `win_audio` WASAPI init on Realtek in 1,055 ms, 0 host underruns and 0 `error receiving events`; audible output not verified; `audio-device-mode=one-global` creates 1 card |
+| `2026-12-21-v0.3.0-alpha-package.md` | v0.3.0-alpha | portable zip 8,691,001 B (`631f4c4a...`) and NSIS setup 6,003,527 B (`fe4bd327...`); 16 checksum entries with 0 mismatches/unlisted; `serapis 0.3.0-alpha`; preflight 13 PASS; silent install/uninstall preserved throwaway data and confirmed `0.3.0-alpha`, shortcut AUMID, and opt-in `.apk` association |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.
