@@ -211,6 +211,7 @@ class ManifestTests(unittest.TestCase):
                 "--rollback", "1780617600",
                 "--partition-size", "955084800",
                 "--partition-offset", "573440",
+                "--source-origin", "local-user-supplied",
             ]
             self.assertEqual(write_manifest.main(), 0)
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -244,6 +245,7 @@ class ManifestTests(unittest.TestCase):
                 "--out", str(out / "artifacts.json"),
                 "--vendor", str(vendor),
                 "--out-dir", str(out),
+                "--source-origin", "local-user-supplied",
             ]
             with self.assertRaises(SystemExit):
                 write_manifest.main()

@@ -15,7 +15,8 @@
 #       --key external/avb/test/data/testkey_rsa4096.pem \
 #       --out /path/to/artifacts \
 #       --salt 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
-#       --rollback 1780617600
+#       --rollback 1780617600 \
+#       --source-origin local-user-supplied
 #
 # Optional:
 #   --work DIR          parent for the scratch tree (default $TMPDIR); needs several times the
@@ -23,17 +24,22 @@
 #   --keep-work         keep the scratch tree for inspection instead of deleting it
 #   --overlay-apk APK   static framework RRO APK installed at
 #                       /product/overlay/SerapisDesktopMode/SerapisDesktopMode.apk
-#
-# The script always repacks product_a into product_new.img from the extracted tree and its
-# product_file_contexts; --overlay-apk installs the RRO APK into that tree before the repack.
+#   --profile FILE      opt-in desktop profile JSON applied to the extracted trees before mkfs
+#   --compression VALUE mkfs.erofs compression: lz4, lz4hc,9 (default), or lz4hc,12
 #   --file-contexts F   SELinux plat_file_contexts; defaults to the one inside the extracted
 #                       system_a and is copied into --out so its hash stays verifiable
+#   --aosp-tag TAG      published AOSP tag; required with --source-origin self-built-aosp
+#   --build-recipe REF  published build recipe commit; required with self-built-aosp
 #   --build-id ID       AOSP CI build id, recorded in artifacts.json
 #   --ci-branch NAME    source branch of the cf-img set, recorded in artifacts.json
 #   --kernel-version V  guest kernel banner, recorded in artifacts.json
 #
-# The provenance flags cannot be recovered from a local image set; the manifest writes null
-# instead of guessing.
+# --source-origin is mandatory: self-built-aosp, local-user-supplied, or aosp-ci-development-only.
+# The optional build-id, branch and kernel fields are recorded when supplied; --source-origin
+# cannot be inferred from a local image set.
+#
+# The script always repacks product_a into product_new.img from the extracted tree and its
+# product_file_contexts; --overlay-apk installs the RRO APK into that tree before the repack.
 #
 # The script leaves `system_new.img`, `vbmeta_system.img` and `artifacts.json` in --out.
 # See tools/m1/README.md for the full procedure and the Windows checklist.
@@ -42,6 +48,8 @@ set -euo pipefail
 # Every mode in the copied tree is part of the artifact, so the host umask must not decide it.
 # A build host whose umask cleared the "other" bits produced a 0754 directory here, and
 # system_server (uid 1000) could not traverse it to install the agent APK.
+export LC_ALL=C
+export TZ=UTC
 umask 022
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -50,14 +58,18 @@ LP_TOOL="$REPO_ROOT/tools/m1/lp_tool.py"
 VENDOR=""
 APK=""
 OVERLAY_APK=""
+PROFILE=""
 KEY=""
 OUT=""
 SALT=""
 SELINUX_CONTEXTS=""
 WORK=""
 KEEP_WORK=0
-# Provenance of the guest image set. Optional, because a local AOSP extract may not carry them;
-# the manifest writes null instead of guessing.
+# Provenance of the guest image set. Required; the manifest computes distribution_eligible
+# only for self-built-aosp with a published AOSP tag and build recipe.
+SOURCE_ORIGIN=""
+AOSP_TAG=""
+BUILD_RECIPE=""
 BUILD_ID=""
 CI_BRANCH=""
 KERNEL_VERSION=""
@@ -92,12 +104,17 @@ while [ $# -gt 0 ]; do
         --vendor) needs_value "$@"; VENDOR="$2"; shift 2 ;;
         --apk) needs_value "$@"; APK="$2"; shift 2 ;;
         --overlay-apk) needs_value "$@"; OVERLAY_APK="$2"; shift 2 ;;
+        --profile) needs_value "$@"; PROFILE="$2"; shift 2 ;;
         --key) needs_value "$@"; KEY="$2"; shift 2 ;;
         --out) needs_value "$@"; OUT="$2"; shift 2 ;;
         --salt) needs_value "$@"; SALT="$2"; shift 2 ;;
         --rollback) needs_value "$@"; ROLLBACK="$2"; shift 2 ;;
         --file-contexts) needs_value "$@"; SELINUX_CONTEXTS="$2"; shift 2 ;;
         --work) needs_value "$@"; WORK="$2"; shift 2 ;;
+        --compression) needs_value "$@"; COMPRESSION="$2"; shift 2 ;;
+        --source-origin) needs_value "$@"; SOURCE_ORIGIN="$2"; shift 2 ;;
+        --aosp-tag) needs_value "$@"; AOSP_TAG="$2"; shift 2 ;;
+        --build-recipe) needs_value "$@"; BUILD_RECIPE="$2"; shift 2 ;;
         --build-id) needs_value "$@"; BUILD_ID="$2"; shift 2 ;;
         --ci-branch) needs_value "$@"; CI_BRANCH="$2"; shift 2 ;;
         --kernel-version) needs_value "$@"; KERNEL_VERSION="$2"; shift 2 ;;
@@ -114,6 +131,22 @@ done
 [ -n "$OUT" ] || die "--out is required"
 [ -n "$SALT" ] || die "--salt is required; a random salt makes the image non-reproducible"
 [ -n "$ROLLBACK" ] || die "--rollback is required (see 'avbtool info_image')"
+[ -n "$SOURCE_ORIGIN" ] || die "--source-origin is required (self-built-aosp, local-user-supplied, or aosp-ci-development-only)"
+case "$SOURCE_ORIGIN" in
+    self-built-aosp)
+        [ -n "$AOSP_TAG" ] || die "--source-origin self-built-aosp requires --aosp-tag"
+        [ -n "$BUILD_RECIPE" ] || die "--source-origin self-built-aosp requires --build-recipe"
+        ;;
+    local-user-supplied|aosp-ci-development-only) : ;;
+    *) die "--source-origin must be self-built-aosp, local-user-supplied, or aosp-ci-development-only" ;;
+esac
+case "$COMPRESSION" in
+    lz4|lz4hc,9|lz4hc,12) : ;;
+    *) die "--compression must be lz4, lz4hc,9, or lz4hc,12" ;;
+esac
+if [ -n "$PROFILE" ]; then
+    [ -f "$PROFILE" ] || die "no profile at $PROFILE"
+fi
 
 [ "$(id -u)" -eq 0 ] || die "run as root: mkfs.erofs keeps file owners only then"
 command -v mkfs.erofs >/dev/null || die "mkfs.erofs not found (install erofs-utils)"
@@ -128,10 +161,15 @@ fi
 
 # The script's own helpers: a partial checkout should fail here, not on an arbitrary later step.
 for helper in "$LP_TOOL" "$REPO_ROOT/tools/m1/expand_super.py" \
-              "$REPO_ROOT/tools/m1/write_manifest.py" "$REPO_ROOT/tools/m1/serapis-hvc.rc" \
+              "$REPO_ROOT/tools/m1/write_manifest.py" "$REPO_ROOT/tools/m1/image_profile.py" \
+              "$REPO_ROOT/tools/m1/serapis-hvc.rc" \
               "$REPO_ROOT/tools/m1/privapp-permissions-serapis.xml"; do
     [ -f "$helper" ] || die "missing helper: $helper"
 done
+if [ -n "$PROFILE" ]; then
+    python3 "$REPO_ROOT/tools/m1/image_profile.py" validate --profile "$PROFILE" >/dev/null ||
+        die "profile $PROFILE is invalid (run image_profile.py validate for details)"
+fi
 
 # `-T 0 --all-time -U clear` are the reproducibility contract; an older erofs-utils accepts the
 # command line but does not honour it, so probe the flags before the expensive extraction.
@@ -344,6 +382,17 @@ if [ -z "$SELINUX_CONTEXTS" ]; then
 fi
 [ -f "$SELINUX_CONTEXTS" ] || die "no SELinux file contexts at $SELINUX_CONTEXTS"
 
+PROFILE_ARGS=()
+if [ -n "$PROFILE" ]; then
+    info "== apply the desktop image profile"
+    python3 "$REPO_ROOT/tools/m1/image_profile.py" apply \
+        --profile "$PROFILE" \
+        --system-root "$WORK/system_root" \
+        --product-root "$WORK/product_root" \
+        --report "$WORK/profile-report.json"
+    PROFILE_ARGS+=(--profile "$PROFILE" --profile-report "$WORK/profile-report.json")
+fi
+
 info "== 5/6 build a deterministic erofs image"
 # Reproducible flags, from erofs-utils `mkfs.erofs.1`:
 #   -T 0          a fixed UNIX timestamp instead of each source file's mtime
@@ -444,6 +493,8 @@ info "== manifest"
 # them in an array instead of `${VAR:+--flag "$VAR"}`, whose inner quotes are removed by the
 # expansion and then word-split again.
 PROVENANCE=()
+[ -n "$AOSP_TAG" ] && PROVENANCE+=(--aosp-tag "$AOSP_TAG")
+[ -n "$BUILD_RECIPE" ] && PROVENANCE+=(--build-recipe "$BUILD_RECIPE")
 [ -n "$BUILD_ID" ] && PROVENANCE+=(--build-id "$BUILD_ID")
 [ -n "$CI_BRANCH" ] && PROVENANCE+=(--ci-branch "$CI_BRANCH")
 [ -n "$KERNEL_VERSION" ] && PROVENANCE+=(--kernel-version "$KERNEL_VERSION")
@@ -454,6 +505,7 @@ python3 "$REPO_ROOT/tools/m1/write_manifest.py" \
     --out "$OUT/artifacts.json" \
     --vendor "$VENDOR" \
     --out-dir "$OUT" \
+    --source-origin "$SOURCE_ORIGIN" \
     --salt "$SALT" \
     --rollback "$ROLLBACK" \
     --partition-size "$PARTITION_SIZE" \
@@ -470,7 +522,8 @@ python3 "$REPO_ROOT/tools/m1/write_manifest.py" \
     --mtime "$FIXED_MTIME" \
     --uuid "$FIXED_UUID" \
     "${PROVENANCE[@]}" \
-    "${OVERLAY_ARGS[@]}"
+    "${OVERLAY_ARGS[@]}" \
+    "${PROFILE_ARGS[@]}"
 
 info "done: $OUT"
 ls -l "$OUT"

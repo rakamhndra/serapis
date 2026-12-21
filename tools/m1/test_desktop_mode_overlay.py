@@ -53,6 +53,20 @@ class OverlaySource(unittest.TestCase):
             self.assertNotIn("\r", text)
 
 
+class ProfileProtection(unittest.TestCase):
+    def test_profile_denies_the_injected_overlay_and_agent_paths(self):
+        import json
+
+        profile = json.loads((HERE / "desktop-profile.json").read_text(encoding="utf-8"))
+        for path in (
+            PRODUCT_OVERLAY_DIR.replace("$WORK/", ""),
+            "system_root/system/priv-app/SerapisAgent",
+            "system_root/system/etc/init/serapis-hvc.rc",
+            "system_root/system/etc/permissions/privapp-permissions-serapis.xml",
+        ):
+            self.assertIn(path, profile["deny_paths"])
+
+
 class ScriptInjection(unittest.TestCase):
     def setUp(self):
         self.script = SCRIPT.read_text(encoding="utf-8")

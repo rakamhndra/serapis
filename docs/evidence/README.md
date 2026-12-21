@@ -68,6 +68,7 @@ that produced them, not a comfortable summary.
 | `2026-12-20-v0.2.0-alpha-package.md` | v0.2.0-alpha | portable zip package verification: `serapis-shell.exe` included, 16 checksummed files with 0 mismatches, `serapis 0.2.0-alpha`, packaged crosvm self-check, preflight 13 PASS/0 FAIL/0 WARN, and cleanup of the unpack directory |
 | `2026-12-21-issue16-crosvm-virtio-input-stderr.md` | issue #16 | crosvm patch `0004` treats Windows non-blocking `virtio-input` `WouldBlock` reads as empty reads; focused tests pass; 60-second smoke has 0 `error receiving events` lines, 23,952 B `crosvm.err.log`, keyguard swipe unlocks, Settings displays, pristine disk unchanged |
 | `2026-12-21-windows-nsis-installer.md` | ADR-0026 | per-user NSIS installer build with NSIS 3.10, PE/SHA-256 check, silent install/upgrade/uninstall smoke with preserved `%LOCALAPPDATA%\Serapis`, shortcut AUMID `Serapis.Launcher`, opt-in `.apk` association guard, and unchanged portable zip hash |
+| `2026-12-21-guest-repack-desktop.md` | ADR-0025 | guest image repack provenance and opt-in desktop profile guard rails; baseline M3 artifact sizes, profile validation, 104 unit tests, runtime spike deferred |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.

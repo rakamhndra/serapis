@@ -103,9 +103,24 @@ with a message naming both versions.
   and build scripts.
 - Third-party AOSP CI artifacts are not used for distribution. Their redistribution status is
   not stated explicitly; until that is clear, they may only be used for local development.
+  Do not copy another project's Google CI Cuttlefish provenance model into the official channel.
 - Google-signed images (`google_apis`, `google_apis_playstore` variants) never enter the
   official channel.
 - GApps are never distributed in any form, including as a "sample".
+
+## 6. Repack provenance manifest
+
+`tools/m1/write_manifest.py` requires `--source-origin` and records a `provenance` object in
+`artifacts.json`:
+
+- `self-built-aosp` requires `--aosp-tag` and `--build-recipe`, and is the only origin with
+  `distribution_eligible: true`.
+- `local-user-supplied` and `aosp-ci-development-only` are valid for local testing and stay
+  non-distributable.
+- The AOSP testkey is for local development only; an official channel image requires
+  project-approved signing material outside this repository.
+- The desktop debloat profile is opt-in via `--profile`; when used, `artifacts.json` records the
+  profile SHA-256, removed/missing/skipped paths, and tuning metadata.
 
 ## 6. Sources
 

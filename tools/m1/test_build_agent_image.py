@@ -158,6 +158,41 @@ class BuildAgentImagePermissions(unittest.TestCase):
         self.assertIn("--overlay-apk", self.text)
 
 
+class DeterministicRepackContract(unittest.TestCase):
+    def setUp(self):
+        self.text = SCRIPT.read_text(encoding="utf-8")
+
+    def test_deterministic_environment_is_pinned(self):
+        self.assertIn("export LC_ALL=C", self.text)
+        self.assertIn("export TZ=UTC", self.text)
+        self.assertIn('umask 022', self.text)
+
+    def test_compression_selector_accepts_only_approved_values(self):
+        self.assertIn('COMPRESSION="lz4hc,9"', self.text)
+        self.assertIn("--compression)", self.text)
+        self.assertRegex(self.text, r"lz4\|lz4hc,9\|lz4hc,12")
+
+    def test_profile_is_optional_and_runs_between_injection_and_mkfs_erofs(self):
+        self.assertIn('PROFILE=""', self.text)
+        self.assertIn("--profile)", self.text)
+        self.assertIn('[ -n "$PROFILE" ]', self.text)
+        self.assertIn('image_profile.py" apply', self.text)
+        injection = self.text.index('install -D -m 0644 "$OVERLAY_APK"')
+        apply_profile = self.text.index('image_profile.py" apply')
+        mkfs = self.text.index('mkfs.erofs -b "$BLOCK_SIZE"')
+        self.assertLess(injection, apply_profile)
+        self.assertLess(apply_profile, mkfs)
+
+    def test_provenance_origin_flags_are_required_and_forwarded(self):
+        self.assertIn('SOURCE_ORIGIN=""', self.text)
+        self.assertIn("--source-origin)", self.text)
+        self.assertIn('[ -n "$SOURCE_ORIGIN" ]', self.text)
+        self.assertIn("self-built-aosp", self.text)
+        self.assertIn("--aosp-tag", self.text)
+        self.assertIn("--build-recipe", self.text)
+        self.assertIn('--source-origin "$SOURCE_ORIGIN"', self.text)
+
+
 class TheCheckerItself(unittest.TestCase):
     """A guard rail that cannot fail is not a guard rail, so feed it the shape of the old bug."""
 

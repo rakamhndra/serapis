@@ -7,6 +7,9 @@ verified before it is trusted.
 
 Usage:
     python3 tools/m1/write_manifest.py --out artifacts.json --vendor cf-img --out-dir .
+        --source-origin {self-built-aosp,local-user-supplied,aosp-ci-development-only}
+        [--aosp-tag TAG] [--build-recipe REF]
+        [--profile FILE --profile-report JSON]
         [--salt HEX] [--rollback N] [--partition-size BYTES] [--partition-offset SECTOR]
         [--label system] [--mtime 0] [--uuid U] [--build-id ID] [--ci-branch BRANCH]
         [--kernel-version VER]
@@ -27,6 +30,12 @@ from pathlib import Path
 # Files the Linux step produces. Their hashes go into the manifest; the Windows step refuses to
 # write anything if a downloaded copy does not match.
 ARTIFACTS = ("system_new.img", "vbmeta_system.img")
+SOURCE_ORIGINS = (
+    "self-built-aosp",
+    "local-user-supplied",
+    "aosp-ci-development-only",
+)
+MKFS_ENVIRONMENT = {"LC_ALL": "C", "TZ": "UTC", "umask": "022"}
 
 
 def sha256(path: Path) -> str:
@@ -145,7 +154,25 @@ def main() -> int:
                         help="the AOSP CI branch, e.g. aosp-android-latest-release")
     parser.add_argument("--kernel-version", default=None,
                         help="the guest kernel banner; read from the vendor set when omitted")
+    parser.add_argument("--source-origin", choices=SOURCE_ORIGINS, required=True,
+                        help="where the input image set came from; only self-built-aosp is distributable")
+    parser.add_argument("--aosp-tag", default=None,
+                        help="published AOSP tag; required for self-built-aosp")
+    parser.add_argument("--build-recipe", default=None,
+                        help="published build recipe reference; required for self-built-aosp")
+    parser.add_argument("--profile", type=Path, default=None,
+                        help="the desktop profile JSON applied during the Linux repack")
+    parser.add_argument("--profile-report", type=Path, default=None,
+                        help="the JSON report produced by image_profile.py apply")
     args = parser.parse_args()
+
+    if args.source_origin == "self-built-aosp":
+        if not args.aosp_tag or not args.build_recipe:
+            raise SystemExit(
+                "--source-origin self-built-aosp requires --aosp-tag and --build-recipe"
+            )
+    distribution_eligible = args.source_origin == "self-built-aosp"
+
 
     artifacts = {}
     for name in ARTIFACTS:
@@ -188,6 +215,47 @@ def main() -> int:
 
     facts = build_facts(args.vendor, args.build_id, args.ci_branch, args.kernel_version)
 
+    image_profile = None
+    if args.profile is not None or args.profile_report is not None:
+        if args.profile is None or args.profile_report is None:
+            raise SystemExit("--profile and --profile-report must be given together")
+        if not args.profile.is_file():
+            raise SystemExit(f"missing profile: {args.profile}")
+        if not args.profile_report.is_file():
+            raise SystemExit(f"missing profile report: {args.profile_report}")
+        try:
+            profile_data = json.loads(args.profile.read_text(encoding="utf-8"))
+            report = json.loads(args.profile_report.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+            raise SystemExit(f"profile or profile report is not valid JSON: {exc}")
+        if not isinstance(profile_data, dict):
+            raise SystemExit(f"{args.profile} is not a JSON object")
+        if not isinstance(report, dict):
+            raise SystemExit(f"{args.profile_report} is not a JSON object")
+        for field in ("removed", "missing", "skipped"):
+            if not isinstance(report.get(field), list):
+                raise SystemExit(
+                    f"{args.profile_report} has no {field} list"
+                )
+        tuning = profile_data.get("tuning")
+        if not isinstance(tuning, dict):
+            raise SystemExit(f"{args.profile} has no tuning object")
+        if report.get("profile") not in (None, profile_data.get("profile")):
+            raise SystemExit(
+                f"{args.profile_report} was produced by profile {report.get('profile')!r}, "
+                f"not {profile_data.get('profile')!r}"
+            )
+        image_profile = {
+            "path": args.profile.name,
+            "bytes": args.profile.stat().st_size,
+            "sha256": sha256(args.profile),
+            "removed": report["removed"],
+            "missing": report["missing"],
+            "skipped": report["skipped"],
+            "applied_properties": report.get("applied_properties", []),
+            "tuning": tuning,
+        }
+
     determinism = {
         # Reproducible flags passed to mkfs.erofs. A rebuild must use the same values.
         "mkfs_erofs": {
@@ -197,6 +265,7 @@ def main() -> int:
             "label": args.label,
             "block_size": args.block_size,
             "compression": args.compression,
+            "environment": MKFS_ENVIRONMENT,
         },
         # avbtool's salt defaults to /dev/urandom, so it has to be pinned here.
         "avbtool": {"salt": args.salt, "rollback_index": args.rollback},
@@ -227,6 +296,13 @@ def main() -> int:
             "kernel_version": facts["kernel_version"],
             "android_info": read_build_info(args.vendor),
         },
+        "provenance": {
+            "source_origin": args.source_origin,
+            "aosp_tag": args.aosp_tag,
+            "build_recipe": args.build_recipe,
+            "distribution_eligible": distribution_eligible,
+        },
+        "image_profile": image_profile,
         "inputs": inputs,
         "agent_payload": payload,
         "artifacts": artifacts,
