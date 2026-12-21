@@ -271,7 +271,11 @@ class ProvenanceTests(unittest.TestCase):
             self.assertEqual(recorded["skipped"][0]["reason"], "symlink")
             self.assertEqual(
                 recorded["tuning"]["properties"],
-                {"debug.sf.nobootanimation": "1"},
+                {},
+            )
+            self.assertEqual(
+                recorded["tuning"]["inspect_only"],
+                ["zram", "ro.lmk.*"],
             )
             determinism = manifest["determinism"]["mkfs_erofs"]
             self.assertEqual(determinism["compression"], "lz4hc,12")

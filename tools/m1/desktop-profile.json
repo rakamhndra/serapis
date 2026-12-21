@@ -25,12 +25,39 @@
     "system_root/system/etc/permissions/privapp-permissions-serapis.xml",
     "product_root/overlay/SerapisDesktopMode"
   ],
-  "remove": [],
+  "remove": [
+    {
+      "package": "com.android.dreams.basic",
+      "paths": ["system_root/system/app/BasicDreams"]
+    },
+    {
+      "package": "com.android.printspooler",
+      "paths": ["system_root/system/app/PrintSpooler"]
+    },
+    {
+      "package": "com.android.printservice.recommendation",
+      "paths": ["system_root/system/app/PrintRecommendationService"]
+    },
+    {
+      "package": "com.android.wallpaperbackup",
+      "paths": ["system_root/system/app/WallpaperBackup"]
+    },
+    {
+      "package": "com.android.bips",
+      "paths": ["system_root/system/priv-app/BuiltInPrintService"]
+    },
+    {
+      "package": "com.android.wallpaper.livepicker",
+      "paths": ["system_root/system/priv-app/LiveWallpapersPicker"]
+    },
+    {
+      "package": "com.android.dreams.phototable",
+      "paths": ["product_root/app/PhotoTable"]
+    }
+  ],
   "remove_apex": [],
   "tuning": {
-    "properties": {
-      "debug.sf.nobootanimation": "1"
-    },
+    "properties": {},
     "inspect_only": [
       "zram",
       "ro.lmk.*"
