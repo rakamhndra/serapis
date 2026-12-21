@@ -138,7 +138,8 @@ impl fmt::Display for GpuMode {
     }
 }
 
-/// The audio device the guest sees. `Null` is the CI sink; `Default` is the Linux backend.
+/// The audio device the guest sees. `Null` is the CI sink on Linux; `Default` is the Linux
+/// backend and, on WHPX, selects crosvm's automatic vhost-user `virtio-snd` path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioMode {
     Default,
@@ -146,8 +147,9 @@ pub enum AudioMode {
 }
 
 impl AudioMode {
-    /// The `backend=` value the pinned crosvm accepts. `cras` is rejected on a default
-    /// build (`docs/reference/crosvm-flags.md` §2), so `Default` uses `file`.
+    /// The crosvm `--virtio-snd backend=` value. `cras` is rejected on a default build
+    /// (`docs/reference/crosvm-flags.md` §2), so `Default` uses `file`. WHPX `Default` does not
+    /// emit this flag; it uses crosvm's automatic vhost-user sound device (ADR-0028).
     pub fn backend(self) -> &'static str {
         match self {
             AudioMode::Default => "file",
@@ -228,13 +230,9 @@ pub enum Violation {
     /// init and has no display presenter
     /// ([ADR-0007](../../../docs/adr/0007-window-ownership.md)).
     GpuHostNeedsPresenter,
-    /// Run this spec somewhere that can represent the requested audio: the pinned crosvm refuses
-    /// `--virtio-snd` on Windows, and the guest's card state after `virtio_snd.ko` loads is not
-    /// established ([ADR-0015](../../../docs/adr/0015-windows-audio.md)).
-    ///
-    /// Known gap: the check below fires for `AudioMode::Default` only. `Null` reaches the same
-    /// refusal (measured with `backend=null`), so `validate()` does not catch it and crosvm aborts
-    /// before the kernel loads. Widening it is a behaviour change left for a separate decision.
+    /// Explicit audio backend selection is Unix-only: WHPX `Default` uses crosvm's automatic
+    /// vhost-user `virtio-snd` path, while explicit `Null` cannot be selected on Windows
+    /// ([ADR-0028](../../../docs/adr/0028-windows-audio-transport.md)).
     AudioNeedsUnix,
     /// `--x-display` is Linux-only (`crosvm-flags.md` section 6).
     XDisplayNeedsUnix,
@@ -283,8 +281,9 @@ impl fmt::Display for Violation {
                  with a presenter (ADR-0007)",
             ),
             Violation::AudioNeedsUnix => f.write_str(
-                "audio cannot start on Windows/WHPX: the pinned crosvm refuses --virtio-snd there, \
-                 and Windows audio is unsupported in this alpha (ADR-0015)",
+                "explicit audio backends cannot be selected on Windows/WHPX: Default uses \
+                 crosvm's automatic vhost-user virtio-snd path, and Null is unsupported \
+                 (ADR-0028)",
             ),
             Violation::XDisplayNeedsUnix => f.write_str(
                 "--x-display exists only in Linux/Android crosvm builds; run this spec on a Unix host",
@@ -337,7 +336,9 @@ pub struct LaunchSpec {
     pub disable_sandbox: bool,
     pub shared_dir: Option<PathBuf>,
     pub net: NetMode,
-    /// `--virtio-snd` when set. `Null` is the CI sink; `Default` is the Linux backend.
+    /// `--virtio-snd` when set on Unix. `Null` is the CI sink; `Default` is the Linux backend.
+    /// On WHPX `Default` uses crosvm's automatic vhost-user sound device and emits no flag;
+    /// explicit `Null` is rejected.
     pub audio: Option<AudioMode>,
     /// Capture the keyboard and the mouse from crosvm's display window
     /// (`--display-window-keyboard`, `--display-window-mouse`), plus one multi-touch device per
@@ -398,7 +399,8 @@ impl LaunchSpec {
         self
     }
 
-    /// Adds `--virtio-snd`. `Null` is the CI sink; `Default` is the Linux backend.
+    /// Select audio. `Null` is the Linux CI sink; `Default` is the Linux backend and the WHPX
+    /// automatic virtual sound path.
     pub fn audio(mut self, mode: AudioMode) -> Self {
         self.audio = Some(mode);
         self
@@ -468,10 +470,9 @@ impl LaunchSpec {
             out.push(Violation::GpuHostNeedsPresenter);
         }
 
-        // The pinned crosvm refuses `--virtio-snd` on Windows, so audio cannot be launched there
-        // (ADR-0015). This gate covers `Default` only; `Null` is not caught and fails later in
-        // crosvm. Widening it is a behaviour change and is not part of this documentation commit.
-        if self.backend == Backend::Whpx && self.audio == Some(AudioMode::Default) {
+        // WHPX Default relies on crosvm's automatic vhost-user sound device; explicit `--virtio-snd`
+        // backends are not selectable there, so reject Null before crosvm aborts (ADR-0028).
+        if self.backend == Backend::Whpx && self.audio == Some(AudioMode::Null) {
             out.push(Violation::AudioNeedsUnix);
         }
 
@@ -586,8 +587,12 @@ impl LaunchSpec {
             }
         }
         if let Some(mode) = self.audio {
-            args.push("--virtio-snd".into());
-            args.push(format!("backend={}", mode.backend()).into());
+            // WHPX already has crosvm's automatic vhost-user sound device; never send the
+            // unsupported in-process `--virtio-snd` flag there (ADR-0028).
+            if self.backend != Backend::Whpx {
+                args.push("--virtio-snd".into());
+                args.push(format!("backend={}", mode.backend()).into());
+            }
         }
         // `--shared-dir` only exists in Linux/Android builds.
         if self.backend == Backend::Kvm {

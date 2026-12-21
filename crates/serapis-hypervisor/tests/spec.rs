@@ -457,18 +457,51 @@ fn no_audio_flag_without_an_audio_mode() {
 }
 
 #[test]
-fn default_audio_is_rejected_on_whpx_but_the_null_sink_is_not() {
-    let mut whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
-    whpx = whpx.audio(AudioMode::Default);
+fn whpx_default_audio_uses_auto_snd_without_flag() {
+    let whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone")
+        .audio(AudioMode::Default);
+    let argv = whpx.argv_display();
     assert!(
-        whpx.validate().contains(&Violation::AudioNeedsUnix),
-        "Windows audio is v1.5: {:?}",
+        !argv.iter().any(|arg| arg == "--virtio-snd"),
+        "WHPX Default relies on crosvm's automatic sound device: {argv:?}"
+    );
+    assert!(
+        !whpx.validate().contains(&Violation::AudioNeedsUnix),
+        "WHPX Default must not produce the explicit-backend violation: {:?}",
         whpx.validate()
     );
+}
 
-    let mut null = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone");
-    null = null.audio(AudioMode::Null);
-    assert!(!null.validate().contains(&Violation::AudioNeedsUnix));
+#[test]
+fn whpx_null_audio_is_rejected_before_launch() {
+    let whpx = LaunchSpec::headless_m0(Backend::Whpx, Path::new(r"C:\run"), 3072, "phone")
+        .audio(AudioMode::Null);
+    assert!(
+        whpx.validate().contains(&Violation::AudioNeedsUnix),
+        "explicit Null must be refused before crosvm starts: {:?}",
+        whpx.validate()
+    );
+    assert!(
+        !whpx.argv_display().iter().any(|arg| arg == "--virtio-snd"),
+        "no --virtio-snd flag may be emitted on WHPX"
+    );
+}
+
+#[test]
+fn kvm_audio_modes_keep_virtio_snd() {
+    for (mode, expected) in [
+        (AudioMode::Default, "backend=file"),
+        (AudioMode::Null, "backend=null"),
+    ] {
+        let spec = spec().audio(mode);
+        assert!(spec.validate().is_empty(), "{:?}", spec.validate());
+        let argv = spec.argv_display();
+        assert_eq!(
+            value_after(&argv, "--virtio-snd").map(String::as_str),
+            Some(expected),
+            "{mode:?} must keep the Linux backend"
+        );
+    }
 }
 
 #[test]
@@ -677,7 +710,7 @@ fn every_violation_renders_a_user_message() {
 #[test]
 fn the_audio_violation_explains_the_windows_refusal() {
     let message = Violation::AudioNeedsUnix.to_string();
-    for needle in ["Windows", "--virtio-snd", "ADR-0015"] {
+    for needle in ["Windows", "automatic", "Null", "unsupported", "ADR-0028"] {
         assert!(message.contains(needle), "{message}");
     }
 }

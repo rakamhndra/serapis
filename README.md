@@ -16,7 +16,7 @@
 
 > [!IMPORTANT]
 > **Project stage: `v0.2.0-alpha`, latest published Windows x64 pre-release (2026-12-20).** The [v0.2.0-alpha release page](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha) ships a portable, unsigned zip with M3 per-app windows complete on Windows/WHPX, hosted by `serapis-shell.exe`, the patched Windows crosvm (`0001`-`0003`), and the bounded `<data-dir>/crosvm.err.log` fix.
-> It has **no audio**: the pinned crosvm refuses `--virtio-snd` on Windows, so no host audio device is created and nothing reaches the host speakers ([ADR-0015](docs/adr/0015-windows-audio.md)).
+> It has **Windows playback-only audio**: crosvm's automatic vhost-user `virtio-snd` + `win_audio`/WASAPI path plays 48 kHz stereo S16 PCM, while microphone/capture, volume UI, and device picker are not implemented ([ADR-0028](docs/adr/0028-windows-audio-transport.md)).
 > The alpha also has no Play Services and no ARM, and it needs a WHPX-capable Windows 10 22H2+ or Windows 11 host (with no Python runtime requirement).
 > Start with the [quickstart](docs/alpha/quickstart.md) and read the [limitations](docs/alpha/limitations.md) first.
 >
@@ -92,7 +92,7 @@ is the integration layer: windows, input, audio, files, network, and lifecycle m
 | **VM Supervisor** | wraps crosvm; the hypervisor backend is swappable (KVM / WHPX / QEMU) |
 | **Guest Agent** | a system app inside AOSP; launch, resize, clipboard, intents |
 | **gfxstream** | renders the guest straight to the host GPU, with no video encode |
-| **virtio-fs / snd / input / NAT** | files (`virtio-fs`, Linux only on the pinned crosvm), audio (`--virtio-snd` on Linux; on Windows the flag is refused, so no host audio device exists, [ADR-0015](docs/adr/0015-windows-audio.md)), input, network (decided in M0) |
+| **virtio-fs / snd / input / NAT** | files (`virtio-fs`, Linux only on the pinned crosvm), audio (Linux: `--virtio-snd` backend; Windows: crosvm's automatic vhost-user `virtio-snd` + `win_audio`/WASAPI playback only, [ADR-0028](docs/adr/0028-windows-audio-transport.md)), input, network (decided in M0) |
 | **hvc0-hvc4** | virtio-console channels: kernel log, logcat, RPC, events (twenty ports in total, [ADR-0010](docs/adr/0010-console-port-layout.md)) |
 
 The control channel uses a multiplexed virtio-console rather than vsock. vsock in crosvm

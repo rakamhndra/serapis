@@ -1,7 +1,7 @@
 # 0015 - No audio flag is sent on Windows; the guest's card state is not established
 
 - **Date:** 2026-12-09
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0028](0028-windows-audio-transport.md)
 - **Amends:** the audio row of [0013](0013-windows-first-v0.1.0-alpha.md) ("Windows audio is v1.5")
 - **Related:** [0004](0004-hvc-control-channel.md), [0012](0012-rpc-wire-format.md), the
   [crosvm flag reference](../reference/crosvm-flags.md), the

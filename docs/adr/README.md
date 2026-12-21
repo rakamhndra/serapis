@@ -24,7 +24,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0012](0012-rpc-wire-format.md) | RPC wire format over `hvc3` | Accepted |
 | [0013](0013-windows-first-v0.1.0-alpha.md) | Windows is the v0.1.0-alpha target | Accepted |
 | [0014](0014-windows-transport.md) | Windows transport: named pipes and loopback TCP | Accepted (2026-12-07); one-frame Windows round trip passes |
-| [0015](0015-windows-audio.md) | No audio flag is sent on Windows; the guest's card state is not established | Accepted |
+| [0015](0015-windows-audio.md) | No audio flag is sent on Windows; the guest's card state is not established | Superseded by [ADR-0028](0028-windows-audio-transport.md) |
 | [0016](0016-m3-window-bridge-prototype.md) | M3 WindowBridge prototype: display targeting | Accepted |
 | [0017](0017-m3-host-task-windows.md) | M3 host task windows and the fixed scanout pool | Accepted |
 | [0018](0018-m3-focus-and-display-input.md) | M3 focus synchronization and per-display touch input | Accepted |
@@ -36,7 +36,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0024](0024-diagnostics-bundle-contract.md) | Diagnostics bundle contract | Accepted |
 | [0025](0025-guest-image-repack-provenance.md) | Official guest image repack, provenance, and filesystem | Accepted |
 | [0026](0026-per-user-nsis-windows-installer.md) | Per-user NSIS Windows installer | Accepted |
-| [0028](0028-windows-audio-transport.md) | Windows audio reuses crosvm's vhost-user virtio-snd and win_audio; no second transport or unsafe crate | Proposed |
+| [0028](0028-windows-audio-transport.md) | Windows audio reuses crosvm's vhost-user virtio-snd and win_audio; no second transport or unsafe crate | Accepted |
 
 ## Creating a new ADR
 

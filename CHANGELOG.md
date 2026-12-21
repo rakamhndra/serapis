@@ -8,7 +8,13 @@ is stable yet, and `-alpha` marks a build that runs but is not supported.
 
 ## [Unreleased]
 
-No unreleased changes yet.
+### Added
+
+- Windows playback-only audio through crosvm's automatic vhost-user `virtio-snd` + `win_audio`/WASAPI path: WHPX `AudioMode::Default` emits no `--virtio-snd` flag, while explicit `AudioMode::Null` is rejected before launch; Linux/KVM keeps `backend=file` and `backend=null` ([ADR-0028](docs/adr/0028-windows-audio-transport.md), [evidence](docs/evidence/2026-12-21-windows-audio-default-path.md)).
+
+### Changed
+
+- Windows audio moves from unsupported to playback-only (48 kHz stereo S16); microphone/capture, volume UI, and device picker remain deferred, and the automated spike verifies guest cards, `AudioTrack` completion, and host WASAPI initialization without claiming human-audible confirmation ([ADR-0028](docs/adr/0028-windows-audio-transport.md)).
 
 ## [0.2.0-alpha] - 2026-12-20
 
