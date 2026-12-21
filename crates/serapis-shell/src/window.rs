@@ -465,7 +465,8 @@ impl App {
                 egui::ViewportBuilder::default()
                     .with_title(title)
                     .with_inner_size([536.0, 960.0])
-                    .with_min_inner_size([320.0, 480.0]),
+                    .with_min_inner_size([320.0, 480.0])
+                    .with_icon(crate::brand::icon_data()),
                 |ctx, _class| {
                     if ctx.input(|input| input.viewport().close_requested()) {
                         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

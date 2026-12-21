@@ -20,6 +20,7 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([420.0, 720.0])
             .with_min_inner_size([320.0, 480.0])
+            .with_icon(serapis_shell::brand::icon_data())
             .with_visible(false),
         ..Default::default()
     };

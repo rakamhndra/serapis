@@ -25,6 +25,7 @@ Rules:
 | `tokio` | 1 | MIT | `serapis-supervisor` and later crates | the async runtime: a paused clock in tests and the supervisor loop |
 | `base64` | 0.22 | MIT or Apache-2.0 | `serapis-cli`, `serapis-agent-protocol` | decode the base64 PNG that `getScreenshot` returns and the base64 BGRA `getAppIcon` payload |
 | `eframe` | 0.32 | MIT or Apache-2.0 | `serapis-shell` | the one host window, chosen in ADR-0006 (brings `egui`, `winit`, `glow`) |
+| `winresource` | 0.1.34 | MIT | `serapis-shell`, `serapis-cli` (Windows-only build dependency) | embed the Serapis PE icon and version metadata in shipped executables |
 
 Planned and named in the M1 plan, not yet added: `rfd`. Each one gets a
 row here before its task starts.
