@@ -70,12 +70,25 @@ class RequiredDesktopProfile(unittest.TestCase):
         self.assertIn("com.android.bluetooth", self.profile["deny_packages"])
 
     def test_the_initial_profile_is_conservative(self):
-        self.assertEqual(self.profile["remove"], [])
+        expected_removals = {
+            "com.android.bips": ["system_root/system/priv-app/BuiltInPrintService"],
+            "com.android.dreams.basic": ["system_root/system/app/BasicDreams"],
+            "com.android.dreams.phototable": ["product_root/app/PhotoTable"],
+            "com.android.printservice.recommendation": [
+                "system_root/system/app/PrintRecommendationService"
+            ],
+            "com.android.printspooler": ["system_root/system/app/PrintSpooler"],
+            "com.android.wallpaper.livepicker": [
+                "system_root/system/priv-app/LiveWallpapersPicker"
+            ],
+            "com.android.wallpaperbackup": ["system_root/system/app/WallpaperBackup"],
+        }
+        actual_removals = {
+            entry["package"]: entry["paths"] for entry in self.profile["remove"]
+        }
+        self.assertEqual(actual_removals, expected_removals)
         self.assertEqual(self.profile["remove_apex"], [])
-        self.assertEqual(
-            self.profile["tuning"]["properties"],
-            {"debug.sf.nobootanimation": "1"},
-        )
+        self.assertEqual(self.profile["tuning"]["properties"], {})
         self.assertIn("zram", self.profile["tuning"]["inspect_only"])
         self.assertIn("ro.lmk.*", self.profile["tuning"]["inspect_only"])
 
@@ -249,6 +262,7 @@ class ApplyProfile(unittest.TestCase):
         )
 
     def test_apply_is_deterministic_and_updates_tuning_properties(self):
+        self.profile["tuning"]["properties"] = {"debug.sf.nobootanimation": "1"}
         first = image_profile.apply_profile(
             self.profile, self.system_root, self.product_root
         )

@@ -76,10 +76,10 @@ copied into `--out` as `plat_file_contexts`, so the hash recorded in the manifes
 file that survives the run.
 
 `--profile FILE` is opt-in and applies the declarative desktop profile to the extracted `system_root` and `product_root` trees after agent/RRO injection and before `mkfs.erofs`.
-The initial `tools/m1/desktop-profile.json` removes nothing; its strict deny-list protects the agent, desktop-mode overlay, injected init/permission paths, Settings, SystemUI, WebView, PackageInstaller, PermissionController, launcher fallbacks, core telephony/input packages, and Bluetooth.
+The initial `tools/m1/desktop-profile.json` removes the seven spike-verified desktop-safe packages (`BasicDreams`, `PhotoTable`, `PrintSpooler`, `PrintRecommendationService`, `WallpaperBackup`, `BuiltInPrintService`, `LiveWallpapersPicker`); its strict deny-list protects the agent, desktop-mode overlay, injected init/permission paths, Settings, SystemUI, WebView, PackageInstaller, PermissionController, launcher fallbacks, core telephony/input packages, and Bluetooth.
 Allow-list entries must name a package plus partition-relative paths strictly below `system_root/` or `product_root/`; absolute paths, `..`, symlinks, escapes, empty entries, duplicates, and deny-list collisions are rejected or skipped.
 The applier writes a report that records removed, missing, skipped, and applied tuning entries, and the manifest records the profile SHA-256 plus those results.
-Tuning is allowlisted separately; currently only `debug.sf.nobootanimation=1` is applied and `zram`/`ro.lmk.*` are inspection-only metadata until the runtime spike chooses values.
+Tuning is allowlisted separately; the initial desktop profile applies no tuning properties after the spike rejected `debug.sf.nobootanimation=1` for regressing boot-to-ready, and `zram`/`ro.lmk.*` remain inspection-only metadata.
 
 `--compression` selects `lz4`, `lz4hc,9` (default), or `lz4hc,12`; the script rejects any other value and records it in the manifest.
 The deterministic environment pins `LC_ALL=C`, `TZ=UTC`, and `umask 022` in addition to the `mkfs.erofs` and `avbtool` flags below.
