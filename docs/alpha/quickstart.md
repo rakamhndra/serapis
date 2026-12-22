@@ -11,7 +11,7 @@ The installer is per-user and needs no administrator rights.
 It installs program files to `%LOCALAPPDATA%\Programs\Serapis\`, creates a Start Menu shortcut named **Serapis**, and writes only `HKCU` registry keys.
 Your Android images, session state, and logs stay in `%LOCALAPPDATA%\Serapis\` and are preserved across upgrades.
 The installer is unsigned, so Windows SmartScreen may show an unknown-publisher warning; choose **More info** then **Run anyway** only if you trust the downloaded file.
-The components page offers an optional, unchecked-by-default **Associate .apk files with Serapis** checkbox.
+On interactive installs the installer asks **Associate .apk files?** and defaults to No; silent installs leave the association unchanged.
 When enabled it registers `.apk` under `HKCU\Software\Classes` and opens APKs with `serapis-shell.exe --install-apk "%1"`, which prefills the launcher's Install APK field; an existing non-Serapis `.apk` default is left unchanged.
 Uninstalling keeps your data unless you tick **Also remove Serapis data and Android images**.
 The portable zip still works without installation; see [uninstall](uninstall.md) for both paths.
