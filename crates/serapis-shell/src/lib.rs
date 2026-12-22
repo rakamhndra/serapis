@@ -10,6 +10,7 @@ pub mod launcher_settings;
 pub mod launcher_ui;
 pub mod log_buffer;
 pub mod native;
+pub mod phone_tools;
 pub mod single_instance;
 pub mod tasks;
 pub mod theme;

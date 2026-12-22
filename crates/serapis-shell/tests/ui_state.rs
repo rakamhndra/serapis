@@ -16,6 +16,8 @@ fn launcher_navigation_defaults_to_home() {
     assert_eq!(view.image_bytes, 0);
     assert!(view.image_error.is_none());
     assert!(!view.image_confirm);
+    assert!(view.adb_status.is_none());
+    assert!(view.scrcpy_status.is_none());
 }
 
 #[test]

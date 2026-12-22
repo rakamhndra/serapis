@@ -57,6 +57,7 @@ use crate::launcher::{
 use crate::launcher_settings::{DeviceMode, LauncherSettings};
 use crate::launcher_ui::{LauncherIntent, LauncherTab, LauncherView};
 use crate::native::Attachment;
+use crate::phone_tools::{ToolKind, probe_phone_tools};
 use crate::single_instance::IpcCommand;
 use crate::tasks::{
     BASE_DPI, FocusAction, FocusCoordinator, RESIZE_DEBOUNCE_MS, ResizeTarget, ResizeTracker,
@@ -88,6 +89,12 @@ enum LauncherEvent {
     Install(Result<String, String>),
     Diagnostics(Result<DiagnosticsOutput, String>),
     ImageCheck(ImageCheckResult),
+    PhoneTools(
+        (
+            crate::phone_tools::ToolStatus,
+            crate::phone_tools::ToolStatus,
+        ),
+    ),
 }
 
 #[derive(Debug)]
@@ -217,6 +224,7 @@ pub struct App {
     logs_notifier_active: bool,
     brand_texture: Option<BrandTexture>,
     image_check_running: bool,
+    phone_tools_running: bool,
 }
 
 impl Default for App {
@@ -300,6 +308,7 @@ impl App {
             logs_notifier_active: false,
             brand_texture: None,
             image_check_running: false,
+            phone_tools_running: false,
         };
         app.refresh_image_usage();
         if let Some(path) = install_apk {
@@ -456,6 +465,15 @@ impl App {
         self.spawn_launcher_job(ctx, move || {
             LauncherEvent::ImageCheck(run_channel_v2_check(&data_dir))
         });
+    }
+
+    fn refresh_phone_tools(&mut self, ctx: &egui::Context) {
+        if self.phone_tools_running {
+            return;
+        }
+        self.phone_tools_running = true;
+        crate::shell_log!("checking user-supplied phone tools");
+        self.spawn_launcher_job(ctx, || LauncherEvent::PhoneTools(probe_phone_tools()));
     }
 
     fn poll_ipc(&mut self, ctx: &egui::Context) {
@@ -1727,6 +1745,7 @@ impl App {
             }
             LauncherIntent::SetMode(mode) => self.set_mode(ctx, mode),
             LauncherIntent::DeleteImage => self.delete_image(ctx),
+            LauncherIntent::RefreshPhoneTools => self.refresh_phone_tools(ctx),
         }
     }
 
@@ -1834,6 +1853,16 @@ impl App {
                         }
                     }
                     self.refresh_image_usage();
+                }
+                LauncherEvent::PhoneTools((adb, scrcpy)) => {
+                    self.phone_tools_running = false;
+                    crate::shell_log!(
+                        "phone tools: {} / {}",
+                        adb.label(ToolKind::Adb),
+                        scrcpy.label(ToolKind::Scrcpy)
+                    );
+                    self.launcher.adb_status = Some(adb);
+                    self.launcher.scrcpy_status = Some(scrcpy);
                 }
             }
         }
@@ -2097,6 +2126,12 @@ impl eframe::App for App {
         poll_pending(&mut self.pending, &mut self.message);
         self.poll_launcher_events(ctx);
         self.poll_ipc(ctx);
+        if self.launcher.mode == DeviceMode::MyPhone
+            && self.launcher.adb_status.is_none()
+            && !self.phone_tools_running
+        {
+            self.refresh_phone_tools(ctx);
+        }
         if self.launcher.preflight.is_none() && !self.launcher.busy.preflight {
             self.dispatch_preflight(ctx);
         }
