@@ -40,6 +40,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0033](0033-shell-console-logs-single-instance.md) | Shell console suppression, bounded in-app logs, loopback single-instance forwarding, and APK install deduplication | Accepted |
 | [0034](0034-unified-setup-nsis-channel-v2.md) | Slim branded NSIS installer, unified setup modes, channel v2 provenance, and safe image deletion | Accepted |
 | [0035](0035-byo-phone-tool-boundary-and-pairing.md) | BYO Phone tool boundary, version detection, and wireless pairing validators | Accepted |
+| [0036](0036-shortcut-ownership-and-cleanup.md) | Shortcut ownership contract, manifest-tracked planner, and safe cleanup | Accepted |
 
 ## Creating a new ADR
 
