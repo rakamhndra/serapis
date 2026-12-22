@@ -47,12 +47,14 @@ use serapis_agent_protocol::window::{
 use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
 use serapis_core::state::State;
 
+use crate::apk_dedup::ApkDedup;
 use crate::launcher::{
     DiagnosticsOutput, LauncherCommand, LauncherPhase, PreflightSummary, cli_command_spec,
     current_target_os, folder_open_command, is_apk_path, parse_app_list, parse_diagnostics_output,
 };
 use crate::launcher_ui::{LauncherIntent, LauncherView};
 use crate::native::Attachment;
+use crate::single_instance::IpcCommand;
 use crate::tasks::{
     BASE_DPI, FocusAction, FocusCoordinator, RESIZE_DEBOUNCE_MS, ResizeTarget, ResizeTracker,
     TaskRegistry,
@@ -187,6 +189,10 @@ pub struct App {
     launcher_events: std::sync::mpsc::Sender<LauncherEvent>,
     launcher_receiver: std::sync::mpsc::Receiver<LauncherEvent>,
     launcher_polled: Instant,
+    apk_dedup: ApkDedup,
+    install_in_flight: Option<String>,
+    ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
+    logs_notifier_active: bool,
 }
 
 impl Default for App {
@@ -205,31 +211,24 @@ impl App {
         launches: Vec<String>,
         install_apk: Option<PathBuf>,
     ) -> Self {
+        Self::with_ipc_receiver(data_dir, launches, install_apk, None)
+    }
+
+    pub fn with_ipc_receiver(
+        data_dir: PathBuf,
+        launches: Vec<String>,
+        install_apk: Option<PathBuf>,
+        ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
+    ) -> Self {
         let (launcher_events, launcher_receiver) = std::sync::mpsc::channel();
-        let mut launcher = LauncherView::default();
-        if let Some(path) = &install_apk {
-            if is_apk_path(path) {
-                launcher.install_path = path.display().to_string();
-            }
-        }
-        let message = match &install_apk {
-            Some(path) if !is_apk_path(path) => {
-                format!(
-                    "{} is not an .apk; pick a .apk file to install",
-                    path.display()
-                )
-            }
-            Some(_) => "APK selected; start the session and click Install APK".to_owned(),
-            None => String::new(),
-        };
-        Self {
+        let mut app = Self {
             data_dir,
             theme_applied: false,
             dark: false,
             state: None,
             profile: None,
             package: String::new(),
-            message,
+            message: String::new(),
             pending: None,
             registry: TaskRegistry::default(),
             launch_queue: launches.into(),
@@ -252,10 +251,73 @@ impl App {
             focus_handoff: None,
             icons: HashMap::new(),
             icon_pending: HashMap::new(),
-            launcher,
+            launcher: LauncherView::default(),
             launcher_events,
             launcher_receiver,
             launcher_polled: Instant::now(),
+            apk_dedup: ApkDedup::default(),
+            install_in_flight: None,
+            ipc_receiver,
+            logs_notifier_active: false,
+        };
+        if let Some(path) = install_apk {
+            app.queue_apk_request(path, "startup");
+        }
+        app
+    }
+
+    fn queue_apk_request(&mut self, path: PathBuf, source: &str) {
+        if !is_apk_path(&path) {
+            let message = format!("{} is not an APK", path.display());
+            crate::shell_log!("APK request rejected ({source}): {message}");
+            self.message = message;
+            return;
+        }
+        if self.launcher.busy.install {
+            crate::shell_log!(
+                "APK request ignored ({source}, install in progress): {}",
+                path.display()
+            );
+            return;
+        }
+        if !self.apk_dedup.accept(&path, Instant::now()) {
+            crate::shell_log!(
+                "APK request ignored ({source}, duplicate): {}",
+                path.display()
+            );
+            self.message = "Duplicate APK ignored".to_owned();
+            return;
+        }
+        self.launcher.install_path = path.display().to_string();
+        self.message = "APK queued".to_owned();
+        crate::shell_log!("APK queued ({source}): {}", path.display());
+    }
+
+    fn poll_ipc(&mut self, ctx: &egui::Context) {
+        loop {
+            let command = match self
+                .ipc_receiver
+                .as_ref()
+                .map(std::sync::mpsc::Receiver::try_recv)
+            {
+                Some(Ok(command)) => command,
+                Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => break,
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                    self.ipc_receiver = None;
+                    break;
+                }
+            };
+            match command {
+                IpcCommand::Focus => {
+                    crate::shell_log!("focus requested by another instance");
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                IpcCommand::InstallApk(path) => {
+                    crate::shell_log!("APK requested by another instance: {}", path.display());
+                    self.queue_apk_request(path, "ipc");
+                }
+            }
         }
     }
 }
@@ -271,6 +333,7 @@ fn focus_handoff_survivor(registry: &TaskRegistry, closing: &HashSet<u64>) -> Op
 
 impl Drop for App {
     fn drop(&mut self) {
+        crate::log_buffer::set_repaint_notifier(None);
         self.cleanup_tasks();
     }
 }
@@ -355,7 +418,7 @@ impl App {
                 Err(error) => {
                     let message = format!("cannot enumerate guest scanouts: {error}");
                     if self.message != message {
-                        eprintln!("{message}");
+                        crate::shell_log!("{message}");
                         self.message = message;
                     }
                     self.launch_queue.push_front(package);
@@ -379,7 +442,7 @@ impl App {
         let request = serapis_cli::commands::launch_request(1, &package, Some(display_id));
         let (sender, receiver) = std::sync::mpsc::channel();
         let worker_ctx = ctx.clone();
-        eprintln!("shell launch worker started for {package} on display {display_id}");
+        crate::shell_log!("shell launch worker started for {package} on display {display_id}");
         std::thread::spawn(move || {
             let result = match serapis_cli::client::call(&control, &request) {
                 Ok(response) if response.ok => parse_launch_task_id(response.result.as_deref()),
@@ -419,9 +482,10 @@ impl App {
                     .register(task_id, &outcome.package, outcome.display_id)
                 {
                     Ok(_) => {
-                        eprintln!(
+                        crate::shell_log!(
                             "registered {} as task {task_id} on display {}",
-                            outcome.package, outcome.display_id
+                            outcome.package,
+                            outcome.display_id
                         );
                         self.message = format!(
                             "launched {} as task {task_id} on display {}",
@@ -430,20 +494,20 @@ impl App {
                         self.attach_errors.remove(&task_id);
                     }
                     Err(error) => {
-                        eprintln!("registration failed: {error}");
+                        crate::shell_log!("registration failed: {error}");
                         self.message = error.to_string();
                     }
                 }
             }
             Ok(None) => {
-                eprintln!("launch returned no task_id for {}", outcome.package);
+                crate::shell_log!("launch returned no task_id for {}", outcome.package);
                 self.message = format!(
                     "{} launched without a task_id; a newer guest agent is required",
                     outcome.package
                 );
             }
             Err(error) => {
-                eprintln!("launch failed for {}: {error}", outcome.package);
+                crate::shell_log!("launch failed for {}: {error}", outcome.package);
                 self.message = error;
             }
         }
@@ -510,7 +574,7 @@ impl App {
             };
             let (sender, receiver) = std::sync::mpsc::channel();
             let worker_ctx = ctx.clone();
-            eprintln!("shell close worker started for task {task_id} ({package})");
+            crate::shell_log!("shell close worker started for task {task_id} ({package})");
             std::thread::spawn(move || {
                 let outcome = match serapis_cli::client::call(&control, &request) {
                     Ok(response) if response.ok => parse_close_state(response.result.as_deref()),
@@ -522,7 +586,7 @@ impl App {
                 let (result, fallback) = match outcome {
                     Ok(state) => (Ok(state), false),
                     Err(close_error) => {
-                        eprintln!(
+                        crate::shell_log!(
                             "closeTask failed for task {task_id}: {close_error}; falling back to stopApp"
                         );
                         let stop = serapis_cli::commands::stop_request(10, &package);
@@ -575,7 +639,7 @@ impl App {
                     self.closing.remove(&task_id);
                     let message =
                         format!("the close worker for task {task_id} stopped before answering");
-                    eprintln!("{message}");
+                    crate::shell_log!("{message}");
                     self.message = message;
                     continue;
                 }
@@ -591,12 +655,12 @@ impl App {
                         let message = format!(
                             "close reply for task {task_id} did not match the registered task"
                         );
-                        eprintln!("{message}");
+                        crate::shell_log!("{message}");
                         self.message = message;
                         continue;
                     }
                     if outcome.fallback {
-                        eprintln!(
+                        crate::shell_log!(
                             "closed task {task_id} through the stopApp fallback without display cleanup"
                         );
                     }
@@ -605,7 +669,7 @@ impl App {
                 Err(error) => {
                     self.closing.remove(&task_id);
                     let message = format!("close failed for task {task_id}: {error}");
-                    eprintln!("{message}");
+                    crate::shell_log!("{message}");
                     self.message = message;
                 }
             }
@@ -639,7 +703,7 @@ impl App {
                 }
             }
         }
-        eprintln!(
+        crate::shell_log!(
             "task {task_id} icon released; icons_remaining={}",
             self.icons.len()
         );
@@ -656,11 +720,11 @@ impl App {
             }
         }
         if warnings.is_empty() {
-            eprintln!("closed task {task_id}");
+            crate::shell_log!("closed task {task_id}");
             self.message = format!("closed task {task_id}");
         } else {
             let warning = warnings.join("; ");
-            eprintln!("closed task {task_id} with window cleanup warnings: {warning}");
+            crate::shell_log!("closed task {task_id} with window cleanup warnings: {warning}");
             self.message = format!("closed task {task_id} ({warning})");
         }
     }
@@ -674,10 +738,10 @@ impl App {
         {
             match crate::native::guest_windows() {
                 Ok(windows) => {
-                    eprintln!("captured {} crosvm scanout windows", windows.len());
+                    crate::shell_log!("captured {} crosvm scanout windows", windows.len());
                     self.guest_windows = Some(windows);
                 }
-                Err(error) => eprintln!("guest window enumeration failed: {error}"),
+                Err(error) => crate::shell_log!("guest window enumeration failed: {error}"),
             }
         }
         for (task_id, title, scanout) in tasks {
@@ -718,7 +782,9 @@ impl App {
                     } else {
                         let host = attachment.host_window;
                         let guest = attachment.guest_window;
-                        eprintln!("attached task {task_id} to host {host} and guest {guest}");
+                        crate::shell_log!(
+                            "attached task {task_id} to host {host} and guest {guest}"
+                        );
                         self.attached.insert(*task_id, attachment);
                         self.attach_errors.remove(task_id);
                         let package = self
@@ -741,26 +807,28 @@ impl App {
                                     )
                                     .is_none()
                                 {
-                                    eprintln!(
+                                    crate::shell_log!(
                                         "resize tracking registration was rejected for task {task_id}"
                                     );
                                 }
-                                eprintln!(
+                                crate::shell_log!(
                                     "pinned scanout {scanout} guest {guest} for task {task_id} baseline {width}x{height}"
                                 );
                             }
-                            Ok(_) => eprintln!(
+                            Ok(_) => crate::shell_log!(
                                 "task {task_id} host client size is not positive; resize tracking skipped"
                             ),
                             Err(error) => {
-                                eprintln!("cannot read task {task_id} host client size: {error}")
+                                crate::shell_log!(
+                                    "cannot read task {task_id} host client size: {error}"
+                                )
                             }
                         }
                     }
                 }
                 Err(error) => {
                     if self.attach_errors.get(task_id) != Some(&error.to_string()) {
-                        eprintln!("attach failed for task {task_id}: {error}");
+                        crate::shell_log!("attach failed for task {task_id}: {error}");
                     }
                     self.attach_errors.insert(*task_id, error.to_string());
                 }
@@ -787,8 +855,12 @@ impl App {
         package: &str,
     ) {
         match crate::native::set_app_user_model_id(host, package) {
-            Ok(()) => eprintln!("task {task_id} uses taskbar identity Serapis.App.{package}"),
-            Err(error) => eprintln!("task {task_id} keeps the default taskbar identity: {error}"),
+            Ok(()) => {
+                crate::shell_log!("task {task_id} uses taskbar identity Serapis.App.{package}")
+            }
+            Err(error) => {
+                crate::shell_log!("task {task_id} keeps the default taskbar identity: {error}")
+            }
         }
         if self.icon_pending.contains_key(&task_id) || self.icons.contains_key(&task_id) {
             return;
@@ -796,7 +868,7 @@ impl App {
         let request = match serapis_cli::commands::app_icon_request(12, package) {
             Ok(request) => request,
             Err(error) => {
-                eprintln!("task {task_id} keeps the default icon: {error}");
+                crate::shell_log!("task {task_id} keeps the default icon: {error}");
                 return;
             }
         };
@@ -830,7 +902,9 @@ impl App {
                 Some(Err(std::sync::mpsc::TryRecvError::Empty)) => continue,
                 Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) | None => {
                     self.icon_pending.remove(&task_id);
-                    eprintln!("the icon worker for task {task_id} stopped before answering");
+                    crate::shell_log!(
+                        "the icon worker for task {task_id} stopped before answering"
+                    );
                     continue;
                 }
             };
@@ -852,11 +926,11 @@ impl App {
                             }
                         }
                         Err(error) => {
-                            eprintln!("task {task_id} keeps the default icon: {error}");
+                            crate::shell_log!("task {task_id} keeps the default icon: {error}");
                         }
                     }
                 }
-                Err(error) => eprintln!("task {task_id} keeps the default icon: {error}"),
+                Err(error) => crate::shell_log!("task {task_id} keeps the default icon: {error}"),
             }
         }
     }
@@ -892,7 +966,7 @@ impl App {
         if let Err(error) = crate::native::activate_window(host, guest) {
             let message = format!("cannot activate task {task_id}: {error}");
             if self.message != message {
-                eprintln!("{message}");
+                crate::shell_log!("{message}");
                 self.message = message;
             }
         }
@@ -921,7 +995,7 @@ impl App {
                 if !self.registry.is_attached(state.task_id)
                     || self.closing.contains(&state.task_id)
                 {
-                    eprintln!(
+                    crate::shell_log!(
                         "ignoring focus result for task {} that is no longer attached",
                         state.task_id
                     );
@@ -937,7 +1011,9 @@ impl App {
                         .and_then(|entry| entry.guest_window)
                     {
                         if let Err(error) = crate::native::focus_child(guest) {
-                            eprintln!("keyboard focus handoff failed for task {task_id}: {error}");
+                            crate::shell_log!(
+                                "keyboard focus handoff failed for task {task_id}: {error}"
+                            );
                         }
                     }
                 } else {
@@ -952,7 +1028,7 @@ impl App {
             Err(error) => {
                 let message = format!("focus sync failed: {error}");
                 if self.message != message {
-                    eprintln!("{message}");
+                    crate::shell_log!("{message}");
                     self.message = message;
                 }
             }
@@ -983,7 +1059,7 @@ impl App {
                             .and_then(|entry| entry.guest_window)
                         {
                             if let Err(error) = crate::native::focus_child(guest) {
-                                eprintln!(
+                                crate::shell_log!(
                                     "keyboard focus handoff failed for task {task_id}: {error}"
                                 );
                             }
@@ -1021,7 +1097,7 @@ impl App {
             focus_handoff_survivor(&self.registry, &self.closing)
         };
         if let Some(task_id) = survivor {
-            eprintln!("focus handoff to surviving task {task_id}");
+            crate::shell_log!("focus handoff to surviving task {task_id}");
             self.dispatch_focus(ctx, Some(task_id));
         }
     }
@@ -1049,7 +1125,7 @@ impl App {
         if disconnected {
             let message = "the resize worker stopped before answering".to_owned();
             if self.message != message {
-                eprintln!("{message}");
+                crate::shell_log!("{message}");
                 self.message = message;
             }
             let now = self.resize_now_ms();
@@ -1068,7 +1144,9 @@ impl App {
     fn retry_resize(&mut self, task_id: u64) {
         let attempts = self.resize_retries.entry(task_id).or_insert(0);
         if !resize_retry_allowed(*attempts) {
-            eprintln!("resize for task {task_id} stopped after {MAX_RESIZE_RETRIES} retries");
+            crate::shell_log!(
+                "resize for task {task_id} stopped after {MAX_RESIZE_RETRIES} retries"
+            );
             return;
         }
         *attempts += 1;
@@ -1091,16 +1169,18 @@ impl App {
         });
         if !attached {
             self.forget_task_resize(outcome.task_id);
-            eprintln!(
+            crate::shell_log!(
                 "ignoring stale resize reply for detached task {} display {}",
-                outcome.task_id, outcome.display_id
+                outcome.task_id,
+                outcome.display_id
             );
             return;
         }
         if self.resize.desired(outcome.task_id) != Some(outcome.target) {
-            eprintln!(
+            crate::shell_log!(
                 "ignoring stale resize reply for task {} display {}",
-                outcome.task_id, outcome.display_id
+                outcome.task_id,
+                outcome.display_id
             );
             return;
         }
@@ -1112,7 +1192,7 @@ impl App {
                     || state.height != outcome.target.height
                     || state.dpi != outcome.target.dpi
                 {
-                    eprintln!(
+                    crate::shell_log!(
                         "ignoring mismatched resize reply for task {}: {state:?}",
                         outcome.task_id
                     );
@@ -1121,15 +1201,19 @@ impl App {
                     return;
                 }
                 self.resize_retries.remove(&outcome.task_id);
-                eprintln!(
+                crate::shell_log!(
                     "resized task {} on display {} to {}x{} @ {} dpi",
-                    state.task_id, state.display_id, state.width, state.height, state.dpi
+                    state.task_id,
+                    state.display_id,
+                    state.width,
+                    state.height,
+                    state.dpi
                 );
             }
             Err(error) => {
                 let message = format!("resize failed for task {}: {error}", outcome.task_id);
                 if self.message != message {
-                    eprintln!("{message}");
+                    crate::shell_log!("{message}");
                     self.message = message;
                 }
                 self.retry_resize(outcome.task_id);
@@ -1163,7 +1247,7 @@ impl App {
                         match crate::native::resize_child(guest, width, height) {
                             Ok(()) => {
                                 self.child_sizes.insert(task_id, (width, height));
-                                eprintln!(
+                                crate::shell_log!(
                                     "moved guest child for task {task_id} to {width}x{height}"
                                 );
                             }
@@ -1171,7 +1255,7 @@ impl App {
                                 let message =
                                     format!("child resize failed for task {task_id}: {error}");
                                 if self.message != message {
-                                    eprintln!("{message}");
+                                    crate::shell_log!("{message}");
                                     self.message = message;
                                 }
                             }
@@ -1184,7 +1268,9 @@ impl App {
                             .register(task_id, width as u32, height as u32, BASE_DPI, now)
                             .is_none()
                     {
-                        eprintln!("resize tracking registration was rejected for task {task_id}");
+                        crate::shell_log!(
+                            "resize tracking registration was rejected for task {task_id}"
+                        );
                     }
                     let observed = self
                         .resize
@@ -1197,7 +1283,7 @@ impl App {
                 Err(error) => {
                     let message = format!("client size failed for task {task_id}: {error}");
                     if self.message != message {
-                        eprintln!("{message}");
+                        crate::shell_log!("{message}");
                         self.message = message;
                     }
                 }
@@ -1235,15 +1321,17 @@ impl App {
                 Ok(()) => {
                     self.resize.mark_sent(task_id, target);
                     self.resize_in_flight.insert(task_id);
-                    eprintln!(
+                    crate::shell_log!(
                         "resize queued task {task_id} display {display_id} {}x{} @ {} dpi",
-                        target.width, target.height, target.dpi
+                        target.width,
+                        target.height,
+                        target.dpi
                     );
                 }
                 Err(_) => {
                     let message = "the resize worker stopped before accepting a resize".to_owned();
                     if self.message != message {
-                        eprintln!("{message}");
+                        crate::shell_log!("{message}");
                         self.message = message;
                     }
                     self.recover_closed_resize_worker(now);
@@ -1279,7 +1367,7 @@ impl App {
                 }
             }
         }
-        eprintln!("task icons released; icons_remaining={}", self.icons.len());
+        crate::shell_log!("task icons released; icons_remaining={}", self.icons.len());
         self.focus = FocusCoordinator::default();
         self.focus_pending = None;
         self.last_foreground = None;
@@ -1394,6 +1482,8 @@ impl App {
         }
         self.launcher.busy.install = true;
         self.message = format!("installing {}...", apk.display());
+        self.install_in_flight = Some(self.apk_dedup.mark_pending_key(&apk, Instant::now()));
+        crate::shell_log!("APK install started: {}", apk.display());
         let data_dir = self.data_dir.clone();
         self.spawn_launcher_job(ctx, move || {
             let result = (|| {
@@ -1441,6 +1531,17 @@ impl App {
                 self.dark = self.launcher.dark;
                 crate::theme::apply(ctx, self.dark);
             }
+            LauncherIntent::CopyLogs => {
+                let text = crate::log_buffer::snapshot_text();
+                if !text.is_empty() {
+                    ctx.copy_text(text);
+                    crate::shell_log!("logs copied");
+                    self.message = "logs copied".to_owned();
+                }
+            }
+            LauncherIntent::ClearLogs => {
+                crate::log_buffer::clear();
+            }
         }
     }
 
@@ -1456,20 +1557,28 @@ impl App {
                     self.launcher.busy.start_stop = false;
                     match result {
                         Ok(()) => {
+                            crate::shell_log!("session start requested");
                             self.message = "session start requested".to_owned();
                             self.refresh_launcher_state(ctx);
                         }
-                        Err(error) => self.message = error,
+                        Err(error) => {
+                            crate::shell_log!("session start failed: {error}");
+                            self.message = error;
+                        }
                     }
                 }
                 LauncherEvent::Stop(result) => {
                     self.launcher.busy.start_stop = false;
                     match result {
                         Ok(()) => {
+                            crate::shell_log!("session stopped");
                             self.message = "session stopped".to_owned();
                             self.refresh_launcher_state(ctx);
                         }
-                        Err(error) => self.message = error,
+                        Err(error) => {
+                            crate::shell_log!("session stop failed: {error}");
+                            self.message = error;
+                        }
                     }
                 }
                 LauncherEvent::Apps(result) => {
@@ -1485,12 +1594,19 @@ impl App {
                 }
                 LauncherEvent::Install(result) => {
                     self.launcher.busy.install = false;
+                    if let Some(key) = self.install_in_flight.take() {
+                        self.apk_dedup.release_key(&key);
+                    }
                     match result {
                         Ok(_) => {
+                            crate::shell_log!("APK installed");
                             self.message = "APK installed".to_owned();
                             self.fetch_apps(ctx);
                         }
-                        Err(error) => self.message = error,
+                        Err(error) => {
+                            crate::shell_log!("APK install failed: {error}");
+                            self.message = error;
+                        }
                     }
                 }
                 LauncherEvent::Diagnostics(result) => {
@@ -1698,11 +1814,13 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.theme_applied {
             match crate::native::set_launcher_app_user_model_id() {
-                Ok(()) => eprintln!(
+                Ok(()) => crate::shell_log!(
                     "launcher uses taskbar identity {}",
                     crate::launcher::LAUNCHER_APP_USER_MODEL_ID
                 ),
-                Err(error) => eprintln!("launcher keeps the default taskbar identity: {error}"),
+                Err(error) => {
+                    crate::shell_log!("launcher keeps the default taskbar identity: {error}")
+                }
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             crate::theme::install_fonts(ctx);
@@ -1710,9 +1828,22 @@ impl eframe::App for App {
             self.theme_applied = true;
             self.refresh_launcher_state(ctx);
         }
+        let show_logs = self.launcher.show_logs;
+        if show_logs != self.logs_notifier_active {
+            self.logs_notifier_active = show_logs;
+            if show_logs {
+                let ctx = ctx.clone();
+                crate::log_buffer::set_repaint_notifier(Some(std::sync::Arc::new(move || {
+                    ctx.request_repaint();
+                })));
+            } else {
+                crate::log_buffer::set_repaint_notifier(None);
+            }
+        }
         // Pick up a finished background action; the worker requested a repaint when it sent.
         poll_pending(&mut self.pending, &mut self.message);
         self.poll_launcher_events(ctx);
+        self.poll_ipc(ctx);
         if self.launcher.preflight.is_none() && !self.launcher.busy.preflight {
             self.dispatch_preflight(ctx);
         }
@@ -1733,8 +1864,7 @@ impl eframe::App for App {
                 .find(|path| is_apk_path(path))
         });
         if let Some(path) = dropped_apk {
-            self.launcher.install_path = path.display().to_string();
-            self.message = "APK dropped; click Install APK to install".to_owned();
+            self.queue_apk_request(path, "drop");
         }
         self.poll_launch();
         self.start_next_launch(ctx);
@@ -1760,9 +1890,29 @@ impl eframe::App for App {
         });
 
         let mut intents = Vec::new();
+        if self.launcher.show_logs {
+            let roles = crate::theme::roles(self.dark);
+            let launcher = &mut self.launcher;
+            egui::TopBottomPanel::bottom("logs")
+                .resizable(true)
+                .default_height(220.0)
+                .min_height(120.0)
+                .frame(
+                    egui::Frame::NONE
+                        .fill(roles.surface_container)
+                        .inner_margin(egui::Margin::same(crate::theme::SPACE[3] as i8)),
+                )
+                .show(ctx, |ui| {
+                    intents.extend(crate::launcher_ui::logs_pane(ui, launcher));
+                });
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                intents = crate::launcher_ui::show(ui, &mut self.launcher, &self.message);
+                intents.extend(crate::launcher_ui::show(
+                    ui,
+                    &mut self.launcher,
+                    &self.message,
+                ));
                 ui.add_space(crate::theme::SPACE[3]);
                 egui::CollapsingHeader::new("Developer")
                     .default_open(false)

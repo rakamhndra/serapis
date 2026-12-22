@@ -1,17 +1,91 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! The `serapis-shell` binary: open the management window and any requested task windows.
 
-fn main() -> eframe::Result<()> {
+use std::process::ExitCode;
+use std::sync::{Arc, OnceLock};
+
+use serapis_shell::single_instance::{self, IpcCommand};
+
+fn report_pre_gui(message: &str) {
+    serapis_shell::shell_log!("{message}");
+    #[cfg(all(windows, not(debug_assertions)))]
+    serapis_shell::log_buffer::mirror_stderr(message);
+}
+
+fn main() -> ExitCode {
     let parsed = match serapis_shell::launcher::parse_shell_args(std::env::args_os().skip(1)) {
         Ok(parsed) => parsed,
         Err(error) => {
-            eprintln!("{error}");
-            std::process::exit(2);
+            report_pre_gui(&error);
+            return ExitCode::from(2);
         }
     };
     let data_dir = parsed
         .data_dir
         .unwrap_or_else(serapis_cli::commands::default_data_dir);
-    eprintln!(
+    if !parsed.launches.is_empty() {
+        serapis_shell::shell_log!("skipping single-instance forward for --launch arguments");
+    }
+    let claim = if parsed.launches.is_empty() {
+        let command = match &parsed.install_apk {
+            Some(path) if !serapis_shell::launcher::is_apk_path(path) => {
+                report_pre_gui(&format!("{} is not an APK", path.display()));
+                return ExitCode::from(2);
+            }
+            Some(path) => IpcCommand::InstallApk(path.clone()),
+            None => IpcCommand::Focus,
+        };
+        match single_instance::forward(
+            single_instance::DEFAULT_PORTS,
+            &command,
+            single_instance::IO_TIMEOUT,
+        ) {
+            Ok(Some(port)) => {
+                serapis_shell::shell_log!("forwarded request to running instance on port {port}");
+                return ExitCode::SUCCESS;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                report_pre_gui(&format!("cannot forward to running instance: {error}"));
+                return ExitCode::from(2);
+            }
+        }
+        match single_instance::claim_or_bind(
+            single_instance::DEFAULT_PORTS,
+            &command,
+            single_instance::IO_TIMEOUT,
+        ) {
+            Ok(claim) => claim,
+            Err(error) => {
+                report_pre_gui(&format!("cannot encode single-instance request: {error}"));
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        match single_instance::bind_first(single_instance::DEFAULT_PORTS) {
+            Some((listener, port)) => single_instance::InstanceClaim::Bound(listener, port),
+            None => single_instance::InstanceClaim::Exhausted,
+        }
+    };
+    let ipc_ctx = Arc::new(OnceLock::new());
+    let ipc_receiver = match claim {
+        single_instance::InstanceClaim::Bound(listener, port) => {
+            serapis_shell::shell_log!("listening for single-instance IPC on 127.0.0.1:{port}");
+            Some(single_instance::spawn_listener(
+                listener,
+                Arc::clone(&ipc_ctx),
+            ))
+        }
+        single_instance::InstanceClaim::Forwarded(port) => {
+            serapis_shell::shell_log!("forwarded race winner on port {port}");
+            return ExitCode::SUCCESS;
+        }
+        single_instance::InstanceClaim::Exhausted => {
+            serapis_shell::shell_log!("single-instance IPC disabled: all ports are occupied");
+            None
+        }
+    };
+    serapis_shell::shell_log!(
         "shell starting with {} initial launch(es) from {}",
         parsed.launches.len(),
         data_dir.display()
@@ -27,15 +101,26 @@ fn main() -> eframe::Result<()> {
     let launches = parsed.launches;
     let install_apk = parsed.install_apk;
 
-    eframe::run_native(
+    let result = eframe::run_native(
         serapis_shell::launcher::LAUNCHER_WINDOW_TITLE,
         options,
-        Box::new(move |_cc| {
-            Ok(Box::new(serapis_shell::window::App::with_launches_and_apk(
+        Box::new(move |cc| {
+            match ipc_ctx.set(cc.egui_ctx.clone()) {
+                Ok(()) | Err(_) => {}
+            }
+            Ok(Box::new(serapis_shell::window::App::with_ipc_receiver(
                 data_dir,
                 launches,
                 install_apk,
+                ipc_receiver,
             )))
         }),
-    )
+    );
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            report_pre_gui(&format!("shell exited with error: {error}"));
+            ExitCode::FAILURE
+        }
+    }
 }

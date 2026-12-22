@@ -1,13 +1,24 @@
 //! The Serapis shell: one host window that shows the guest surface.
 
+pub mod apk_dedup;
 pub mod brand;
 pub mod clipboard;
 pub mod files;
 pub mod launcher;
 pub mod launcher_ui;
+pub mod log_buffer;
 pub mod native;
+pub mod single_instance;
 pub mod tasks;
 pub mod theme;
 pub mod window;
 
 pub use window::App;
+
+/// Record a runtime event into the in-app log ring buffer and mirror it to an attached console.
+#[macro_export]
+macro_rules! shell_log {
+    ($($arg:tt)*) => {
+        $crate::log_buffer::record(format_args!($($arg)*))
+    };
+}
