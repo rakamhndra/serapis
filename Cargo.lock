@@ -2814,6 +2814,7 @@ dependencies = [
  "serapis-agent-protocol",
  "serapis-cli",
  "serapis-core",
+ "serapis-provision",
  "serapis-vmm-control",
  "serde_json",
  "winresource",

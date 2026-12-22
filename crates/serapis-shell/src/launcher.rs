@@ -18,6 +18,7 @@ pub struct ShellArgs {
     pub launches: Vec<String>,
     pub data_dir: Option<PathBuf>,
     pub install_apk: Option<PathBuf>,
+    pub setup: bool,
 }
 
 /// Parse shell flags without touching the filesystem or starting a window.
@@ -48,8 +49,14 @@ where
                     .ok_or_else(|| "--install-apk requires an APK path".to_owned())?;
                 parsed.install_apk = Some(PathBuf::from(value));
             }
+            "--setup" => {
+                parsed.setup = true;
+            }
             other => return Err(format!("unrecognized argument: {other}")),
         }
+    }
+    if parsed.setup && parsed.install_apk.is_some() {
+        return Err("--setup and --install-apk are mutually exclusive".to_owned());
     }
     Ok(parsed)
 }

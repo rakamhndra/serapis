@@ -1,8 +1,9 @@
-; Serapis per-user Windows installer (ADR-0026).
+; Serapis per-user Windows installer (ADR-0026, ADR-0034).
 ;
 ; Built by `cargo xtask installer` with /DVERSION, /DSTAGE_DIR, /DOUT_FILE and /DREPO_ROOT.
 ; The payload is the shared staging directory produced for the portable zip; this script never
 ; keeps a second file list. No elevation, no HKLM writes, no services.
+; Interactive installs use three pages: Welcome, InstFiles, and Finish.
 
 !ifndef VERSION
   !error "VERSION must be passed by cargo xtask installer"
@@ -31,9 +32,21 @@ InstallDir "$LOCALAPPDATA\Programs\Serapis"
 InstallDirRegKey HKCU "Software\Serapis" "InstallDir"
 BrandingText "Serapis ${VERSION}"
 
+!define MUI_ICON "${REPO_ROOT}\assets\brand\serapis.ico"
+!define MUI_UNICON "${REPO_ROOT}\assets\brand\serapis.ico"
+Icon "${REPO_ROOT}\assets\brand\serapis.ico"
+UninstallIcon "${REPO_ROOT}\assets\brand\serapis.ico"
+
+!define MUI_WELCOMEPAGE_TITLE "Serapis ${VERSION}"
+!define MUI_WELCOMEPAGE_TEXT "Install Serapis."
+!define MUI_FINISHPAGE_TITLE "Setup complete"
+!define MUI_FINISHPAGE_TEXT "Serapis is installed."
+!define MUI_FINISHPAGE_RUN "$INSTDIR\serapis-shell.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch Serapis Setup"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchSerapisSetup
+
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
@@ -63,15 +76,26 @@ Var RemoveData
   Pop $0
   Pop $1
   ${If} $0 == "0"
-    MessageBox MB_OK|MB_ICONSTOP "Serapis is still running (${process}). Close the Serapis window and stop the guest session, then try again." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Close Serapis first" /SD IDOK
     SetErrorLevel 2
     Abort
   ${EndIf}
 !macroend
 
+Function LaunchSerapisSetup
+  ${IfNot} ${Silent}
+    Exec '"$INSTDIR\serapis-shell.exe" --setup'
+  ${EndIf}
+FunctionEnd
+
 Function .onInit
   SetRegView 64
   StrCpy $RemoveData "0"
+  ${IfNot} ${Silent}
+    MessageBox MB_YESNO|MB_ICONQUESTION "Associate .apk files?" IDNO skip_apk
+    SectionSetFlags ${SEC_APK} ${SF_SELECTED}
+    skip_apk:
+  ${EndIf}
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Serapis" "InstallLocation"
   ${If} $0 != ""
     StrCpy $INSTDIR $0
@@ -112,10 +136,16 @@ Section "Serapis" SEC_MAIN
 
   SetShellVarContext current
   CreateDirectory "$SMPROGRAMS"
-  CreateShortcut "$SMPROGRAMS\Serapis.lnk" "$INSTDIR\serapis-shell.exe"
+  CreateShortcut "$SMPROGRAMS\Serapis.lnk" "$INSTDIR\serapis-shell.exe" "" "$INSTDIR\serapis-shell.exe" 0
+  CreateShortcut "$DESKTOP\Serapis.lnk" "$INSTDIR\serapis-shell.exe" "" "$INSTDIR\serapis-shell.exe" 0
   InitPluginsDir
   File "/oname=$PLUGINSDIR\set-shortcut-aumid.ps1" "${REPO_ROOT}\tools\windows\set-shortcut-aumid.ps1"
   nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\set-shortcut-aumid.ps1" "$SMPROGRAMS\Serapis.lnk" "Serapis.Launcher"'
+  Pop $0
+  ${If} $0 != "0"
+    DetailPrint "Warning: could not set the shortcut AppUserModelID (exit $0)"
+  ${EndIf}
+  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\set-shortcut-aumid.ps1" "$DESKTOP\Serapis.lnk" "Serapis.Launcher"'
   Pop $0
   ${If} $0 != "0"
     DetailPrint "Warning: could not set the shortcut AppUserModelID (exit $0)"
@@ -171,6 +201,7 @@ FunctionEnd
 Section "Uninstall"
   SetShellVarContext current
   Delete "$SMPROGRAMS\Serapis.lnk"
+  Delete "$DESKTOP\Serapis.lnk"
 
   ; Remove the association only when Serapis owns the .apk default and ProgID.
   ReadRegStr $0 HKCU "Software\Classes\.apk" ""

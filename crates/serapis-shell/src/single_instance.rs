@@ -1,8 +1,8 @@
 //! Std-only loopback single-instance forwarding over a small fixed port range.
 //!
 //! Trust boundary: any process that can reach `127.0.0.1` on the fixed ports may send a command.
-//! The listener only focuses the shell or stages an `.apk` path for user confirmation; it never
-//! installs or runs arbitrary work without that confirmation.
+//! The listener only focuses the shell, opens Setup, or stages an `.apk` path for user
+//! confirmation; it never installs or runs arbitrary work without that confirmation.
 
 use std::fmt;
 use std::io::{Read, Write};
@@ -25,6 +25,7 @@ pub const MAX_LINE_BYTES: usize = 4096;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcCommand {
     Focus,
+    Setup,
     InstallApk(PathBuf),
 }
 
@@ -59,6 +60,7 @@ impl IpcCommand {
     fn encode(&self) -> Result<String, IpcError> {
         match self {
             Self::Focus => Ok(format!("{MAGIC} FOCUS")),
+            Self::Setup => Ok(format!("{MAGIC} SETUP")),
             Self::InstallApk(path) => {
                 let resolved = std::fs::canonicalize(path)
                     .or_else(|_| std::path::absolute(path))
@@ -85,6 +87,9 @@ fn parse_line(line: &str) -> Result<IpcCommand, IpcError> {
         .ok_or(IpcError::InvalidCommand)?;
     if command == "FOCUS" {
         return Ok(IpcCommand::Focus);
+    }
+    if command == "SETUP" {
+        return Ok(IpcCommand::Setup);
     }
     let Some(path) = command.strip_prefix("INSTALL_APK\t") else {
         return Err(IpcError::InvalidCommand);

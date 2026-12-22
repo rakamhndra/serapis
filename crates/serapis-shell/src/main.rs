@@ -23,17 +23,23 @@ fn main() -> ExitCode {
     let data_dir = parsed
         .data_dir
         .unwrap_or_else(serapis_cli::commands::default_data_dir);
+    if let Some(path) = &parsed.install_apk {
+        if !serapis_shell::launcher::is_apk_path(path) {
+            report_pre_gui(&format!("{} is not an APK", path.display()));
+            return ExitCode::from(2);
+        }
+    }
     if !parsed.launches.is_empty() {
         serapis_shell::shell_log!("skipping single-instance forward for --launch arguments");
     }
     let claim = if parsed.launches.is_empty() {
-        let command = match &parsed.install_apk {
-            Some(path) if !serapis_shell::launcher::is_apk_path(path) => {
-                report_pre_gui(&format!("{} is not an APK", path.display()));
-                return ExitCode::from(2);
+        let command = if parsed.setup {
+            IpcCommand::Setup
+        } else {
+            match &parsed.install_apk {
+                Some(path) => IpcCommand::InstallApk(path.clone()),
+                None => IpcCommand::Focus,
             }
-            Some(path) => IpcCommand::InstallApk(path.clone()),
-            None => IpcCommand::Focus,
         };
         match single_instance::forward(
             single_instance::DEFAULT_PORTS,
@@ -100,6 +106,7 @@ fn main() -> ExitCode {
     };
     let launches = parsed.launches;
     let install_apk = parsed.install_apk;
+    let setup = parsed.setup;
 
     let result = eframe::run_native(
         serapis_shell::launcher::LAUNCHER_WINDOW_TITLE,
@@ -108,12 +115,15 @@ fn main() -> ExitCode {
             match ipc_ctx.set(cc.egui_ctx.clone()) {
                 Ok(()) | Err(_) => {}
             }
-            Ok(Box::new(serapis_shell::window::App::with_ipc_receiver(
-                data_dir,
-                launches,
-                install_apk,
-                ipc_receiver,
-            )))
+            Ok(Box::new(
+                serapis_shell::window::App::with_ipc_receiver_and_setup(
+                    data_dir,
+                    launches,
+                    install_apk,
+                    ipc_receiver,
+                    setup,
+                ),
+            ))
         }),
     );
     match result {

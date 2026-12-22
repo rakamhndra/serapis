@@ -5,16 +5,19 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText, Ui};
 
+use crate::image_store::format_freed_bytes;
 use crate::launcher::{
     ActionAvailability, LauncherBusy, LauncherPhase, PreflightLevel, PreflightSummary,
     action_availability,
 };
+use crate::launcher_settings::DeviceMode;
 use crate::theme;
 
 /// Every fixed visible launcher label, kept together for minimal-copy checks.
 pub const UI_LABELS: &[&str] = &[
     "Home",
     "Settings",
+    "Serapis Setup",
     "Session",
     "Refresh",
     "Start Serapis",
@@ -31,6 +34,7 @@ pub const UI_LABELS: &[&str] = &[
     "Start session",
     "Loading...",
     "No apps",
+    "Launch",
     "Preflight",
     "Recheck",
     "Checking...",
@@ -46,6 +50,35 @@ pub const UI_LABELS: &[&str] = &[
     "Actions",
     "Collect Diagnostics",
     "Open Data Folder",
+    "Mode",
+    "Custom AOSP",
+    "My Phone",
+    "Local VM",
+    "ADB/scrcpy pending",
+    "Select Custom AOSP",
+    "Select My Phone",
+    "Continue",
+    "Phone mode active",
+    "ADB setup pending",
+    "Image",
+    "No image",
+    "Delete image",
+    "Confirm delete",
+    "Cancel",
+    "Image ready",
+    "Image downloaded",
+    "Channel missing",
+    "Channel invalid",
+    "Image check failed",
+    "Partial delete",
+    "Image deleted",
+    "Delete failed",
+    "Mode saved",
+    "Mode save failed",
+    "Setup complete",
+    "Checking image...",
+    "Stop session first",
+    "Stop download first",
     "Logs",
     "Copy",
     "Clear",
@@ -85,6 +118,10 @@ pub enum LauncherIntent {
     ToggleTheme,
     CopyLogs,
     ClearLogs,
+    SetupContinue(DeviceMode),
+    SetupCancel,
+    SetMode(DeviceMode),
+    DeleteImage,
 }
 
 /// Everything the launcher panel draws, owned by the shell app.
@@ -103,6 +140,12 @@ pub struct LauncherView {
     pub dark: bool,
     pub show_logs: bool,
     pub tab: LauncherTab,
+    pub setup_active: bool,
+    pub setup_choice: DeviceMode,
+    pub mode: DeviceMode,
+    pub image_bytes: u64,
+    pub image_error: Option<String>,
+    pub image_confirm: bool,
     logs_generation: u64,
     logs_text: String,
     logs_rich: Option<Arc<RichText>>,
@@ -125,6 +168,12 @@ impl Default for LauncherView {
             dark: false,
             show_logs: false,
             tab: LauncherTab::Home,
+            setup_active: false,
+            setup_choice: DeviceMode::CustomAosp,
+            mode: DeviceMode::CustomAosp,
+            image_bytes: 0,
+            image_error: None,
+            image_confirm: false,
             logs_generation: 0,
             logs_text: String::new(),
             logs_rich: None,
@@ -138,6 +187,16 @@ pub fn show(ui: &mut Ui, view: &mut LauncherView, message: &str) -> Vec<Launcher
     let roles = theme::roles(view.dark);
     let availability = action_availability(view.phase, view.pid.is_some(), &view.busy);
     let mut intents = Vec::new();
+
+    if view.setup_active {
+        if !message.is_empty() {
+            ui.add_space(theme::SPACE[2]);
+            ui.label(RichText::new(message).color(roles.on_surface_variant));
+        }
+        ui.add_space(theme::SPACE[3]);
+        setup_view(ui, view, roles, &mut intents);
+        return intents;
+    }
 
     navigation(ui, view, roles);
 
@@ -157,6 +216,110 @@ pub fn show(ui: &mut Ui, view: &mut LauncherView, message: &str) -> Vec<Launcher
     }
 
     intents
+}
+
+fn setup_view(
+    ui: &mut Ui,
+    view: &mut LauncherView,
+    roles: &theme::Roles,
+    intents: &mut Vec<LauncherIntent>,
+) {
+    mode_card(
+        ui,
+        view,
+        roles,
+        DeviceMode::CustomAosp,
+        "Custom AOSP",
+        "Local VM",
+        true,
+    );
+    ui.add_space(theme::SPACE[3]);
+    mode_card(
+        ui,
+        view,
+        roles,
+        DeviceMode::MyPhone,
+        "My Phone",
+        "ADB/scrcpy pending",
+        false,
+    );
+    ui.add_space(theme::SPACE[4]);
+    ui.horizontal_wrapped(|ui| {
+        if pill_button(ui, true, "Continue", roles.primary, roles.on_primary, roles) {
+            intents.push(LauncherIntent::SetupContinue(view.setup_choice));
+        }
+        if tonal_button(ui, true, "Cancel", roles) {
+            intents.push(LauncherIntent::SetupCancel);
+        }
+    });
+}
+
+fn mode_card(
+    ui: &mut Ui,
+    view: &mut LauncherView,
+    roles: &theme::Roles,
+    mode: DeviceMode,
+    title: &str,
+    subtitle: &str,
+    hero: bool,
+) {
+    let selected = view.setup_choice == mode;
+    let fill = if selected {
+        roles.primary_container
+    } else if hero {
+        roles.surface_container_high
+    } else {
+        roles.surface_container
+    };
+    let title_color = if selected {
+        roles.on_primary_container
+    } else {
+        roles.on_surface
+    };
+    let subtitle_color = if selected {
+        roles.on_primary_container
+    } else {
+        roles.on_surface_variant
+    };
+    let mut frame = egui::Frame::NONE
+        .fill(fill)
+        .corner_radius(theme::corner(if hero {
+            theme::CORNER_HERO_SETUP
+        } else {
+            theme::CORNER_SECONDARY_CARD
+        }))
+        .inner_margin(egui::Margin::same(if hero {
+            theme::SPACE[4] as i8
+        } else {
+            theme::SPACE[3] as i8
+        }));
+    if selected {
+        frame = frame.stroke(egui::Stroke::new(2.0_f32, roles.primary));
+    }
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_min_height(if hero { 88.0 } else { 56.0 });
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(title)
+                        .font(egui::FontId::new(
+                            if hero { 28.0 } else { 20.0 },
+                            theme::font_family_bold(),
+                        ))
+                        .color(title_color),
+                );
+                ui.label(RichText::new(subtitle).color(subtitle_color));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let select_label = match mode {
+                    DeviceMode::CustomAosp => "Select Custom AOSP",
+                    DeviceMode::MyPhone => "Select My Phone",
+                };
+                ui.radio_value(&mut view.setup_choice, mode, select_label);
+            });
+        });
+    });
 }
 
 fn navigation(ui: &mut Ui, view: &mut LauncherView, roles: &theme::Roles) {
@@ -184,6 +347,7 @@ fn navigation(ui: &mut Ui, view: &mut LauncherView, roles: &theme::Roles) {
                 .corner_radius(theme::corner(theme::CORNER_PRIMARY_ACTION));
             if ui.add(button).clicked() {
                 view.tab = tab;
+                view.image_confirm = false;
             }
         }
     });
@@ -197,6 +361,10 @@ fn home_view(
     intents: &mut Vec<LauncherIntent>,
 ) {
     hero_surface(ui, view, roles, availability, intents);
+    if view.mode == DeviceMode::MyPhone {
+        ui.add_space(theme::SPACE[3]);
+        phone_mode_card(ui, roles);
+    }
     ui.add_space(theme::SPACE[4]);
     install_card(ui, view, roles, availability.install_apk, intents);
     ui.add_space(theme::SPACE[3]);
@@ -212,6 +380,25 @@ fn home_view(
     preflight_card(ui, view, roles, intents);
 }
 
+fn phone_mode_card(ui: &mut Ui, roles: &theme::Roles) {
+    card(ui, roles, |ui| {
+        ui.label(
+            RichText::new("Phone mode active")
+                .strong()
+                .color(roles.on_surface),
+        );
+        ui.label(RichText::new("ADB setup pending").color(roles.on_surface_variant));
+    });
+}
+
+fn section_label(ui: &mut Ui, label: &str, roles: &theme::Roles) {
+    ui.label(
+        RichText::new(label)
+            .strong()
+            .color(roles.on_surface_variant),
+    );
+}
+
 fn settings_view(
     ui: &mut Ui,
     view: &mut LauncherView,
@@ -219,11 +406,29 @@ fn settings_view(
     availability: ActionAvailability,
     intents: &mut Vec<LauncherIntent>,
 ) {
-    ui.label(
-        RichText::new("Appearance")
-            .strong()
-            .color(roles.on_surface_variant),
-    );
+    section_label(ui, "Mode", roles);
+    ui.add_space(theme::SPACE[1]);
+    let mut selected_mode = view.mode;
+    let mut mode_changed = false;
+    card(ui, roles, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            mode_changed |= ui
+                .radio_value(&mut selected_mode, DeviceMode::CustomAosp, "Custom AOSP")
+                .changed();
+            mode_changed |= ui
+                .radio_value(&mut selected_mode, DeviceMode::MyPhone, "My Phone")
+                .changed();
+        });
+        if selected_mode == DeviceMode::MyPhone {
+            ui.label(RichText::new("ADB setup pending").color(roles.on_surface_variant));
+        }
+    });
+    if mode_changed {
+        intents.push(LauncherIntent::SetMode(selected_mode));
+    }
+
+    ui.add_space(theme::SPACE[4]);
+    section_label(ui, "Appearance", roles);
     ui.add_space(theme::SPACE[1]);
     card(ui, roles, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -240,11 +445,41 @@ fn settings_view(
     });
 
     ui.add_space(theme::SPACE[4]);
-    ui.label(
-        RichText::new("Actions")
-            .strong()
-            .color(roles.on_surface_variant),
-    );
+    section_label(ui, "Image", roles);
+    ui.add_space(theme::SPACE[1]);
+    card(ui, roles, |ui| {
+        let has_image_action = view.image_error.is_some() || view.image_bytes > 0;
+        if view.image_error.is_some() {
+            ui.label(RichText::new("Image check failed").color(roles.error));
+        } else if view.image_bytes == 0 {
+            ui.label(RichText::new("No image").color(roles.on_surface_variant));
+        } else {
+            ui.label(
+                RichText::new(format!("Image {}", format_freed_bytes(view.image_bytes)))
+                    .strong()
+                    .color(roles.on_surface),
+            );
+        }
+        if !has_image_action {
+            return;
+        }
+        ui.add_space(theme::SPACE[2]);
+        if view.image_confirm {
+            ui.horizontal_wrapped(|ui| {
+                if danger_button(ui, "Confirm delete", roles) {
+                    intents.push(LauncherIntent::DeleteImage);
+                }
+                if tonal_button(ui, true, "Cancel", roles) {
+                    view.image_confirm = false;
+                }
+            });
+        } else if tonal_button(ui, true, "Delete image", roles) {
+            view.image_confirm = true;
+        }
+    });
+
+    ui.add_space(theme::SPACE[4]);
+    section_label(ui, "Actions", roles);
     ui.add_space(theme::SPACE[1]);
     card(ui, roles, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -289,6 +524,15 @@ fn tonal_button(ui: &mut Ui, enabled: bool, label: &str, roles: &theme::Roles) -
         enabled,
         egui::Button::new(RichText::new(label).color(color))
             .fill(fill)
+            .corner_radius(theme::corner(theme::CORNER_INPUT)),
+    )
+    .clicked()
+}
+
+fn danger_button(ui: &mut Ui, label: &str, roles: &theme::Roles) -> bool {
+    ui.add(
+        egui::Button::new(RichText::new(label).strong().color(roles.on_error))
+            .fill(roles.error)
             .corner_radius(theme::corner(theme::CORNER_INPUT)),
     )
     .clicked()

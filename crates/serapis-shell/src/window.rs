@@ -46,13 +46,16 @@ use serapis_agent_protocol::window::{
 };
 use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
 use serapis_core::state::State;
+use serapis_provision::channel_v2::{ChannelV2Manifest, download_resumable, verify_file};
 
 use crate::apk_dedup::ApkDedup;
+use crate::image_store::{delete_image_files, format_freed_bytes, has_local_image, image_usage};
 use crate::launcher::{
     DiagnosticsOutput, LauncherCommand, LauncherPhase, PreflightSummary, cli_command_spec,
     current_target_os, folder_open_command, is_apk_path, parse_app_list, parse_diagnostics_output,
 };
-use crate::launcher_ui::{LauncherIntent, LauncherView};
+use crate::launcher_settings::{DeviceMode, LauncherSettings};
+use crate::launcher_ui::{LauncherIntent, LauncherTab, LauncherView};
 use crate::native::Attachment;
 use crate::single_instance::IpcCommand;
 use crate::tasks::{
@@ -84,6 +87,16 @@ enum LauncherEvent {
     Apps(Result<Vec<String>, String>),
     Install(Result<String, String>),
     Diagnostics(Result<DiagnosticsOutput, String>),
+    ImageCheck(ImageCheckResult),
+}
+
+#[derive(Debug)]
+enum ImageCheckResult {
+    Present,
+    Downloaded,
+    Missing,
+    Invalid(String),
+    Failed(String),
 }
 
 #[derive(Debug)]
@@ -203,6 +216,7 @@ pub struct App {
     ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
     logs_notifier_active: bool,
     brand_texture: Option<BrandTexture>,
+    image_check_running: bool,
 }
 
 impl Default for App {
@@ -230,7 +244,22 @@ impl App {
         install_apk: Option<PathBuf>,
         ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
     ) -> Self {
+        Self::with_ipc_receiver_and_setup(data_dir, launches, install_apk, ipc_receiver, false)
+    }
+
+    pub fn with_ipc_receiver_and_setup(
+        data_dir: PathBuf,
+        launches: Vec<String>,
+        install_apk: Option<PathBuf>,
+        ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
+        setup: bool,
+    ) -> Self {
         let (launcher_events, launcher_receiver) = std::sync::mpsc::channel();
+        let settings = LauncherSettings::load(&data_dir);
+        let mut launcher = LauncherView::default();
+        launcher.mode = settings.mode;
+        launcher.setup_choice = settings.mode;
+        launcher.setup_active = setup;
         let mut app = Self {
             data_dir,
             theme_applied: false,
@@ -261,7 +290,7 @@ impl App {
             focus_handoff: None,
             icons: HashMap::new(),
             icon_pending: HashMap::new(),
-            launcher: LauncherView::default(),
+            launcher,
             launcher_events,
             launcher_receiver,
             launcher_polled: Instant::now(),
@@ -270,7 +299,9 @@ impl App {
             ipc_receiver,
             logs_notifier_active: false,
             brand_texture: None,
+            image_check_running: false,
         };
+        app.refresh_image_usage();
         if let Some(path) = install_apk {
             app.queue_apk_request(path, "startup");
         }
@@ -304,6 +335,129 @@ impl App {
         crate::shell_log!("APK queued ({source}): {}", path.display());
     }
 
+    fn refresh_image_usage(&mut self) {
+        match image_usage(&self.data_dir) {
+            Ok(usage) => {
+                self.launcher.image_bytes = usage.bytes;
+                self.launcher.image_error = None;
+            }
+            Err(error) => {
+                crate::shell_log!("image usage check failed: {error}");
+                self.launcher.image_error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn persist_mode(&mut self, mode: DeviceMode) -> bool {
+        let settings = LauncherSettings { mode };
+        match settings.save(&self.data_dir) {
+            Ok(()) => {
+                crate::shell_log!("launcher mode saved: {}", mode.as_str());
+                true
+            }
+            Err(error) => {
+                crate::shell_log!("launcher mode save failed: {error}");
+                self.message = "Mode save failed".to_owned();
+                false
+            }
+        }
+    }
+
+    fn finish_setup(&mut self, ctx: &egui::Context, mode: DeviceMode) {
+        if !self.persist_mode(mode) {
+            return;
+        }
+        self.launcher.mode = mode;
+        self.launcher.setup_choice = mode;
+        self.launcher.setup_active = false;
+        self.launcher.tab = LauncherTab::Home;
+        self.message = match mode {
+            DeviceMode::CustomAosp => "Setup complete".to_owned(),
+            DeviceMode::MyPhone => "Phone mode active".to_owned(),
+        };
+        self.refresh_image_usage();
+        if mode == DeviceMode::CustomAosp && !has_local_image(&self.data_dir) {
+            self.spawn_channel_v2_check(ctx);
+        }
+        ctx.request_repaint();
+    }
+
+    fn set_mode(&mut self, ctx: &egui::Context, mode: DeviceMode) {
+        if mode == self.launcher.mode {
+            self.launcher.setup_choice = mode;
+            return;
+        }
+        if !self.persist_mode(mode) {
+            ctx.request_repaint();
+            return;
+        }
+        self.launcher.mode = mode;
+        self.launcher.setup_choice = mode;
+        self.message = "Mode saved".to_owned();
+        if mode == DeviceMode::CustomAosp && !has_local_image(&self.data_dir) {
+            self.spawn_channel_v2_check(ctx);
+        }
+        ctx.request_repaint();
+    }
+
+    fn delete_image(&mut self, ctx: &egui::Context) {
+        if self.launcher.phase != LauncherPhase::Stopped {
+            crate::shell_log!("image delete refused while session is active");
+            self.message = "Stop session first".to_owned();
+            self.launcher.image_confirm = false;
+            ctx.request_repaint();
+            return;
+        }
+        if self.image_check_running {
+            crate::shell_log!("image delete refused while image check is running");
+            self.message = "Stop download first".to_owned();
+            self.launcher.image_confirm = false;
+            ctx.request_repaint();
+            return;
+        }
+        match delete_image_files(&self.data_dir) {
+            Ok(outcome) => {
+                if outcome.freed_bytes > 0 {
+                    crate::shell_log!("image deleted: {}", format_freed_bytes(outcome.freed_bytes));
+                }
+                match outcome.error {
+                    Some(error) => {
+                        crate::shell_log!("image delete incomplete: {error}");
+                        self.message = if outcome.freed_bytes > 0 {
+                            "Partial delete".to_owned()
+                        } else {
+                            "Delete failed".to_owned()
+                        };
+                    }
+                    None => {
+                        self.message = "Image deleted".to_owned();
+                    }
+                }
+            }
+            Err(error) => {
+                crate::shell_log!("image delete failed: {error}");
+                self.message = "Delete failed".to_owned();
+            }
+        }
+        self.launcher.image_confirm = false;
+        self.refresh_image_usage();
+        ctx.request_repaint();
+    }
+
+    fn spawn_channel_v2_check(&mut self, ctx: &egui::Context) {
+        if self.image_check_running {
+            crate::shell_log!("channel v2 check already running");
+            return;
+        }
+        self.image_check_running = true;
+        crate::shell_log!("checking channel v2 image download");
+        self.message = "Checking image...".to_owned();
+        let data_dir = self.data_dir.clone();
+        self.spawn_launcher_job(ctx, move || {
+            LauncherEvent::ImageCheck(run_channel_v2_check(&data_dir))
+        });
+    }
+
     fn poll_ipc(&mut self, ctx: &egui::Context) {
         loop {
             let command = match self
@@ -323,6 +477,15 @@ impl App {
                     crate::shell_log!("focus requested by another instance");
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                IpcCommand::Setup => {
+                    crate::shell_log!("setup requested by another instance");
+                    self.launcher.setup_active = true;
+                    self.launcher.setup_choice = self.launcher.mode;
+                    self.launcher.tab = LauncherTab::Home;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    ctx.request_repaint();
                 }
                 IpcCommand::InstallApk(path) => {
                     crate::shell_log!("APK requested by another instance: {}", path.display());
@@ -1553,6 +1716,17 @@ impl App {
             LauncherIntent::ClearLogs => {
                 crate::log_buffer::clear();
             }
+            LauncherIntent::SetupContinue(mode) => self.finish_setup(ctx, mode),
+            LauncherIntent::SetupCancel => {
+                self.launcher.setup_active = false;
+                self.launcher.setup_choice = self.launcher.mode;
+                self.launcher.tab = LauncherTab::Home;
+                self.message.clear();
+                crate::shell_log!("setup cancelled");
+                ctx.request_repaint();
+            }
+            LauncherIntent::SetMode(mode) => self.set_mode(ctx, mode),
+            LauncherIntent::DeleteImage => self.delete_image(ctx),
         }
     }
 
@@ -1633,6 +1807,34 @@ impl App {
                         Err(error) => self.message = error,
                     }
                 }
+                LauncherEvent::ImageCheck(result) => {
+                    self.image_check_running = false;
+                    match result {
+                        ImageCheckResult::Present => {
+                            crate::shell_log!("channel v2 check complete: image present");
+                            self.message = "Image ready".to_owned();
+                        }
+                        ImageCheckResult::Downloaded => {
+                            crate::shell_log!("channel v2 check complete: image downloaded");
+                            self.message = "Image downloaded".to_owned();
+                        }
+                        ImageCheckResult::Missing => {
+                            crate::shell_log!("channel v2 check failed: channel missing");
+                            self.message = "Channel missing".to_owned();
+                        }
+                        ImageCheckResult::Invalid(error) => {
+                            crate::shell_log!("channel v2 check failed: channel invalid: {error}");
+                            self.message = "Channel invalid".to_owned();
+                        }
+                        ImageCheckResult::Failed(error) => {
+                            crate::shell_log!(
+                                "channel v2 check failed: image check failed: {error}"
+                            );
+                            self.message = "Image check failed".to_owned();
+                        }
+                    }
+                    self.refresh_image_usage();
+                }
             }
         }
     }
@@ -1683,6 +1885,43 @@ impl App {
             ctx.request_repaint();
         });
         self.pending = Some(receiver);
+    }
+}
+
+fn run_channel_v2_check(data_dir: &Path) -> ImageCheckResult {
+    let reference = std::env::var("SERAPIS_CHANNEL_V2")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            let local = data_dir.join("channel-v2.json");
+            local.is_file().then(|| local.display().to_string())
+        })
+        .ok_or(ImageCheckResult::Missing);
+    let reference = match reference {
+        Ok(value) => value,
+        Err(result) => return result,
+    };
+    let manifest = match ChannelV2Manifest::load(&reference) {
+        Ok(manifest) => manifest,
+        Err(error) => return ImageCheckResult::Invalid(error.to_string()),
+    };
+    let target = data_dir
+        .join("images")
+        .join(format!("{}.zip", manifest.sha256));
+    if target.is_file() {
+        if verify_file(&target, manifest.size, &manifest.sha256).is_ok() {
+            return ImageCheckResult::Present;
+        }
+        if let Err(error) = std::fs::remove_file(&target) {
+            return ImageCheckResult::Failed(format!(
+                "cannot remove stale image {}: {error}",
+                target.display()
+            ));
+        }
+    }
+    match download_resumable(&manifest, &target) {
+        Ok(()) => ImageCheckResult::Downloaded,
+        Err(error) => ImageCheckResult::Failed(error.to_string()),
     }
 }
 
@@ -1904,7 +2143,11 @@ impl eframe::App for App {
                     ui.add(egui::Image::new((texture.0.id(), egui::vec2(32.0, 32.0))));
                 }
                 ui.add_space(crate::theme::SPACE[1]);
-                ui.heading("Serapis");
+                ui.heading(if self.launcher.setup_active {
+                    "Serapis Setup"
+                } else {
+                    "Serapis"
+                });
             });
             ui.add_space(crate::theme::SPACE[1]);
         });

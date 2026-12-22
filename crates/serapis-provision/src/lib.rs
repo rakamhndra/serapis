@@ -4,6 +4,7 @@
 //! never kept under a `.bad` name, because a failed file is used sooner or later.
 
 pub mod channel;
+pub mod channel_v2;
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};

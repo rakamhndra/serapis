@@ -8,6 +8,14 @@ fn launcher_navigation_defaults_to_home() {
     assert_eq!(LauncherTab::default(), LauncherTab::Home);
     assert_eq!(LauncherTab::Home.label(), "Home");
     assert_eq!(LauncherTab::Settings.label(), "Settings");
+    assert!(!view.setup_active);
+    assert_eq!(
+        view.mode,
+        serapis_shell::launcher_settings::DeviceMode::CustomAosp
+    );
+    assert_eq!(view.image_bytes, 0);
+    assert!(view.image_error.is_none());
+    assert!(!view.image_confirm);
 }
 
 #[test]

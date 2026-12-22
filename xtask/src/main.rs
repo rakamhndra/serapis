@@ -765,8 +765,36 @@ mod tests {
         assert!(script.contains(
             "CreateShortcut \"$SMPROGRAMS\\Serapis.lnk\" \"$INSTDIR\\serapis-shell.exe\""
         ));
+        assert!(
+            script.contains(
+                "CreateShortcut \"$DESKTOP\\Serapis.lnk\" \"$INSTDIR\\serapis-shell.exe\""
+            )
+        );
         assert!(script.contains("\"Serapis.Launcher\""));
         assert!(script.contains("set-shortcut-aumid.ps1"));
+        assert!(script.contains("\"$DESKTOP\\Serapis.lnk\" \"Serapis.Launcher\""));
+    }
+
+    #[test]
+    fn the_installer_uses_three_branded_pages_and_launches_setup_only_interactively() {
+        let script = read_serapis_nsi();
+        for required in [
+            "MUI_ICON \"${REPO_ROOT}\\assets\\brand\\serapis.ico\"",
+            "MUI_UNICON \"${REPO_ROOT}\\assets\\brand\\serapis.ico\"",
+            "MUI_PAGE_WELCOME",
+            "MUI_PAGE_INSTFILES",
+            "MUI_PAGE_FINISH",
+            "MUI_FINISHPAGE_RUN_FUNCTION LaunchSerapisSetup",
+        ] {
+            assert!(script.contains(required), "missing {required:?}");
+        }
+        assert!(
+            script.contains(
+                "${IfNot} ${Silent}\n    Exec '\"$INSTDIR\\serapis-shell.exe\" --setup'\n  ${EndIf}"
+            ),
+            "setup launch must stay guarded by the silent check"
+        );
+        assert!(!script.contains("MUI_PAGE_COMPONENTS"));
     }
 
     #[test]
@@ -780,6 +808,8 @@ mod tests {
         assert!(script.contains("HKCU \"Software\\Classes\\Serapis.APK\\shell\\open\\command\""));
         assert!(script.contains("--install-apk \"%1\""));
         assert!(script.contains("ReadRegStr $0 HKCR \".apk\""));
+        assert!(script.contains("Associate .apk files?"));
+        assert!(script.contains("SectionSetFlags ${SEC_APK} ${SF_SELECTED}"));
         assert!(script.contains("Leaving it unchanged") || script.contains("leaving it unchanged"));
         assert!(script.contains("DeleteRegValue HKCU \"Software\\Classes\\.apk\" \"\""));
         assert!(script.contains("DeleteRegKey HKCU \"Software\\Classes\\Serapis.APK\""));

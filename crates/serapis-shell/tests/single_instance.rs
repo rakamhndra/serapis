@@ -94,6 +94,21 @@ fn non_utf8_line_is_rejected_without_panicking() {
 }
 
 #[test]
+fn setup_command_round_trips_over_ipc() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = spawn_listener(listener, listener_context());
+    assert_eq!(
+        forward([port], &IpcCommand::Setup, Duration::from_millis(250)).unwrap(),
+        Some(port)
+    );
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(2)).unwrap(),
+        IpcCommand::Setup
+    );
+}
+
+#[test]
 fn bind_race_probes_the_winner_once_before_moving_on() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
