@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use serapis_shell::log_buffer::{LogBuffer, MAX_BYTES, MAX_ENTRIES};
 
 #[test]
@@ -53,4 +56,28 @@ fn clear_removes_all_entries() {
     assert_eq!(buffer.len(), 0);
     assert_eq!(buffer.total_bytes(), 0);
     assert_eq!(buffer.format_text(), "");
+}
+
+#[test]
+fn generation_advances_on_append_and_clear() {
+    let mut buffer = LogBuffer::default();
+    assert_eq!(buffer.generation(), 0);
+    buffer.push("one");
+    assert_eq!(buffer.generation(), 1);
+    buffer.push("two");
+    assert_eq!(buffer.generation(), 2);
+    buffer.clear();
+    assert_eq!(buffer.generation(), 3);
+}
+
+#[test]
+fn record_notifies_the_repaint_callback() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    serapis_shell::log_buffer::set_repaint_notifier(Some(Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    })));
+    serapis_shell::log_buffer::record(format_args!("notify test"));
+    serapis_shell::log_buffer::set_repaint_notifier(None);
+    assert!(calls.load(Ordering::SeqCst) >= 1);
 }

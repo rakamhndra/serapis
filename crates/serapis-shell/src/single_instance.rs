@@ -103,7 +103,12 @@ fn read_line_bounded(stream: &mut TcpStream, timeout: Duration) -> Result<String
         if started.elapsed() >= timeout {
             return Err(IpcError::TimedOut);
         }
-        let read = stream.read(&mut chunk).map_err(|_| IpcError::Io)?;
+        let read = stream
+            .read(&mut chunk)
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => IpcError::TimedOut,
+                _ => IpcError::Io,
+            })?;
         if read == 0 {
             break;
         }
@@ -189,30 +194,131 @@ pub fn bind_first(ports: impl IntoIterator<Item = u16>) -> Option<(TcpListener, 
     None
 }
 
+/// The result of binding the first free loopback port or finding an already-running instance.
+#[derive(Debug)]
+pub enum InstanceClaim {
+    Bound(TcpListener, u16),
+    Forwarded(u16),
+    Exhausted,
+}
+
+impl PartialEq for InstanceClaim {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Bound(_, left), Self::Bound(_, right)) => left == right,
+            (Self::Forwarded(left), Self::Forwarded(right)) => left == right,
+            (Self::Exhausted, Self::Exhausted) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for InstanceClaim {}
+
+/// Claim the first loopback port, probing the winner once on an `AddrInUse` bind race.
+pub fn claim_or_bind(
+    ports: impl IntoIterator<Item = u16>,
+    command: &IpcCommand,
+    timeout: Duration,
+) -> Result<InstanceClaim, IpcError> {
+    let line = command.encode()?;
+    for port in ports {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(listener) => return Ok(InstanceClaim::Bound(listener, port)),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                if probe_port(port, &line, timeout) {
+                    return Ok(InstanceClaim::Forwarded(port));
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(InstanceClaim::Exhausted)
+}
+
+fn is_transient_accept_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+    )
+}
+
+/// Maximum per-connection worker threads handling accepted IPC sockets at once.
+const MAX_INFLIGHT_CONNECTIONS: usize = 32;
+
+fn inflight_connections() -> &'static std::sync::atomic::AtomicUsize {
+    static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    &ACTIVE
+}
+
+struct InflightGuard;
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        inflight_connections().fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 /// Serve valid commands on a background thread, waking the GUI when its context is ready.
+///
+/// Each accepted connection gets a short-lived worker thread so a slow local peer cannot stall
+/// the accept loop. Transient accept errors are logged with a short backoff, and concurrent
+/// workers are bounded so a connect flood cannot exhaust threads.
 pub fn spawn_listener(
     listener: TcpListener,
     ctx: std::sync::Arc<std::sync::OnceLock<eframe::egui::Context>>,
 ) -> Receiver<IpcCommand> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else {
-                continue;
-            };
-            let command = match handle_connection(stream, IO_TIMEOUT) {
-                Ok(command) => command,
-                Err(error) => {
-                    crate::shell_log!("single-instance request rejected: {error}");
+        loop {
+            let stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(error) if is_transient_accept_error(&error) => {
+                    crate::shell_log!("single-instance accept retry: {error}");
+                    std::thread::sleep(Duration::from_millis(50));
                     continue;
                 }
+                Err(error) => {
+                    crate::shell_log!("single-instance listener stopped: {error}");
+                    break;
+                }
             };
-            if sender.send(command).is_err() {
-                crate::shell_log!("single-instance listener stopped: receiver closed");
-                break;
+            let active = inflight_connections().fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            if active >= MAX_INFLIGHT_CONNECTIONS {
+                inflight_connections().fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                crate::shell_log!(
+                    "single-instance request dropped: too many concurrent connections"
+                );
+                continue;
             }
-            if let Some(ctx) = ctx.get() {
-                ctx.request_repaint();
+            let guard = InflightGuard;
+            let sender = sender.clone();
+            let ctx = std::sync::Arc::clone(&ctx);
+            let spawned = std::thread::Builder::new()
+                .name("serapis-ipc-worker".to_owned())
+                .spawn(move || {
+                    let _guard = guard;
+                    let command = match handle_connection(stream, IO_TIMEOUT) {
+                        Ok(command) => command,
+                        Err(error) => {
+                            crate::shell_log!("single-instance request rejected: {error}");
+                            return;
+                        }
+                    };
+                    if sender.send(command).is_err() {
+                        crate::shell_log!("single-instance listener stopped: receiver closed");
+                        return;
+                    }
+                    if let Some(ctx) = ctx.get() {
+                        ctx.request_repaint();
+                    }
+                });
+            if let Err(error) = spawned {
+                crate::shell_log!("single-instance worker spawn failed: {error}");
             }
         }
     });

@@ -190,8 +190,9 @@ pub struct App {
     launcher_receiver: std::sync::mpsc::Receiver<LauncherEvent>,
     launcher_polled: Instant,
     apk_dedup: ApkDedup,
-    install_in_flight: Option<PathBuf>,
+    install_in_flight: Option<String>,
     ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
+    logs_notifier_active: bool,
 }
 
 impl Default for App {
@@ -257,6 +258,7 @@ impl App {
             apk_dedup: ApkDedup::default(),
             install_in_flight: None,
             ipc_receiver,
+            logs_notifier_active: false,
         };
         if let Some(path) = install_apk {
             app.queue_apk_request(path, "startup");
@@ -331,6 +333,7 @@ fn focus_handoff_survivor(registry: &TaskRegistry, closing: &HashSet<u64>) -> Op
 
 impl Drop for App {
     fn drop(&mut self) {
+        crate::log_buffer::set_repaint_notifier(None);
         self.cleanup_tasks();
     }
 }
@@ -1479,8 +1482,7 @@ impl App {
         }
         self.launcher.busy.install = true;
         self.message = format!("installing {}...", apk.display());
-        self.apk_dedup.mark_pending(&apk, Instant::now());
-        self.install_in_flight = Some(apk.clone());
+        self.install_in_flight = Some(self.apk_dedup.mark_pending_key(&apk, Instant::now()));
         crate::shell_log!("APK install started: {}", apk.display());
         let data_dir = self.data_dir.clone();
         self.spawn_launcher_job(ctx, move || {
@@ -1592,8 +1594,8 @@ impl App {
                 }
                 LauncherEvent::Install(result) => {
                     self.launcher.busy.install = false;
-                    if let Some(path) = self.install_in_flight.take() {
-                        self.apk_dedup.release(&path, Instant::now());
+                    if let Some(key) = self.install_in_flight.take() {
+                        self.apk_dedup.release_key(&key);
                     }
                     match result {
                         Ok(_) => {
@@ -1826,6 +1828,18 @@ impl eframe::App for App {
             self.theme_applied = true;
             self.refresh_launcher_state(ctx);
         }
+        let show_logs = self.launcher.show_logs;
+        if show_logs != self.logs_notifier_active {
+            self.logs_notifier_active = show_logs;
+            if show_logs {
+                let ctx = ctx.clone();
+                crate::log_buffer::set_repaint_notifier(Some(std::sync::Arc::new(move || {
+                    ctx.request_repaint();
+                })));
+            } else {
+                crate::log_buffer::set_repaint_notifier(None);
+            }
+        }
         // Pick up a finished background action; the worker requested a repaint when it sent.
         poll_pending(&mut self.pending, &mut self.message);
         self.poll_launcher_events(ctx);
@@ -1878,6 +1892,7 @@ impl eframe::App for App {
         let mut intents = Vec::new();
         if self.launcher.show_logs {
             let roles = crate::theme::roles(self.dark);
+            let launcher = &mut self.launcher;
             egui::TopBottomPanel::bottom("logs")
                 .resizable(true)
                 .default_height(220.0)
@@ -1888,7 +1903,7 @@ impl eframe::App for App {
                         .inner_margin(egui::Margin::same(crate::theme::SPACE[3] as i8)),
                 )
                 .show(ctx, |ui| {
-                    intents.extend(crate::launcher_ui::logs_pane(ui, self.dark));
+                    intents.extend(crate::launcher_ui::logs_pane(ui, launcher));
                 });
         }
         egui::CentralPanel::default().show(ctx, |ui| {

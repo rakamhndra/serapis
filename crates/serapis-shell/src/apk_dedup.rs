@@ -37,16 +37,28 @@ impl ApkDedup {
 
     /// Mark a path as actively installing, resetting its recent timestamp.
     pub fn mark_pending(&mut self, path: &Path, now: Instant) {
-        let key = normalize(path);
-        self.recent.insert(key.clone(), now);
-        self.pending.insert(key, now);
+        let _ = self.mark_pending_key(path, now);
     }
 
-    /// Release a pending install while keeping the TTL window from the release time.
-    pub fn release(&mut self, path: &Path, now: Instant) {
+    /// Mark a path as actively installing and return the exact key to release later.
+    pub fn mark_pending_key(&mut self, path: &Path, now: Instant) -> String {
         let key = normalize(path);
-        self.pending.remove(&key);
-        self.recent.insert(key, now);
+        self.recent.insert(key.clone(), now);
+        self.pending.insert(key.clone(), now);
+        key
+    }
+
+    /// Release a finished or failed install and clear its duplicate suppression so an explicit
+    /// retry is accepted immediately.
+    pub fn release(&mut self, path: &Path) {
+        let key = normalize(path);
+        self.release_key(&key);
+    }
+
+    /// Release a key captured by [`Self::mark_pending_key`] even if the file disappeared.
+    pub fn release_key(&mut self, key: &str) {
+        self.pending.remove(key);
+        self.recent.remove(key);
     }
 
     fn prune(&mut self, now: Instant) {

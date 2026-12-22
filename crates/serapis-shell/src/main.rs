@@ -23,7 +23,10 @@ fn main() -> ExitCode {
     let data_dir = parsed
         .data_dir
         .unwrap_or_else(serapis_cli::commands::default_data_dir);
-    if parsed.launches.is_empty() {
+    if !parsed.launches.is_empty() {
+        serapis_shell::shell_log!("skipping single-instance forward for --launch arguments");
+    }
+    let claim = if parsed.launches.is_empty() {
         let command = match &parsed.install_apk {
             Some(path) if !serapis_shell::launcher::is_apk_path(path) => {
                 report_pre_gui(&format!("{} is not an APK", path.display()));
@@ -47,20 +50,37 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+        match single_instance::claim_or_bind(
+            single_instance::DEFAULT_PORTS,
+            &command,
+            single_instance::IO_TIMEOUT,
+        ) {
+            Ok(claim) => claim,
+            Err(error) => {
+                report_pre_gui(&format!("cannot encode single-instance request: {error}"));
+                return ExitCode::from(2);
+            }
+        }
     } else {
-        serapis_shell::shell_log!("skipping single-instance forward for --launch arguments");
-    }
-    let listener = single_instance::bind_first(single_instance::DEFAULT_PORTS);
+        match single_instance::bind_first(single_instance::DEFAULT_PORTS) {
+            Some((listener, port)) => single_instance::InstanceClaim::Bound(listener, port),
+            None => single_instance::InstanceClaim::Exhausted,
+        }
+    };
     let ipc_ctx = Arc::new(OnceLock::new());
-    let ipc_receiver = match listener {
-        Some((listener, port)) => {
+    let ipc_receiver = match claim {
+        single_instance::InstanceClaim::Bound(listener, port) => {
             serapis_shell::shell_log!("listening for single-instance IPC on 127.0.0.1:{port}");
             Some(single_instance::spawn_listener(
                 listener,
                 Arc::clone(&ipc_ctx),
             ))
         }
-        None => {
+        single_instance::InstanceClaim::Forwarded(port) => {
+            serapis_shell::shell_log!("forwarded race winner on port {port}");
+            return ExitCode::SUCCESS;
+        }
+        single_instance::InstanceClaim::Exhausted => {
             serapis_shell::shell_log!("single-instance IPC disabled: all ports are occupied");
             None
         }

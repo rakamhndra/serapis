@@ -14,6 +14,7 @@ pub const MAX_BYTES: usize = 128 * 1024;
 pub struct LogBuffer {
     entries: VecDeque<String>,
     bytes: usize,
+    generation: u64,
 }
 
 impl LogBuffer {
@@ -40,12 +41,20 @@ impl LogBuffer {
         }
         self.bytes = self.bytes.saturating_add(line.len());
         self.entries.push_back(line);
+        // The generation only has to change on mutation, so wrapping is intentional.
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Remove every retained line.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.bytes = 0;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Monotonic mutation counter used to invalidate cached UI snapshots.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Number of retained lines.
@@ -81,6 +90,31 @@ fn global() -> &'static Mutex<LogBuffer> {
     BUFFER.get_or_init(|| Mutex::new(LogBuffer::default()))
 }
 
+type RepaintNotifier = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+fn notifier() -> &'static Mutex<Option<RepaintNotifier>> {
+    static NOTIFIER: OnceLock<Mutex<Option<RepaintNotifier>>> = OnceLock::new();
+    NOTIFIER.get_or_init(|| Mutex::new(None))
+}
+
+/// Install or clear the lightweight repaint callback used by the open Logs pane.
+pub fn set_repaint_notifier(repaint: Option<RepaintNotifier>) {
+    let mut slot = notifier()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = repaint;
+}
+
+fn notify_repaint() {
+    let callback = notifier()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(repaint) = callback {
+        repaint();
+    }
+}
+
 fn started() -> &'static Instant {
     static STARTED: OnceLock<Instant> = OnceLock::new();
     STARTED.get_or_init(Instant::now)
@@ -108,10 +142,13 @@ pub fn record(message: std::fmt::Arguments<'_>) {
     if stderr_mirroring_enabled() {
         mirror_stderr(&line);
     }
-    let mut buffer = global()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    buffer.push(line);
+    {
+        let mut buffer = global()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        buffer.push(line);
+    }
+    notify_repaint();
 }
 
 fn stderr_mirroring_enabled() -> bool {
@@ -126,10 +163,25 @@ pub fn snapshot_text() -> String {
         .format_text()
 }
 
+/// Return the new generation and formatted text only when the buffer changed.
+pub fn snapshot_if_changed(last_generation: u64) -> Option<(u64, String)> {
+    let buffer = global()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let generation = buffer.generation();
+    if generation == last_generation {
+        return None;
+    }
+    Some((generation, buffer.format_text()))
+}
+
 /// Clear the in-app log.
 pub fn clear() {
-    global()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+    {
+        let mut buffer = global()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        buffer.clear();
+    }
+    notify_repaint();
 }

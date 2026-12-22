@@ -5,7 +5,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serapis_shell::single_instance::{
-    IpcCommand, MAX_LINE_BYTES, forward, handle_connection, spawn_listener,
+    InstanceClaim, IpcCommand, MAX_LINE_BYTES, claim_or_bind, forward, handle_connection,
+    spawn_listener,
 };
 
 fn listener_context() -> Arc<OnceLock<eframe::egui::Context>> {
@@ -90,6 +91,35 @@ fn non_utf8_line_is_rejected_without_panicking() {
         .write_all(b"SERAPIS_IPC_V1 INSTALL_APK\t\xff\xfe\n")
         .unwrap();
     assert!(handle.join().unwrap().is_err());
+}
+
+#[test]
+fn bind_race_probes_the_winner_once_before_moving_on() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = spawn_listener(listener, listener_context());
+    let claim = claim_or_bind([port], &IpcCommand::Focus, Duration::from_millis(250)).unwrap();
+    assert_eq!(claim, InstanceClaim::Forwarded(port));
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(2)).unwrap(),
+        IpcCommand::Focus
+    );
+}
+
+#[test]
+fn a_slow_peer_does_not_block_the_accept_loop() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = spawn_listener(listener, listener_context());
+    let _slow = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    assert_eq!(
+        forward([port], &IpcCommand::Focus, Duration::from_millis(150)).unwrap(),
+        Some(port)
+    );
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(2)).unwrap(),
+        IpcCommand::Focus
+    );
 }
 
 #[test]
