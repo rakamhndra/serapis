@@ -1,0 +1,271 @@
+use eframe::egui::{Color32, Context, FontFamily, TextStyle, Vec2};
+
+use serapis_shell::theme::{self, DARK, LIGHT};
+
+fn assert_pairs(name: &str, pairs: &[(&str, Color32, Color32)]) {
+    for (pair, foreground, background) in pairs {
+        let ratio = theme::contrast_ratio(*foreground, *background);
+        assert!(
+            ratio >= 4.5,
+            "{name} {pair} contrast {ratio:.2} is below 4.5:1"
+        );
+    }
+}
+
+#[test]
+fn light_roles_match_design_tokens() {
+    assert_eq!(LIGHT.primary, Color32::from_rgb(0x00, 0x6B, 0x5F));
+    assert_eq!(LIGHT.on_primary, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+    assert_eq!(LIGHT.secondary, Color32::from_rgb(0x7A, 0x59, 0x00));
+    assert_eq!(LIGHT.surface, Color32::from_rgb(0xFB, 0xF8, 0xF2));
+    assert_eq!(LIGHT.on_surface, Color32::from_rgb(0x1A, 0x1C, 0x1B));
+    assert_eq!(
+        LIGHT.surface_container_highest,
+        Color32::from_rgb(0xE3, 0xDE, 0xD6)
+    );
+    assert_eq!(LIGHT.outline, Color32::from_rgb(0x5A, 0x66, 0x63));
+}
+
+#[test]
+fn dark_roles_match_design_tokens() {
+    assert_eq!(DARK.primary, Color32::from_rgb(0x80, 0xD5, 0xC6));
+    assert_eq!(DARK.on_primary, Color32::from_rgb(0x00, 0x37, 0x31));
+    assert_eq!(DARK.secondary, Color32::from_rgb(0xF2, 0xC1, 0x4E));
+    assert_eq!(DARK.surface, Color32::from_rgb(0x10, 0x14, 0x12));
+    assert_eq!(DARK.on_surface, Color32::from_rgb(0xE1, 0xE3, 0xE0));
+    assert_eq!(
+        DARK.surface_container_highest,
+        Color32::from_rgb(0x31, 0x36, 0x33)
+    );
+    assert_eq!(DARK.outline, Color32::from_rgb(0x89, 0x93, 0x91));
+}
+
+#[test]
+fn all_intended_text_pairs_meet_wcag_aa() {
+    for (scheme, name) in [(&LIGHT, "light"), (&DARK, "dark")] {
+        assert_pairs(
+            name,
+            &[
+                ("primary/on-primary", scheme.on_primary, scheme.primary),
+                (
+                    "on-primary-container/primary-container",
+                    scheme.on_primary_container,
+                    scheme.primary_container,
+                ),
+                (
+                    "secondary/on-secondary",
+                    scheme.on_secondary,
+                    scheme.secondary,
+                ),
+                (
+                    "on-secondary-container/secondary-container",
+                    scheme.on_secondary_container,
+                    scheme.secondary_container,
+                ),
+                ("error/on-error", scheme.on_error, scheme.error),
+                (
+                    "on-error-container/error-container",
+                    scheme.on_error_container,
+                    scheme.error_container,
+                ),
+                ("on-surface/surface", scheme.on_surface, scheme.surface),
+                (
+                    "on-surface/surface-container-highest",
+                    scheme.on_surface,
+                    scheme.surface_container_highest,
+                ),
+                (
+                    "on-surface-variant/surface",
+                    scheme.on_surface_variant,
+                    scheme.surface,
+                ),
+                (
+                    "on-surface-variant/surface-variant",
+                    scheme.on_surface_variant,
+                    scheme.surface_variant,
+                ),
+                (
+                    "on-surface-variant/surface-container-highest",
+                    scheme.on_surface_variant,
+                    scheme.surface_container_highest,
+                ),
+                ("outline/surface", scheme.outline, scheme.surface),
+            ],
+        );
+    }
+}
+
+#[test]
+fn high_contrast_pairs_documented_in_design_md_hold() {
+    assert!(theme::contrast_ratio(DARK.primary, DARK.surface) >= 8.7);
+    assert!(theme::contrast_ratio(DARK.secondary, DARK.surface) >= 8.7);
+    assert!(theme::contrast_ratio(LIGHT.on_surface, LIGHT.surface) >= 12.0);
+    assert!(theme::contrast_ratio(DARK.on_surface, DARK.surface) >= 12.0);
+    assert!(theme::contrast_ratio(LIGHT.primary, LIGHT.surface) >= 6.0);
+}
+
+#[test]
+fn contrast_ratio_is_symmetric_and_bounded() {
+    assert!((theme::contrast_ratio(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 1e-9);
+    assert!((theme::contrast_ratio(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 1e-9);
+    assert!(
+        (theme::contrast_ratio(LIGHT.primary, LIGHT.surface)
+            - theme::contrast_ratio(LIGHT.surface, LIGHT.primary))
+        .abs()
+            < 1e-9
+    );
+}
+
+#[test]
+fn nested_radius_never_goes_negative() {
+    assert_eq!(theme::nested_radius(32, 12), 20);
+    assert_eq!(theme::nested_radius(16, 4), 12);
+    assert_eq!(theme::nested_radius(4, 12), 0);
+    assert_eq!(theme::nested_radius(0, 0), 0);
+    assert_eq!(theme::nested_radius(48, 20), 28);
+}
+
+#[test]
+fn shape_tokens_match_the_m3_scale() {
+    assert_eq!(theme::CORNER_NONE, 0);
+    assert_eq!(theme::CORNER_EXTRA_SMALL, 4);
+    assert_eq!(theme::CORNER_SMALL, 8);
+    assert_eq!(theme::CORNER_MEDIUM, 12);
+    assert_eq!(theme::CORNER_LARGE, 16);
+    assert_eq!(theme::CORNER_LARGE_INCREASED, 20);
+    assert_eq!(theme::CORNER_EXTRA_LARGE, 28);
+    assert_eq!(theme::CORNER_EXTRA_LARGE_INCREASED, 32);
+    assert_eq!(theme::CORNER_EXTRA_EXTRA_LARGE, 48);
+    assert_eq!(theme::CORNER_FULL, u8::MAX);
+    assert_eq!(theme::CORNER_HERO_SETUP, 32);
+    assert_eq!(theme::CORNER_SECONDARY_CARD, 16);
+    assert_eq!(theme::CORNER_INPUT, 12);
+    assert_eq!(theme::CORNER_PRIMARY_ACTION, u8::MAX);
+}
+
+#[test]
+fn roboto_static_weights_are_embedded_and_registered() {
+    for bytes in [
+        theme::ROBOTO_REGULAR,
+        theme::ROBOTO_MEDIUM,
+        theme::ROBOTO_BOLD,
+    ] {
+        assert!(bytes.len() > 100_000, "font file is unexpectedly small");
+        assert_eq!(
+            &bytes[..4],
+            &[0, 1, 0, 0],
+            "expected a static TrueType font"
+        );
+    }
+
+    let fonts = theme::font_definitions();
+    for key in [theme::FONT_REGULAR, theme::FONT_MEDIUM, theme::FONT_BOLD] {
+        assert!(fonts.font_data.contains_key(key), "missing {key}");
+    }
+    assert_eq!(
+        fonts
+            .families
+            .get(&FontFamily::Proportional)
+            .and_then(|family| family.first())
+            .map(String::as_str),
+        Some(theme::FONT_REGULAR)
+    );
+    let medium = FontFamily::Name(theme::FAMILY_MEDIUM.into());
+    let bold = FontFamily::Name(theme::FAMILY_BOLD.into());
+    assert_eq!(
+        fonts
+            .families
+            .get(&medium)
+            .and_then(|family| family.first())
+            .map(String::as_str),
+        Some(theme::FONT_MEDIUM)
+    );
+    assert_eq!(
+        fonts
+            .families
+            .get(&bold)
+            .and_then(|family| family.first())
+            .map(String::as_str),
+        Some(theme::FONT_BOLD)
+    );
+}
+
+#[test]
+fn type_scale_uses_roboto_weights() {
+    let styles = theme::text_styles();
+    let medium = FontFamily::Name(theme::FAMILY_MEDIUM.into());
+    let bold = FontFamily::Name(theme::FAMILY_BOLD.into());
+
+    let heading = &styles[&TextStyle::Heading];
+    assert_eq!(heading.size, 28.0);
+    assert_eq!(heading.family, bold);
+    let body = &styles[&TextStyle::Body];
+    assert_eq!(body.size, 16.0);
+    assert_eq!(body.family, FontFamily::Proportional);
+    let button = &styles[&TextStyle::Button];
+    assert_eq!(button.size, 14.0);
+    assert_eq!(button.family, bold);
+    let small = &styles[&TextStyle::Small];
+    assert_eq!(small.size, 12.0);
+    assert_eq!(small.family, medium);
+    assert_eq!(theme::font_family_medium(), medium);
+    assert_eq!(theme::font_family_bold(), bold);
+}
+
+#[test]
+fn visuals_expose_readable_roles_focus_strokes_and_corners() {
+    for (scheme, dark) in [(&LIGHT, false), (&DARK, true)] {
+        let visuals = theme::visuals(scheme, dark);
+        assert_eq!(visuals.panel_fill, scheme.surface);
+        assert_eq!(visuals.window_fill, scheme.surface);
+        assert_eq!(
+            visuals.window_corner_radius,
+            theme::corner(theme::CORNER_EXTRA_LARGE)
+        );
+        assert_eq!(visuals.weak_text_color, Some(scheme.on_surface_variant));
+        assert_eq!(visuals.selection.bg_fill, scheme.primary_container);
+        assert_eq!(visuals.selection.stroke.color, scheme.primary);
+        assert!(visuals.selection.stroke.width >= 1.0);
+
+        let widgets = &visuals.widgets;
+        assert_eq!(
+            widgets.inactive.corner_radius,
+            theme::corner(theme::CORNER_INPUT)
+        );
+        assert_eq!(widgets.inactive.fg_stroke.color, scheme.on_surface_variant);
+        assert!(widgets.inactive.bg_stroke.width >= 1.0);
+        assert_eq!(widgets.hovered.bg_fill, scheme.primary_container);
+        assert_eq!(widgets.hovered.fg_stroke.color, scheme.on_primary_container);
+        assert_eq!(widgets.active.bg_fill, scheme.primary_container);
+        assert_eq!(widgets.active.fg_stroke.color, scheme.on_primary_container);
+        assert!(
+            widgets.active.bg_stroke.width >= 2.0,
+            "focus stroke must be visible"
+        );
+        assert_eq!(widgets.active.bg_stroke.color, scheme.primary);
+    }
+}
+
+#[test]
+fn apply_installs_theme_and_preserves_monospace() {
+    let ctx = Context::default();
+    assert!(
+        ctx.style().text_styles.contains_key(&TextStyle::Monospace),
+        "egui ships a default monospace style"
+    );
+
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx, false);
+
+    assert_eq!(ctx.style().visuals.panel_fill, LIGHT.surface);
+    assert_eq!(
+        ctx.style().spacing.item_spacing,
+        Vec2::new(theme::SPACE[1], theme::SPACE[1])
+    );
+    assert!(ctx.style().animation_time > 0.0);
+    assert!(ctx.style().animation_time <= 0.2);
+    assert!(
+        ctx.style().text_styles.contains_key(&TextStyle::Monospace),
+        "the theme must not drop the default monospace style"
+    );
+}

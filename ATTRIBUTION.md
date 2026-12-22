@@ -43,6 +43,19 @@ Serapis logo must not be read as a sign that Serapis is an official Android prod
 | The name "Serapis" | a deity's name from the Greco-Egyptian tradition. No other party's trademark is claimed, but using it as a product mark still needs review before a public release; see design document §9.7 |
 | Palette `#FFFFFF` / `#3DDC84` and dark background tones | cannot be claimed as exclusive property |
 
+## Fonts
+
+Serapis bundles static Roboto Regular, Medium, and Bold from the official `googlefonts/roboto-2` repository under the Apache License 2.0.
+
+| | |
+|---|---|
+| **Source** | `googlefonts/roboto-2`, tag `v2.138`, commit `ab4876f650a4aeb9b661c83fee47f908c739bb70` |
+| **Source files** | <https://github.com/googlefonts/roboto-2/tree/ab4876f650a4aeb9b661c83fee47f908c739bb70/src/hinted> |
+| **License** | Apache License 2.0, [`assets/fonts/LICENSE.txt`](assets/fonts/LICENSE.txt) |
+| **Used in** | [`assets/fonts/Roboto-Regular.ttf`](assets/fonts/Roboto-Regular.ttf), [`assets/fonts/Roboto-Medium.ttf`](assets/fonts/Roboto-Medium.ttf), [`assets/fonts/Roboto-Bold.ttf`](assets/fonts/Roboto-Bold.ttf) |
+
+SHA-256 checksums for the bundled font files are recorded in [`assets/fonts/README.md`](assets/fonts/README.md).
+
 ## Software components
 
 Third-party components the project will use are governed by their own licenses. The full list

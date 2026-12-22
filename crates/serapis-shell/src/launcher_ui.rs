@@ -138,7 +138,7 @@ fn card(dark: bool) -> egui::Frame {
     let roles = theme::roles(dark);
     egui::Frame::NONE
         .fill(roles.surface_variant)
-        .corner_radius(egui::CornerRadius::same(theme::CORNER_MEDIUM))
+        .corner_radius(theme::corner(theme::CORNER_SECONDARY_CARD))
         .inner_margin(egui::Margin::same(theme::SPACE[3] as i8))
 }
 
