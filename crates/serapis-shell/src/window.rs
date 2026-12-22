@@ -149,6 +149,15 @@ fn spawn_resize_worker() -> ResizeWorker {
     ResizeWorker { sender, receiver }
 }
 
+/// Debug wrapper for the cached header icon texture.
+struct BrandTexture(egui::TextureHandle);
+
+impl std::fmt::Debug for BrandTexture {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("BrandTexture")
+    }
+}
+
 /// The shell app: a management window plus one native viewport per shell-launched task.
 #[derive(Debug)]
 pub struct App {
@@ -193,6 +202,7 @@ pub struct App {
     install_in_flight: Option<String>,
     ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
     logs_notifier_active: bool,
+    brand_texture: Option<BrandTexture>,
 }
 
 impl Default for App {
@@ -259,6 +269,7 @@ impl App {
             install_in_flight: None,
             ipc_receiver,
             logs_notifier_active: false,
+            brand_texture: None,
         };
         if let Some(path) = install_apk {
             app.queue_apk_request(path, "startup");
@@ -1828,6 +1839,9 @@ impl eframe::App for App {
             self.theme_applied = true;
             self.refresh_launcher_state(ctx);
         }
+        if self.brand_texture.is_none() {
+            self.brand_texture = Some(BrandTexture(crate::brand::texture(ctx)));
+        }
         let show_logs = self.launcher.show_logs;
         if show_logs != self.logs_notifier_active {
             self.logs_notifier_active = show_logs;
@@ -1885,7 +1899,13 @@ impl eframe::App for App {
 
         egui::TopBottomPanel::top("title").show(ctx, |ui| {
             ui.add_space(crate::theme::SPACE[2]);
-            ui.heading("Serapis");
+            ui.horizontal(|ui| {
+                if let Some(texture) = &self.brand_texture {
+                    ui.add(egui::Image::new((texture.0.id(), egui::vec2(32.0, 32.0))));
+                }
+                ui.add_space(crate::theme::SPACE[1]);
+                ui.heading("Serapis");
+            });
             ui.add_space(crate::theme::SPACE[1]);
         });
 
@@ -1936,7 +1956,7 @@ impl eframe::App for App {
                             }
                         });
                         ui.add_space(crate::theme::SPACE[3]);
-                        ui.weak("The Android surface is shown in crosvm's own window.");
+                        ui.weak("Crosvm window");
                     });
             });
         });
