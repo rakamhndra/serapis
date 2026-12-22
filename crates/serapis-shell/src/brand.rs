@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use eframe::egui::IconData;
+use eframe::egui::{ColorImage, Context, IconData, TextureHandle, TextureOptions};
 
 /// Edge length of the embedded RGBA application icon.
 pub const ICON_WIDTH: u32 = 64;
@@ -23,6 +23,18 @@ pub fn icon_data() -> Arc<IconData> {
             height: ICON_HEIGHT,
         })
     }))
+}
+
+/// Convert the embedded RGBA icon into an egui color image without an image decoder crate.
+pub fn color_image() -> ColorImage {
+    let width = usize::try_from(ICON_WIDTH).unwrap_or(64);
+    let height = usize::try_from(ICON_HEIGHT).unwrap_or(64);
+    ColorImage::from_rgba_unmultiplied([width, height], ICON_RGBA)
+}
+
+/// Upload the embedded brand icon once for the launcher header.
+pub fn texture(ctx: &Context) -> TextureHandle {
+    ctx.load_texture("serapis-brand-icon", color_image(), TextureOptions::LINEAR)
 }
 
 #[cfg(test)]

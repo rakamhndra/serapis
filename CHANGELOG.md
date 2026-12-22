@@ -8,11 +8,20 @@ is stable yet, and `-alpha` marks a build that runs but is not supported.
 
 ## [Unreleased]
 
-No unreleased changes yet.
+### Added
+
+- **Brand assets and Windows PE resources (#50):** final Serapis logo SVG assets, the generated `serapis.ico` and `serapis-icon-64.rgba` assets, and Windows PE icon and version resources built with `winresource` ([#50](https://github.com/rakamhndra/serapis/pull/50)).
+- **Material 3 Expressive design foundation (#51):** root `DESIGN.md`, static Roboto fonts under `assets/fonts/`, and Nile Teal, Saffron, and warm-paper theme tokens in `serapis-shell` ([#51](https://github.com/rakamhndra/serapis/pull/51)).
+- **Brand PNG assets:** uploaded `serapis-lockup-background.png`, `serapis-lockup.png`, `serapis-symbol-background.png`, and `serapis-symbol.png` in `assets/brand/`, documented with dimensions, byte sizes, and SHA-256 hashes.
+- **Shell stabilization and UX (#52):** [ADR-0033](docs/adr/0033-shell-console-logs-single-instance.md), release-only Windows console suppression, the bounded in-app Logs pane with `Show logs`, std-only loopback single-instance forwarding, and `.apk` install deduplication ([#52](https://github.com/rakamhndra/serapis/pull/52)).
+
+### Changed
+
+- **Launcher GUI and docs sync:** Material 3 Expressive Home and Settings navigation, a branded hero status surface, a Roboto header with the embedded icon, concise labels, and synced README, brand asset, and changelog documentation.
 
 ## 0.3.0-alpha - 2026-12-21
 
-Prepared for packaging on `release/v0.3.0-alpha`; not tagged or published yet.
+Published on 2026-12-21 as the latest Windows x64 pre-release ([v0.3.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.3.0-alpha)).
 
 ### Added
 
@@ -276,6 +285,7 @@ release sets the specification and the project governance.
 - The logo uses the Android robot head under CC BY 3.0, with attribution and trademark limits
   stated explicitly.
 
+[0.3.0-alpha]: https://github.com/rakamhndra/serapis/releases/tag/v0.3.0-alpha
 [0.2.0-alpha]: https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha
-[0.1.0-alpha]: https://github.com/rakamhndra/Serapis/compare/v0.1.0...v0.1.0-alpha
-[0.1.0]: https://github.com/rakamhndra/Serapis/releases/tag/v0.1.0
+[0.1.0-alpha]: https://github.com/rakamhndra/serapis/compare/v0.1.0...v0.1.0-alpha
+[0.1.0]: https://github.com/rakamhndra/serapis/releases/tag/v0.1.0
