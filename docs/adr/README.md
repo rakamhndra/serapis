@@ -39,6 +39,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0028](0028-windows-audio-transport.md) | Windows audio reuses crosvm's vhost-user virtio-snd and win_audio; no second transport or unsafe crate | Accepted |
 | [0033](0033-shell-console-logs-single-instance.md) | Shell console suppression, bounded in-app logs, loopback single-instance forwarding, and APK install deduplication | Accepted |
 | [0034](0034-unified-setup-nsis-channel-v2.md) | Slim branded NSIS installer, unified setup modes, channel v2 provenance, and safe image deletion | Accepted |
+| [0035](0035-byo-phone-tool-boundary-and-pairing.md) | BYO Phone tool boundary, version detection, and wireless pairing validators | Accepted |
 
 ## Creating a new ADR
 

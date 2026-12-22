@@ -11,6 +11,7 @@ use crate::launcher::{
     action_availability,
 };
 use crate::launcher_settings::DeviceMode;
+use crate::phone_tools::{ToolKind, ToolStatus};
 use crate::theme;
 
 /// Every fixed visible launcher label, kept together for minimal-copy checks.
@@ -60,6 +61,14 @@ pub const UI_LABELS: &[&str] = &[
     "Continue",
     "Phone mode active",
     "ADB setup pending",
+    "ADB ready",
+    "ADB missing",
+    "ADB outdated",
+    "scrcpy ready",
+    "scrcpy missing",
+    "scrcpy outdated",
+    "Tool check failed",
+    "Refresh tools",
     "Image",
     "No image",
     "Delete image",
@@ -122,6 +131,7 @@ pub enum LauncherIntent {
     SetupCancel,
     SetMode(DeviceMode),
     DeleteImage,
+    RefreshPhoneTools,
 }
 
 /// Everything the launcher panel draws, owned by the shell app.
@@ -146,6 +156,8 @@ pub struct LauncherView {
     pub image_bytes: u64,
     pub image_error: Option<String>,
     pub image_confirm: bool,
+    pub adb_status: Option<ToolStatus>,
+    pub scrcpy_status: Option<ToolStatus>,
     logs_generation: u64,
     logs_text: String,
     logs_rich: Option<Arc<RichText>>,
@@ -174,6 +186,8 @@ impl Default for LauncherView {
             image_bytes: 0,
             image_error: None,
             image_confirm: false,
+            adb_status: None,
+            scrcpy_status: None,
             logs_generation: 0,
             logs_text: String::new(),
             logs_rich: None,
@@ -363,7 +377,7 @@ fn home_view(
     hero_surface(ui, view, roles, availability, intents);
     if view.mode == DeviceMode::MyPhone {
         ui.add_space(theme::SPACE[3]);
-        phone_mode_card(ui, roles);
+        phone_mode_card(ui, view, roles, intents);
     }
     ui.add_space(theme::SPACE[4]);
     install_card(ui, view, roles, availability.install_apk, intents);
@@ -380,14 +394,49 @@ fn home_view(
     preflight_card(ui, view, roles, intents);
 }
 
-fn phone_mode_card(ui: &mut Ui, roles: &theme::Roles) {
+fn tool_status_color(status: &ToolStatus, roles: &theme::Roles) -> egui::Color32 {
+    match status {
+        ToolStatus::Ready { .. } => roles.primary,
+        ToolStatus::TooOld { .. } => roles.secondary,
+        ToolStatus::Missing | ToolStatus::Failed => roles.error,
+    }
+}
+
+fn phone_mode_card(
+    ui: &mut Ui,
+    view: &LauncherView,
+    roles: &theme::Roles,
+    intents: &mut Vec<LauncherIntent>,
+) {
     card(ui, roles, |ui| {
-        ui.label(
-            RichText::new("Phone mode active")
-                .strong()
-                .color(roles.on_surface),
-        );
-        ui.label(RichText::new("ADB setup pending").color(roles.on_surface_variant));
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Phone mode active")
+                    .strong()
+                    .color(roles.on_surface),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if tonal_button(ui, true, "Refresh tools", roles) {
+                    intents.push(LauncherIntent::RefreshPhoneTools);
+                }
+            });
+        });
+        ui.add_space(theme::SPACE[1]);
+        if view.adb_status.is_none() || view.scrcpy_status.is_none() {
+            ui.label(RichText::new("Checking...").color(roles.on_surface_variant));
+            return;
+        }
+        if let Some(status) = &view.adb_status {
+            ui.label(
+                RichText::new(status.label(ToolKind::Adb)).color(tool_status_color(status, roles)),
+            );
+        }
+        if let Some(status) = &view.scrcpy_status {
+            ui.label(
+                RichText::new(status.label(ToolKind::Scrcpy))
+                    .color(tool_status_color(status, roles)),
+            );
+        }
     });
 }
 
