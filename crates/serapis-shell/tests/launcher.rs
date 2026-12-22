@@ -277,6 +277,12 @@ fn apk_drop_accepts_mixed_case_extension() {
 }
 
 #[test]
+fn launcher_settings_keep_logs_hidden_by_default() {
+    let view = serapis_shell::launcher_ui::LauncherView::default();
+    assert!(!view.show_logs);
+}
+
+#[test]
 fn launcher_command_and_state_types_are_send_and_debug() {
     fn assert_send_debug<T: Send + std::fmt::Debug>() {}
     fn assert_clone_eq_debug<T: Clone + PartialEq + Eq + std::fmt::Debug>() {}

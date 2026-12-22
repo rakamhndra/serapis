@@ -22,6 +22,8 @@ pub enum LauncherIntent {
     InstallApk(PathBuf),
     LaunchApp(String),
     ToggleTheme,
+    CopyLogs,
+    ClearLogs,
 }
 
 /// Everything the launcher panel draws, owned by the shell app.
@@ -38,6 +40,7 @@ pub struct LauncherView {
     pub install_path: String,
     pub busy: LauncherBusy,
     pub dark: bool,
+    pub show_logs: bool,
 }
 
 impl Default for LauncherView {
@@ -54,6 +57,7 @@ impl Default for LauncherView {
             install_path: String::new(),
             busy: LauncherBusy::default(),
             dark: false,
+            show_logs: false,
         }
     }
 }
@@ -122,7 +126,15 @@ pub fn show(ui: &mut Ui, view: &mut LauncherView, message: &str) -> Vec<Launcher
     install_card(ui, view, availability.install_apk, &mut intents);
 
     ui.add_space(theme::SPACE[3]);
-    ui.horizontal(|ui| {
+    settings_section(ui, view, &mut intents);
+
+    intents
+}
+
+fn settings_section(ui: &mut Ui, view: &mut LauncherView, intents: &mut Vec<LauncherIntent>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Settings").strong());
+        ui.checkbox(&mut view.show_logs, "Show logs");
         if ui
             .button(if view.dark { "Light" } else { "Dark" })
             .clicked()
@@ -130,7 +142,43 @@ pub fn show(ui: &mut Ui, view: &mut LauncherView, message: &str) -> Vec<Launcher
             intents.push(LauncherIntent::ToggleTheme);
         }
     });
+}
 
+/// Draw the flat monospace Logs pane that sits in its own bottom panel.
+pub fn logs_pane(ui: &mut Ui, dark: bool) -> Vec<LauncherIntent> {
+    let roles = theme::roles(dark);
+    let mut intents = Vec::new();
+    let logs = crate::log_buffer::snapshot_text();
+    let has_logs = !logs.is_empty();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Logs").strong());
+        if ui
+            .add_enabled(has_logs, egui::Button::new("Copy"))
+            .clicked()
+        {
+            intents.push(LauncherIntent::CopyLogs);
+        }
+        if ui
+            .add_enabled(has_logs, egui::Button::new("Clear"))
+            .clicked()
+        {
+            intents.push(LauncherIntent::ClearLogs);
+        }
+    });
+    if !has_logs {
+        ui.weak("No logs yet");
+        return intents;
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(logs).monospace().color(roles.on_surface))
+                    .selectable(true)
+                    .wrap(),
+            );
+        });
     intents
 }
 

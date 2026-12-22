@@ -37,6 +37,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0025](0025-guest-image-repack-provenance.md) | Official guest image repack, provenance, and filesystem | Accepted |
 | [0026](0026-per-user-nsis-windows-installer.md) | Per-user NSIS Windows installer | Accepted |
 | [0028](0028-windows-audio-transport.md) | Windows audio reuses crosvm's vhost-user virtio-snd and win_audio; no second transport or unsafe crate | Accepted |
+| [0033](0033-shell-console-logs-single-instance.md) | Shell console suppression, bounded in-app logs, loopback single-instance forwarding, and APK install deduplication | Accepted |
 
 ## Creating a new ADR
 

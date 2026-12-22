@@ -1,0 +1,107 @@
+use std::io::Write;
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use serapis_shell::single_instance::{
+    IpcCommand, MAX_LINE_BYTES, forward, handle_connection, spawn_listener,
+};
+
+fn listener_context() -> Arc<OnceLock<eframe::egui::Context>> {
+    let ctx = Arc::new(OnceLock::new());
+    assert!(ctx.set(eframe::egui::Context::default()).is_ok());
+    ctx
+}
+
+#[test]
+fn focus_command_round_trips_over_ephemeral_port() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = spawn_listener(listener, listener_context());
+    assert_eq!(
+        forward([port], &IpcCommand::Focus, Duration::from_millis(250)).unwrap(),
+        Some(port)
+    );
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(2)).unwrap(),
+        IpcCommand::Focus
+    );
+}
+
+#[test]
+fn install_apk_command_round_trips_over_ephemeral_port() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = spawn_listener(listener, listener_context());
+    let apk = PathBuf::from("samples/demo.apk");
+    let expected = std::fs::canonicalize(&apk)
+        .or_else(|_| std::path::absolute(&apk))
+        .unwrap();
+    assert_eq!(
+        forward(
+            [port],
+            &IpcCommand::InstallApk(apk),
+            Duration::from_millis(250)
+        )
+        .unwrap(),
+        Some(port)
+    );
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(2)).unwrap(),
+        IpcCommand::InstallApk(expected)
+    );
+}
+
+#[test]
+fn foreign_protocol_reply_is_not_treated_as_serapis() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+        }
+    });
+    assert_eq!(
+        forward([port], &IpcCommand::Focus, Duration::from_millis(250)).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn bogus_command_prefix_is_rejected_without_panicking() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client = TcpStream::connect(addr).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let handle = std::thread::spawn(move || handle_connection(server, Duration::from_millis(250)));
+    client.write_all(b"NOT_SERAPIS FOCUS\n").unwrap();
+    assert!(handle.join().unwrap().is_err());
+}
+
+#[test]
+fn non_utf8_line_is_rejected_without_panicking() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client = TcpStream::connect(addr).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let handle = std::thread::spawn(move || handle_connection(server, Duration::from_millis(250)));
+    client
+        .write_all(b"SERAPIS_IPC_V1 INSTALL_APK\t\xff\xfe\n")
+        .unwrap();
+    assert!(handle.join().unwrap().is_err());
+}
+
+#[test]
+fn oversized_payload_is_rejected_cleanly() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client = TcpStream::connect(addr).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let handle = std::thread::spawn(move || handle_connection(server, Duration::from_millis(250)));
+    let mut payload = b"SERAPIS_IPC_V1 INSTALL_APK\t".to_vec();
+    payload.extend(std::iter::repeat_n(b'a', MAX_LINE_BYTES + 64));
+    payload.push(b'\n');
+    client.write_all(&payload).unwrap();
+    assert!(handle.join().unwrap().is_err());
+}
