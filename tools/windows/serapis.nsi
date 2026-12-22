@@ -136,11 +136,13 @@ Section "Serapis" SEC_MAIN
 
   SetShellVarContext current
   CreateDirectory "$SMPROGRAMS"
-  CreateShortcut "$SMPROGRAMS\Serapis.lnk" "$INSTDIR\serapis-shell.exe" "" "$INSTDIR\serapis-shell.exe" 0
+  CreateDirectory "$SMPROGRAMS\Serapis"
+  Delete "$SMPROGRAMS\Serapis.lnk"
+  CreateShortcut "$SMPROGRAMS\Serapis\Serapis.lnk" "$INSTDIR\serapis-shell.exe" "" "$INSTDIR\serapis-shell.exe" 0
   CreateShortcut "$DESKTOP\Serapis.lnk" "$INSTDIR\serapis-shell.exe" "" "$INSTDIR\serapis-shell.exe" 0
   InitPluginsDir
   File "/oname=$PLUGINSDIR\set-shortcut-aumid.ps1" "${REPO_ROOT}\tools\windows\set-shortcut-aumid.ps1"
-  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\set-shortcut-aumid.ps1" "$SMPROGRAMS\Serapis.lnk" "Serapis.Launcher"'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\set-shortcut-aumid.ps1" "$SMPROGRAMS\Serapis\Serapis.lnk" "Serapis.Launcher"'
   Pop $0
   ${If} $0 != "0"
     DetailPrint "Warning: could not set the shortcut AppUserModelID (exit $0)"
@@ -201,6 +203,7 @@ FunctionEnd
 Section "Uninstall"
   SetShellVarContext current
   Delete "$SMPROGRAMS\Serapis.lnk"
+  RMDir /r "$SMPROGRAMS\Serapis"
   Delete "$DESKTOP\Serapis.lnk"
 
   ; Remove the association only when Serapis owns the .apk default and ProgID.

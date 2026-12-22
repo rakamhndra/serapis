@@ -10,7 +10,7 @@ The installer places program files in `%LOCALAPPDATA%\Programs\Serapis\` and doe
    ```
    The uninstaller also attempts this stop and refuses to remove binaries while Serapis is still running; it does not force-kill processes.
 2. Open **Settings > Apps > Installed apps > Serapis** (or **Add or remove programs**) and choose **Uninstall**.
-3. The uninstaller removes program files, the **Serapis** Start Menu shortcut, the per-user uninstall entry, the `HKCU\Software\Serapis` key, and only Serapis-owned `.apk` association keys under `HKCU\Software\Classes`.
+3. The uninstaller removes program files, the **Serapis** Start Menu folder and legacy `Serapis.lnk` shortcut, the per-user uninstall entry, the `HKCU\Software\Serapis` key, and only Serapis-owned `.apk` association keys under `HKCU\Software\Classes`.
 4. The uninstaller keeps `%LOCALAPPDATA%\Serapis\` by default, including the image, `super.raw`, the 12 GiB `gpt.raw`, `state.json`, and the logs.
    To delete it during uninstall, tick **Also remove Serapis data and Android images** (unchecked by default).
    You can also delete `%LOCALAPPDATA%\Serapis\` manually after uninstalling.

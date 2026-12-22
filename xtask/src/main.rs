@@ -762,8 +762,12 @@ mod tests {
     #[test]
     fn the_installer_creates_the_start_menu_shortcut_with_the_launcher_aumid() {
         let script = read_serapis_nsi();
+        assert!(
+            script.contains("CreateDirectory \"$SMPROGRAMS\\Serapis\""),
+            "the launcher shortcut must live in the dedicated Serapis folder"
+        );
         assert!(script.contains(
-            "CreateShortcut \"$SMPROGRAMS\\Serapis.lnk\" \"$INSTDIR\\serapis-shell.exe\""
+            "CreateShortcut \"$SMPROGRAMS\\Serapis\\Serapis.lnk\" \"$INSTDIR\\serapis-shell.exe\""
         ));
         assert!(
             script.contains(
@@ -772,7 +776,28 @@ mod tests {
         );
         assert!(script.contains("\"Serapis.Launcher\""));
         assert!(script.contains("set-shortcut-aumid.ps1"));
+        assert!(script.contains("\"$SMPROGRAMS\\Serapis\\Serapis.lnk\" \"Serapis.Launcher\""));
         assert!(script.contains("\"$DESKTOP\\Serapis.lnk\" \"Serapis.Launcher\""));
+        assert!(
+            script.contains("RMDir /r \"$SMPROGRAMS\\Serapis\""),
+            "uninstall must clean the dedicated Serapis Start Menu folder"
+        );
+        assert!(
+            !script.contains("CreateShortcut \"$SMPROGRAMS\\Serapis.lnk\""),
+            "the legacy Start Menu shortcut path must no longer be created"
+        );
+        let uninstall_start = script.find("Section \"Uninstall\"").unwrap();
+        let install_start = script.find("Section \"Serapis\" SEC_MAIN").unwrap();
+        let install_section = &script[install_start..uninstall_start];
+        let uninstall_section = &script[uninstall_start..];
+        assert!(
+            install_section.contains("Delete \"$SMPROGRAMS\\Serapis.lnk\""),
+            "install upgrade must remove the legacy Start Menu shortcut path"
+        );
+        assert!(
+            uninstall_section.contains("Delete \"$SMPROGRAMS\\Serapis.lnk\""),
+            "uninstall must remove the legacy Start Menu shortcut path"
+        );
     }
 
     #[test]
