@@ -269,3 +269,17 @@ fn apply_installs_theme_and_preserves_monospace() {
         "the theme must not drop the default monospace style"
     );
 }
+
+#[test]
+fn preinstalled_fonts_support_first_frame_named_families() {
+    let ctx = Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx, false);
+    let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+        eframe::egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Serapis");
+            let _ = ui.button("Start Serapis");
+        });
+    });
+    assert!(!output.shapes.is_empty());
+}

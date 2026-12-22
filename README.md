@@ -13,7 +13,9 @@
 <p align="center">Runs Android apps as native windows on Windows 10/11 and Linux x64, from one codebase.</p>
 
 > [!IMPORTANT]
-> **Project stage: `v0.3.0-alpha` is tagged and published as the latest Windows x64 pre-release (2026-12-21, commit `5952d23`).**
+> **Project stage: `v0.4.0-alpha` is prepared on `release/v0.4.0-alpha` (2026-12-23) and is not tagged or published yet.**
+> The prepared `v0.4.0-alpha` package adds the M3 Expressive Launcher GUI and Roboto theme, final brand assets, a slim 3-page NSIS installer with `--setup`, BYO Phone tool status, and manifest-tracked shortcut cleanup (PRs #50-#56).
+> **`v0.3.0-alpha` remains the latest published Windows x64 pre-release (2026-12-21, commit `5952d23`).**
 > The [v0.3.0-alpha release page](https://github.com/rakamhndra/serapis/releases/tag/v0.3.0-alpha) ships an unsigned portable zip and per-user installer with the Launcher GUI, diagnostics bundle, desktop image polish, NSIS installer, Windows playback-only audio, and crosvm patch `0004`.
 > It has **Windows playback-only audio**: crosvm's automatic vhost-user `virtio-snd` + `win_audio`/WASAPI path plays 48 kHz stereo S16 PCM, while microphone/capture, volume UI, and device picker are not implemented ([ADR-0028](docs/adr/0028-windows-audio-transport.md)).
 > The alpha also has no Play Services and no ARM, and it needs a WHPX-capable Windows 10 22H2+ or Windows 11 host (with no Python runtime requirement).
