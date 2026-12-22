@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/serapis-lockup-background.svg" width="512" alt="Serapis">
+  <img src="assets/brand/serapis-lockup-background.png" width="512" alt="Serapis">
 </p>
 
 <p align="center"><strong>Android Compatibility Layer for Windows and Linux</strong></p>
