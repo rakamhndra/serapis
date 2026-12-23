@@ -12,7 +12,7 @@ No unreleased changes yet.
 
 ## 0.4.0-alpha - 2026-12-23
 
-Prepared on `release/v0.4.0-alpha`; not tagged or published yet.
+Published on 2026-12-23 as the latest Windows x64 pre-release ([v0.4.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.4.0-alpha), tag `f67dbc3`, commit `6a52093`).
 
 ### Added
 
@@ -32,10 +32,11 @@ Prepared on `release/v0.4.0-alpha`; not tagged or published yet.
 ### Fixed
 
 - **Release shell first-frame fonts:** install and bind the named Roboto families before the first egui pass so the release GUI does not panic on its first heading; covered by a theme regression test.
+- **Installer NSIS 3.10 fixes (#58):** order `Function .onInit` after the optional `.apk` section so `${SEC_APK}` resolves, and embed `0.4.0-alpha` setup PE version metadata through `VIProductVersion` and `VIAddVersionKey` ([#58](https://github.com/rakamhndra/serapis/pull/58)).
 
 ## 0.3.0-alpha - 2026-12-21
 
-Published on 2026-12-21 as the latest Windows x64 pre-release ([v0.3.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.3.0-alpha)).
+Published on 2026-12-21 as a Windows x64 pre-release ([v0.3.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.3.0-alpha)).
 
 ### Added
 

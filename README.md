@@ -6,17 +6,15 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <a href="https://github.com/rakamhndra/serapis/releases/tag/v0.3.0-alpha"><img alt="Release: v0.3.0-alpha" src="https://img.shields.io/badge/release-v0.3.0--alpha-blueviolet"></a>
+  <a href="https://github.com/rakamhndra/serapis/releases/tag/v0.4.0-alpha"><img alt="Release: v0.4.0-alpha" src="https://img.shields.io/badge/release-v0.4.0--alpha-blueviolet"></a>
   <a href="#platforms"><img alt="Platforms: Windows, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey"></a>
 </p>
 
 <p align="center">Runs Android apps as native windows on Windows 10/11 and Linux x64, from one codebase.</p>
 
 > [!IMPORTANT]
-> **Project stage: `v0.4.0-alpha` is prepared on `release/v0.4.0-alpha` (2026-12-23) and is not tagged or published yet.**
-> The prepared `v0.4.0-alpha` package adds the M3 Expressive Launcher GUI and Roboto theme, final brand assets, a slim 3-page NSIS installer with `--setup`, BYO Phone tool status, and manifest-tracked shortcut cleanup (PRs #50-#56).
-> **`v0.3.0-alpha` remains the latest published Windows x64 pre-release (2026-12-21, commit `5952d23`).**
-> The [v0.3.0-alpha release page](https://github.com/rakamhndra/serapis/releases/tag/v0.3.0-alpha) ships an unsigned portable zip and per-user installer with the Launcher GUI, diagnostics bundle, desktop image polish, NSIS installer, Windows playback-only audio, and crosvm patch `0004`.
+> **Project stage: `v0.4.0-alpha` is tagged (`f67dbc344a9681f9b84201f20442ad8bba55fee8`) and published on 2026-12-23 as the latest Windows x64 pre-release (commit `6a52093`, PRs #50-#58).**
+> The [v0.4.0-alpha release page](https://github.com/rakamhndra/serapis/releases/tag/v0.4.0-alpha) ships an unsigned portable zip and per-user NSIS 3.10 installer with the M3 Expressive Launcher GUI, Roboto theme, final brand assets, `--setup` dual modes, BYO Phone tool status, and manifest-tracked shortcut cleanup.
 > It has **Windows playback-only audio**: crosvm's automatic vhost-user `virtio-snd` + `win_audio`/WASAPI path plays 48 kHz stereo S16 PCM, while microphone/capture, volume UI, and device picker are not implemented ([ADR-0028](docs/adr/0028-windows-audio-transport.md)).
 > The alpha also has no Play Services and no ARM, and it needs a WHPX-capable Windows 10 22H2+ or Windows 11 host (with no Python runtime requirement).
 > Start with the [quickstart](docs/alpha/quickstart.md) and read the [limitations](docs/alpha/limitations.md) first.
@@ -54,7 +52,7 @@ section explains why.
 
 ## Platforms
 
-- **Windows x64:** `v0.3.0-alpha` supports Windows 10 22H2+ and Windows 11 hosts with WHPX and the Microsoft Visual C++ 2015-2022 x64 Redistributable; no Python runtime is required.
+- **Windows x64:** `v0.4.0-alpha` supports Windows 10 22H2+ and Windows 11 hosts with WHPX and the Microsoft Visual C++ 2015-2022 x64 Redistributable; no Python runtime is required.
 - **Linux x64:** the M1 guest control plane is proven, but the shell, audio, and acceptance rows are paused until a non-nested KVM host with a GPU exists ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
 
 ## Why not "Wine for Android"
@@ -135,7 +133,7 @@ The full design, including the state machine and data flow, is in the
 | **M4** | Container backend on Linux | the same apps, lower CPU overhead |
 | **M5** | Distribution | the installer works on a clean machine |
 
-**M3** is complete for Windows/WHPX and shipped in [`v0.2.0-alpha`](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha); the latest published Windows x64 pre-release is [`v0.3.0-alpha`](https://github.com/rakamhndra/serapis/releases/tag/v0.3.0-alpha), which adds the Launcher GUI, installer, diagnostics, and playback-only audio ([M3 acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); the `v0.1.0-alpha` zip predates M3, and Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
+**M3** is complete for Windows/WHPX and shipped in [`v0.2.0-alpha`](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha); the latest published Windows x64 pre-release is [`v0.4.0-alpha`](https://github.com/rakamhndra/serapis/releases/tag/v0.4.0-alpha), which adds the M3 Expressive Launcher GUI, slim NSIS installer, channel v2, BYO Phone tool boundary, and shortcut cleanup ([M3 acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); the `v0.1.0-alpha` zip predates M3, and Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
 
 **Execution order:** M0 → M1 → M3 → M4 → M5. M2 (Google layer) is off the critical path,
 because developers test their own APK and do not need the Play Store.
@@ -149,7 +147,7 @@ days, the Windows backend moves to QEMU; if gfxstream cannot be embedded, v1 shi
 Linux-only. The initial nested-host M0 result deferred Windows to v1.5, which is historical context
 in [design §2](docs/design/2026-12-01-serapis-design.md) and
 [ADR-0011](docs/adr/0011-m1-scope-after-m0.md); [ADR-0013](docs/adr/0013-windows-first-v0.1.0-alpha.md)
-later made Windows the first alpha target, and `v0.3.0-alpha` now ships M3 per-app windows with the Launcher GUI on Windows/WHPX.
+later made Windows the first alpha target, and `v0.4.0-alpha` now ships M3 per-app windows with the Launcher GUI on Windows/WHPX.
 
 Runnable plans live in [docs/plans/](docs/plans/). M0 and M1 are written down to the
 command, and M2-M5 are outlines with gates fixed in advance. The Linux x64 M1 resume point remains the
@@ -217,7 +215,7 @@ and [M3 plan](docs/plans/2026-12-01-m3-per-app-windows.md).
 
 ## Contributing
 
-The project is an active Windows x64 `v0.3.0-alpha` alpha. The most useful contributions right now are testing on Windows 10/11 with WHPX and clear bug reports, Linux x64 backend work, and fixes for the remaining alpha limitations listed in [docs/alpha/limitations.md](docs/alpha/limitations.md).
+The project is an active Windows x64 `v0.4.0-alpha` pre-release. The most useful contributions right now are testing on Windows 10/11 with WHPX and clear bug reports, Linux x64 backend work, and fixes for the remaining alpha limitations listed in [docs/alpha/limitations.md](docs/alpha/limitations.md).
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request. All
 participation falls under the [Code of Conduct](CODE_OF_CONDUCT.md).
