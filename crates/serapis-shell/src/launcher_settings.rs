@@ -5,15 +5,18 @@ use std::path::{Path, PathBuf};
 /// File name under the data directory.
 pub const LAUNCHER_SETTINGS_FILE: &str = "launcher-settings.json";
 
-/// The user's selected launch mode.
+/// The user's selected launcher mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DeviceMode {
+pub enum LauncherMode {
     #[default]
     CustomAosp,
     MyPhone,
 }
 
-impl DeviceMode {
+/// Backward-compatible alias for the persisted launcher mode.
+pub type DeviceMode = LauncherMode;
+
+impl LauncherMode {
     /// Stable persistence value.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -43,7 +46,7 @@ impl DeviceMode {
 /// Persisted launcher settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LauncherSettings {
-    pub mode: DeviceMode,
+    pub mode: LauncherMode,
 }
 
 impl LauncherSettings {
@@ -63,7 +66,7 @@ impl LauncherSettings {
         let mode = value
             .get("mode")
             .and_then(serde_json::Value::as_str)
-            .and_then(DeviceMode::parse)
+            .and_then(LauncherMode::parse)
             .unwrap_or_default();
         Self { mode }
     }

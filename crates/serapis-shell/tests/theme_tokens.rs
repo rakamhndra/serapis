@@ -12,32 +12,42 @@ fn assert_pairs(name: &str, pairs: &[(&str, Color32, Color32)]) {
     }
 }
 
+fn assert_ui_pairs(name: &str, pairs: &[(&str, Color32, Color32)]) {
+    for (pair, foreground, background) in pairs {
+        let ratio = theme::contrast_ratio(*foreground, *background);
+        assert!(
+            ratio >= 3.0,
+            "{name} {pair} contrast {ratio:.2} is below 3:1"
+        );
+    }
+}
+
 #[test]
 fn light_roles_match_design_tokens() {
-    assert_eq!(LIGHT.primary, Color32::from_rgb(0x00, 0x6B, 0x5F));
+    assert_eq!(LIGHT.primary, Color32::from_rgb(0x00, 0x6B, 0x4B));
     assert_eq!(LIGHT.on_primary, Color32::from_rgb(0xFF, 0xFF, 0xFF));
-    assert_eq!(LIGHT.secondary, Color32::from_rgb(0x7A, 0x59, 0x00));
-    assert_eq!(LIGHT.surface, Color32::from_rgb(0xFB, 0xF8, 0xF2));
-    assert_eq!(LIGHT.on_surface, Color32::from_rgb(0x1A, 0x1C, 0x1B));
+    assert_eq!(LIGHT.secondary, Color32::from_rgb(0x2F, 0x5D, 0x48));
+    assert_eq!(LIGHT.surface, Color32::from_rgb(0xF7, 0xFB, 0xF8));
+    assert_eq!(LIGHT.on_surface, Color32::from_rgb(0x0D, 0x15, 0x11));
     assert_eq!(
         LIGHT.surface_container_highest,
-        Color32::from_rgb(0xE3, 0xDE, 0xD6)
+        Color32::from_rgb(0xD8, 0xE5, 0xDD)
     );
-    assert_eq!(LIGHT.outline, Color32::from_rgb(0x5A, 0x66, 0x63));
+    assert_eq!(LIGHT.outline, Color32::from_rgb(0x55, 0x64, 0x5B));
 }
 
 #[test]
 fn dark_roles_match_design_tokens() {
-    assert_eq!(DARK.primary, Color32::from_rgb(0x80, 0xD5, 0xC6));
-    assert_eq!(DARK.on_primary, Color32::from_rgb(0x00, 0x37, 0x31));
-    assert_eq!(DARK.secondary, Color32::from_rgb(0xF2, 0xC1, 0x4E));
-    assert_eq!(DARK.surface, Color32::from_rgb(0x10, 0x14, 0x12));
-    assert_eq!(DARK.on_surface, Color32::from_rgb(0xE1, 0xE3, 0xE0));
+    assert_eq!(DARK.primary, Color32::from_rgb(0x5D, 0xF2, 0xA5));
+    assert_eq!(DARK.on_primary, Color32::from_rgb(0x00, 0x39, 0x1C));
+    assert_eq!(DARK.secondary, Color32::from_rgb(0x8C, 0xD7, 0xA8));
+    assert_eq!(DARK.surface, Color32::from_rgb(0x07, 0x0B, 0x09));
+    assert_eq!(DARK.on_surface, Color32::from_rgb(0xF0, 0xF6, 0xF2));
     assert_eq!(
         DARK.surface_container_highest,
-        Color32::from_rgb(0x31, 0x36, 0x33)
+        Color32::from_rgb(0x22, 0x30, 0x29)
     );
-    assert_eq!(DARK.outline, Color32::from_rgb(0x89, 0x93, 0x91));
+    assert_eq!(DARK.outline, Color32::from_rgb(0x7A, 0x8E, 0x83));
 }
 
 #[test]
@@ -75,6 +85,11 @@ fn all_intended_text_pairs_meet_wcag_aa() {
                     scheme.surface_container_highest,
                 ),
                 (
+                    "on-surface/surface-container-high",
+                    scheme.on_surface,
+                    scheme.surface_container_high,
+                ),
+                (
                     "on-surface-variant/surface",
                     scheme.on_surface_variant,
                     scheme.surface,
@@ -89,6 +104,11 @@ fn all_intended_text_pairs_meet_wcag_aa() {
                     scheme.on_surface_variant,
                     scheme.surface_container_highest,
                 ),
+                (
+                    "on-surface-variant/surface-container-high",
+                    scheme.on_surface_variant,
+                    scheme.surface_container_high,
+                ),
                 ("outline/surface", scheme.outline, scheme.surface),
             ],
         );
@@ -96,12 +116,32 @@ fn all_intended_text_pairs_meet_wcag_aa() {
 }
 
 #[test]
+fn essential_ui_and_large_text_pairs_meet_three_to_one() {
+    for (scheme, name) in [(&LIGHT, "light"), (&DARK, "dark")] {
+        assert_ui_pairs(
+            name,
+            &[
+                ("primary/surface", scheme.primary, scheme.surface),
+                ("secondary/surface", scheme.secondary, scheme.surface),
+                ("outline/surface", scheme.outline, scheme.surface),
+                ("error/surface", scheme.error, scheme.surface),
+                (
+                    "error/error-container",
+                    scheme.on_error_container,
+                    scheme.error_container,
+                ),
+            ],
+        );
+    }
+}
+
+#[test]
 fn high_contrast_pairs_documented_in_design_md_hold() {
-    assert!(theme::contrast_ratio(DARK.primary, DARK.surface) >= 8.7);
-    assert!(theme::contrast_ratio(DARK.secondary, DARK.surface) >= 8.7);
-    assert!(theme::contrast_ratio(LIGHT.on_surface, LIGHT.surface) >= 12.0);
-    assert!(theme::contrast_ratio(DARK.on_surface, DARK.surface) >= 12.0);
-    assert!(theme::contrast_ratio(LIGHT.primary, LIGHT.surface) >= 6.0);
+    assert!(theme::contrast_ratio(DARK.primary, DARK.surface) >= 12.0);
+    assert!(theme::contrast_ratio(DARK.secondary, DARK.surface) >= 10.0);
+    assert!(theme::contrast_ratio(LIGHT.on_surface, LIGHT.surface) >= 15.0);
+    assert!(theme::contrast_ratio(DARK.on_surface, DARK.surface) >= 15.0);
+    assert!(theme::contrast_ratio(LIGHT.primary, LIGHT.surface) >= 5.0);
 }
 
 #[test]

@@ -6,6 +6,11 @@
 pub const GUEST_WIDTH: u16 = 720;
 pub const GUEST_HEIGHT: u16 = 1280;
 
+/// Default landscape launcher window size.
+pub const LAUNCHER_DEFAULT_SIZE: [f32; 2] = [1024.0, 680.0];
+/// Minimum landscape launcher window size.
+pub const LAUNCHER_MIN_SIZE: [f32; 2] = [860.0, 580.0];
+
 /// Map a point inside the surface rectangle to a guest screen pixel.
 ///
 /// Returns `None` when the point is outside `rect`, so a click on the surrounding frame is
@@ -54,7 +59,7 @@ use crate::launcher::{
     DiagnosticsOutput, LauncherCommand, LauncherPhase, PreflightSummary, cli_command_spec,
     current_target_os, folder_open_command, is_apk_path, parse_app_list, parse_diagnostics_output,
 };
-use crate::launcher_settings::{DeviceMode, LauncherSettings};
+use crate::launcher_settings::{LauncherMode, LauncherSettings};
 use crate::launcher_ui::{LauncherIntent, LauncherTab, LauncherView};
 use crate::native::Attachment;
 use crate::phone_tools::{ToolKind, probe_phone_tools};
@@ -271,7 +276,7 @@ impl App {
         let mut app = Self {
             data_dir,
             theme_applied: false,
-            dark: false,
+            dark: true,
             state: None,
             profile: None,
             package: String::new(),
@@ -357,7 +362,7 @@ impl App {
         }
     }
 
-    fn persist_mode(&mut self, mode: DeviceMode) -> bool {
+    fn persist_mode(&mut self, mode: LauncherMode) -> bool {
         let settings = LauncherSettings { mode };
         match settings.save(&self.data_dir) {
             Ok(()) => {
@@ -372,7 +377,7 @@ impl App {
         }
     }
 
-    fn finish_setup(&mut self, ctx: &egui::Context, mode: DeviceMode) {
+    fn finish_setup(&mut self, ctx: &egui::Context, mode: LauncherMode) {
         if !self.persist_mode(mode) {
             return;
         }
@@ -381,17 +386,17 @@ impl App {
         self.launcher.setup_active = false;
         self.launcher.tab = LauncherTab::Home;
         self.message = match mode {
-            DeviceMode::CustomAosp => "Setup complete".to_owned(),
-            DeviceMode::MyPhone => "Phone mode active".to_owned(),
+            LauncherMode::CustomAosp => "Setup complete".to_owned(),
+            LauncherMode::MyPhone => "Phone mode active".to_owned(),
         };
         self.refresh_image_usage();
-        if mode == DeviceMode::CustomAosp && !has_local_image(&self.data_dir) {
+        if mode == LauncherMode::CustomAosp && !has_local_image(&self.data_dir) {
             self.spawn_channel_v2_check(ctx);
         }
         ctx.request_repaint();
     }
 
-    fn set_mode(&mut self, ctx: &egui::Context, mode: DeviceMode) {
+    fn set_mode(&mut self, ctx: &egui::Context, mode: LauncherMode) {
         if mode == self.launcher.mode {
             self.launcher.setup_choice = mode;
             return;
@@ -403,7 +408,7 @@ impl App {
         self.launcher.mode = mode;
         self.launcher.setup_choice = mode;
         self.message = "Mode saved".to_owned();
-        if mode == DeviceMode::CustomAosp && !has_local_image(&self.data_dir) {
+        if mode == LauncherMode::CustomAosp && !has_local_image(&self.data_dir) {
             self.spawn_channel_v2_check(ctx);
         }
         ctx.request_repaint();
@@ -472,6 +477,8 @@ impl App {
             return;
         }
         self.phone_tools_running = true;
+        self.launcher.adb_status = None;
+        self.launcher.scrcpy_status = None;
         crate::shell_log!("checking user-supplied phone tools");
         self.spawn_launcher_job(ctx, || LauncherEvent::PhoneTools(probe_phone_tools()));
     }
@@ -2126,7 +2133,7 @@ impl eframe::App for App {
         poll_pending(&mut self.pending, &mut self.message);
         self.poll_launcher_events(ctx);
         self.poll_ipc(ctx);
-        if self.launcher.mode == DeviceMode::MyPhone
+        if self.launcher.mode == LauncherMode::MyPhone
             && self.launcher.adb_status.is_none()
             && !self.phone_tools_running
         {
@@ -2171,73 +2178,93 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
 
-        egui::TopBottomPanel::top("title").show(ctx, |ui| {
-            ui.add_space(crate::theme::SPACE[2]);
-            ui.horizontal(|ui| {
-                if let Some(texture) = &self.brand_texture {
-                    ui.add(egui::Image::new((texture.0.id(), egui::vec2(32.0, 32.0))));
-                }
-                ui.add_space(crate::theme::SPACE[1]);
-                ui.heading(if self.launcher.setup_active {
-                    "Serapis Setup"
-                } else {
-                    "Serapis"
+        self.launcher.active_windows = self.registry.tasks().count();
+        let mut intents = Vec::new();
+        let icon_id = self.brand_texture.as_ref().map(|texture| texture.0.id());
+        egui::TopBottomPanel::top("top_nav")
+            .frame(
+                egui::Frame::NONE
+                    .fill(crate::theme::roles(self.dark).surface)
+                    .inner_margin(egui::Margin::symmetric(16, 12)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(id) = icon_id {
+                        ui.add(egui::Image::new((id, egui::vec2(36.0, 36.0))));
+                        ui.add_space(crate::theme::SPACE[1]);
+                    }
+                    intents.extend(crate::launcher_ui::top_navigation(ui, &mut self.launcher));
                 });
             });
-            ui.add_space(crate::theme::SPACE[1]);
-        });
 
-        let mut intents = Vec::new();
-        if self.launcher.show_logs {
-            let roles = crate::theme::roles(self.dark);
-            let launcher = &mut self.launcher;
-            egui::TopBottomPanel::bottom("logs")
+        let show_logs = self.launcher.show_logs;
+        let roles = crate::theme::roles(self.dark);
+        let logs_panel = if show_logs {
+            egui::TopBottomPanel::bottom("logs_dock_expanded")
                 .resizable(true)
                 .default_height(220.0)
                 .min_height(120.0)
-                .frame(
-                    egui::Frame::NONE
-                        .fill(roles.surface_container)
-                        .inner_margin(egui::Margin::same(crate::theme::SPACE[3] as i8)),
-                )
-                .show(ctx, |ui| {
-                    intents.extend(crate::launcher_ui::logs_pane(ui, launcher));
-                });
-        }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                intents.extend(crate::launcher_ui::show(
-                    ui,
-                    &mut self.launcher,
-                    &self.message,
-                ));
-                ui.add_space(crate::theme::SPACE[3]);
-                egui::CollapsingHeader::new("Developer")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        ui.label("Application");
-                        ui.add(TextEdit::singleline(&mut self.package).hint_text("package name"));
-                        ui.horizontal(|ui| {
-                            // One control call at a time: the buttons stay disabled until the worker answers.
-                            let can_run = !self.package.is_empty() && self.pending.is_none();
-                            if ui
-                                .add_enabled(can_run, egui::Button::new("Launch"))
-                                .clicked()
-                            {
-                                self.launch(ctx);
-                            }
-                            if ui
-                                .add_enabled(can_run, egui::Button::new("Screenshot"))
-                                .clicked()
-                            {
-                                self.shot(ctx);
-                            }
-                        });
-                        ui.add_space(crate::theme::SPACE[3]);
-                        ui.weak("Crosvm window");
-                    });
+                .max_height(360.0)
+        } else {
+            egui::TopBottomPanel::bottom("logs_dock_collapsed")
+                .resizable(false)
+                .exact_height(52.0)
+        };
+        logs_panel
+            .frame(
+                egui::Frame::NONE
+                    .fill(roles.surface_container_low)
+                    .inner_margin(egui::Margin::same(12)),
+            )
+            .show(ctx, |ui| {
+                intents.extend(crate::launcher_ui::logs_dock(ui, &mut self.launcher));
             });
-        });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(crate::theme::roles(self.dark).surface)
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    intents.extend(crate::launcher_ui::show(
+                        ui,
+                        &mut self.launcher,
+                        &self.message,
+                    ));
+                    if !self.launcher.setup_active {
+                        ui.add_space(crate::theme::SPACE[3]);
+                        egui::CollapsingHeader::new("Developer")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.label("Application");
+                                ui.add(
+                                    TextEdit::singleline(&mut self.package)
+                                        .hint_text("package name"),
+                                );
+                                ui.horizontal(|ui| {
+                                    // One control call at a time: the buttons stay disabled until the worker answers.
+                                    let can_run =
+                                        !self.package.is_empty() && self.pending.is_none();
+                                    if ui
+                                        .add_enabled(can_run, egui::Button::new("Launch"))
+                                        .clicked()
+                                    {
+                                        self.launch(ctx);
+                                    }
+                                    if ui
+                                        .add_enabled(can_run, egui::Button::new("Screenshot"))
+                                        .clicked()
+                                    {
+                                        self.shot(ctx);
+                                    }
+                                });
+                                ui.add_space(crate::theme::SPACE[3]);
+                                ui.weak("Crosvm window");
+                            });
+                    }
+                });
+            });
         for intent in intents {
             self.handle_launcher_intent(ctx, intent);
         }

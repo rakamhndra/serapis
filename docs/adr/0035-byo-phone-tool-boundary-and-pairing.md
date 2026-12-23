@@ -1,9 +1,9 @@
 # 0035 - BYO Phone tool boundary, version detection, and wireless pairing validators
 
 - **Date:** 2026-12-23
-- **Status:** Accepted
+- **Status:** Accepted; tool download boundary amended for v0.5 by [0032](0032-dual-backend-local-vm-and-adb-phone.md)
 - **Decides:** the external `adb` and `scrcpy` trust boundary, minimum versions, verified scrcpy v5.1 virtual-display flags, pairing input validators, and read-only status reporting for My Phone mode
-- **Related:** [0034](0034-unified-setup-nsis-channel-v2.md), [0023](0023-launcher-gui-egui-shell.md), and `DESIGN.md`
+- **Related:** [0032](0032-dual-backend-local-vm-and-adb-phone.md), [0034](0034-unified-setup-nsis-channel-v2.md), [0023](0023-launcher-gui-egui-shell.md), and `DESIGN.md`
 
 ## Context
 
