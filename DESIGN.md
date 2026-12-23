@@ -22,11 +22,13 @@ It is also the direction and filter contract for `anti-slop`: `DESIGN.md` suppli
 - The four SVG masters are supplied brand artwork; never alter, recolor, trace, or redesign their geometry in code or docs.
 - `assets/brand/serapis.ico` and `assets/brand/serapis-icon-64.rgba` are generated only by `tools/brand/generate_brand_assets.py` from the primary background symbol.
 - Any new icon size or platform asset must be derived from the same source files and documented in `assets/brand/README.md`.
+- The launcher window UI never renders the Serapis mark inside its header or panels; the brand assets are used for the OS window icon, taskbar identity, and installer artwork only.
 
 ## Colour Roles
 
 The v0.5 host UI uses fixed Serapis schemes, not Windows-accent HCT generation.
-The dark scheme uses the exact emerald/mint and charcoal roles from the supplied launcher mockups, and the light scheme is its accessible counterpart.
+Dark mode is the startup default.
+The dark scheme uses the exact emerald/mint and charcoal roles from the Stitch launcher screens, and the light scheme is its cohesive mint-paper counterpart with soft off-white surfaces, crisp container steps, and a deep emerald primary.
 Use role names in code, never raw hex values outside this contract and `theme.rs`.
 Text and icons use the paired `on-*` role over their parent fill.
 Containers are fills, not text backgrounds unless paired with their `on-*` role.
@@ -36,28 +38,28 @@ Surface steps map to the launcher hierarchy: `surface` is the page ground, `surf
 
 | Role | Value | Intended use |
 |---|---|---|
-| `primary` | `#006B4B` | Emerald: primary action, selection, and focus |
+| `primary` | `#006D3B` | Emerald: primary action, selection, and focus |
 | `on_primary` | `#FFFFFF` | Text and icons on primary |
-| `primary_container` | `#A4F5CD` | Tonal action, hover, and text selection fill |
-| `on_primary_container` | `#002114` | Text and icons on primary container |
-| `secondary` | `#2F5D48` | Deep green accent for emphasis, warnings, and secondary actions |
+| `primary_container` | `#8CF8B9` | Tonal action, hover, and text selection fill |
+| `on_primary_container` | `#00210F` | Text and icons on primary container |
+| `secondary` | `#2B6A48` | Deep green accent for emphasis, warnings, and secondary actions |
 | `on_secondary` | `#FFFFFF` | Text and icons on secondary |
-| `secondary_container` | `#BCEED1` | Accent container |
-| `on_secondary_container` | `#052013` | Text and icons on accent container |
-| `surface` | `#F7FBF8` | Soft mint paper background |
-| `on_surface` | `#0D1511` | Primary text and icons |
-| `on_surface_variant` | `#3E4A43` | Muted text and icons |
-| `surface_variant` | `#D6E3DB` | Recessed neutral fill |
-| `surface_container_lowest` | `#FFFFFF` | Input and lowest-emphasis container |
-| `surface_container_low` | `#F0F7F2` | Low-emphasis group and dock |
-| `surface_container` | `#E8F1EB` | Standard bento card and nav container |
-| `surface_container_high` | `#E0EBE4` | Hero card and inner tile |
-| `surface_container_highest` | `#D8E5DD` | Highest-emphasis group |
-| `outline` | `#55645B` | Focus and essential borders |
-| `outline_variant` | `#B6C7BC` | Decorative dividers and input strokes only |
+| `secondary_container` | `#C9F2D7` | Accent container |
+| `on_secondary_container` | `#072113` | Text and icons on accent container |
+| `surface` | `#F5FAF7` | Soft mint-tinted paper background |
+| `on_surface` | `#111A15` | Primary text and icons |
+| `on_surface_variant` | `#3B4A42` | Muted text and icons |
+| `surface_variant` | `#D3E2DA` | Recessed neutral fill |
+| `surface_container_lowest` | `#FFFFFF` | Input field container |
+| `surface_container_low` | `#EFF6F2` | Low-emphasis group and dock |
+| `surface_container` | `#E8F1EC` | Standard bento card and nav container |
+| `surface_container_high` | `#E0EBE5` | Hero card and inner tile |
+| `surface_container_highest` | `#D7E4DD` | Highest-emphasis group |
+| `outline` | `#55665D` | Focus and essential borders |
+| `outline_variant` | `#BCCAC2` | Decorative dividers and input strokes only |
 | `error` | `#BA1A1A` | Error state and action |
 | `on_error` | `#FFFFFF` | Text and icons on error |
-| `error_container` | `#FFD0CC` | Error container |
+| `error_container` | `#FFDAD6` | Error container |
 | `on_error_container` | `#410002` | Text and icons on error container |
 
 ### Dark scheme
@@ -69,7 +71,7 @@ Surface steps map to the launcher hierarchy: `surface` is the page ground, `surf
 | `primary_container` | `#064E2B` | Tonal action, badge, and hover fill |
 | `on_primary_container` | `#8CF8B9` | Text and icons on primary container |
 | `secondary` | `#8CD7A8` | Muted mint accent for emphasis, progress, and secondary actions |
-| `on_secondary` | `#00391C` | Text and icons on secondary |
+| `on_secondary` | `#07381F` | Text and icons on secondary |
 | `secondary_container` | `#144029` | Accent container |
 | `on_secondary_container` | `#C9F2D7` | Text and icons on accent container |
 | `surface` | `#070B09` | Deep charcoal page background |
@@ -95,27 +97,39 @@ All listed text pairs meet or exceed 4.5:1 in both schemes, and essential UI and
 
 | Pair | Light | Dark |
 |---|---:|---:|
-| `on_primary` on `primary` | 6.55:1 | 9.18:1 |
-| `primary` on `surface` | 6.27:1 | 13.87:1 |
-| `on_primary_container` on `primary_container` | 13.46:1 | 7.62:1 |
-| `on_secondary` on `secondary` | 7.55:1 | 7.74:1 |
-| `secondary` on `surface` | 7.23:1 | 11.69:1 |
-| `on_secondary_container` on `secondary_container` | 13.32:1 | 9.56:1 |
-| `on_surface` on `surface` | 17.76:1 | 18.07:1 |
-| `on_surface_variant` on `surface` | 8.88:1 | 10.98:1 |
-| `on_surface_variant` on `surface_variant` | 7.01:1 | 6.56:1 |
-| `on_surface` on `surface_container_highest` | 14.28:1 | 12.59:1 |
+| `on_primary` on `primary` | 6.46:1 | 9.18:1 |
+| `primary` on `surface` | 6.12:1 | 13.87:1 |
+| `primary` on `surface_container` | 5.61:1 | 12.41:1 |
+| `primary` on `surface_container_high` | 5.29:1 | 11.21:1 |
+| `on_primary_container` on `primary_container` | 13.27:1 | 7.62:1 |
+| `on_secondary` on `secondary` | 6.45:1 | 7.78:1 |
+| `secondary` on `surface` | 6.11:1 | 11.69:1 |
+| `on_secondary_container` on `secondary_container` | 13.89:1 | 9.56:1 |
+| `on_surface` on `surface` | 16.83:1 | 18.07:1 |
+| `on_surface` on `surface_container_lowest` | 17.76:1 | 18.66:1 |
+| `on_surface` on `surface_container_low` | 16.18:1 | 17.15:1 |
+| `on_surface` on `surface_container` | 15.41:1 | 16.18:1 |
+| `on_surface` on `surface_container_high` | 14.53:1 | 14.61:1 |
+| `on_surface` on `surface_container_highest` | 13.56:1 | 12.59:1 |
+| `on_surface_variant` on `surface` | 8.87:1 | 10.98:1 |
+| `on_surface_variant` on `surface_container_lowest` | 9.36:1 | 11.34:1 |
+| `on_surface_variant` on `surface_container_low` | 8.53:1 | 10.43:1 |
+| `on_surface_variant` on `surface_container` | 8.12:1 | 9.83:1 |
+| `on_surface_variant` on `surface_container_high` | 7.66:1 | 8.88:1 |
 | `on_surface_variant` on `surface_container_highest` | 7.14:1 | 7.65:1 |
-| `on_surface` on `surface_container_high` | 15.16:1 | 14.61:1 |
-| `on_surface_variant` on `surface_container_high` | 7.58:1 | 8.88:1 |
-| `outline` on `surface` | 5.98:1 | 5.68:1 |
-| `error` on `surface` | 6.19:1 | 11.66:1 |
+| `on_surface_variant` on `surface_variant` | 6.98:1 | 6.56:1 |
+| `outline` on `surface` | 5.78:1 | 5.68:1 |
+| `outline` on `surface_container` | 5.29:1 | 5.08:1 |
+| `outline` on `surface_container_high` | 4.99:1 | 4.59:1 |
+| `error` on `surface` | 6.12:1 | 11.66:1 |
+| `error` on `surface_container` | 5.61:1 | 10.44:1 |
 | `on_error` on `error` | 6.46:1 | 7.72:1 |
-| `on_error_container` on `error_container` | 12.36:1 | 7.24:1 |
+| `on_error_container` on `error_container` | 13.26:1 | 7.24:1 |
 
 Dark `primary` on `surface` reaches 13.87:1 and dark `secondary` on `surface` reaches 11.69:1.
+Light `primary` on `surface` reaches 6.12:1 and stays above 5:1 on every surface-container step.
 `outline` is for borders and focus; it stays above 5:1 on both page grounds.
-`outline_variant` is decorative only: 1.69:1 on light surface and 1.67:1 on dark surface, so it never carries text, focus, or the only state indication.
+`outline_variant` is decorative only: 1.61:1 on light surface and 1.67:1 on dark surface, so it never carries text, focus, or the only state indication.
 `error` is the only red and is never decorative.
 
 ## Shape Tokens
@@ -141,10 +155,11 @@ Never place a bordered card inside a bordered card inside a tinted tile.
 
 ## Material 3 Expressive Primitives
 
-Two M3 Expressive primitives from the supplied mockups are implemented with pure `egui::Painter` geometry and zero extra crates.
+The Stitch mockups express two M3 Expressive primitives with pure `egui::Painter` geometry and zero extra crates.
 
-- **Scalloped status badge:** `theme::scallop_circles` and `theme::paint_scalloped_badge` draw an eight-lobe silhouette from overlapping filled circles; the launcher hero card uses it as its status mark on a 48 px badge footprint.
-- **Wavy progress indicator:** `theme::wave_points` and `theme::paint_wavy_progress` draw a horizontal wave train for real progress feedback; PR-10 ships the helper only and never renders a fake percentage or progress value, and PR-11 wires it to real download state.
+- **Eight-sided cookie status badge:** `theme::cookie_points` and `theme::paint_cookie_badge` sample the Stitch path into a rounded eight-sided cookie; the hero and Setup cards use it as their status mark at 56 px and 48 px footprints.
+- **Scalloped badge geometry:** `theme::scallop_circles` and `theme::paint_scalloped_badge` remain available as the overlapping-circle eight-lobe silhouette for larger expressive marks and tests.
+- **Linear and wavy progress indicators:** `theme::wave_points` and `theme::paint_wavy_progress` plus `ui_components::segmented_progress` and `ui_components::wavy_progress` draw real storage breakdown segments and honest determinate or indeterminate image-check waves; the launcher never renders a fake percentage.
 
 ## Typography
 

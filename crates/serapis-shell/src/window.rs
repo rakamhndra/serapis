@@ -54,7 +54,9 @@ use serapis_core::state::State;
 use serapis_provision::channel_v2::{ChannelV2Manifest, download_resumable, verify_file};
 
 use crate::apk_dedup::ApkDedup;
-use crate::image_store::{delete_image_files, format_freed_bytes, has_local_image, image_usage};
+use crate::image_store::{
+    delete_image_files, format_freed_bytes, has_local_image, image_file_sizes, image_usage,
+};
 use crate::launcher::{
     DiagnosticsOutput, LauncherCommand, LauncherPhase, PreflightSummary, cli_command_spec,
     current_target_os, folder_open_command, is_apk_path, parse_app_list, parse_diagnostics_output,
@@ -174,15 +176,6 @@ fn spawn_resize_worker() -> ResizeWorker {
     ResizeWorker { sender, receiver }
 }
 
-/// Debug wrapper for the cached header icon texture.
-struct BrandTexture(egui::TextureHandle);
-
-impl std::fmt::Debug for BrandTexture {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("BrandTexture")
-    }
-}
-
 /// The shell app: a management window plus one native viewport per shell-launched task.
 #[derive(Debug)]
 pub struct App {
@@ -227,7 +220,6 @@ pub struct App {
     install_in_flight: Option<String>,
     ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
     logs_notifier_active: bool,
-    brand_texture: Option<BrandTexture>,
     image_check_running: bool,
     phone_tools_running: bool,
 }
@@ -273,6 +265,7 @@ impl App {
         launcher.mode = settings.mode;
         launcher.setup_choice = settings.mode;
         launcher.setup_active = setup;
+        launcher.data_dir_label = display_data_dir(&data_dir);
         let mut app = Self {
             data_dir,
             theme_applied: false,
@@ -311,7 +304,6 @@ impl App {
             install_in_flight: None,
             ipc_receiver,
             logs_notifier_active: false,
-            brand_texture: None,
             image_check_running: false,
             phone_tools_running: false,
         };
@@ -353,10 +345,12 @@ impl App {
         match image_usage(&self.data_dir) {
             Ok(usage) => {
                 self.launcher.image_bytes = usage.bytes;
+                self.launcher.image_files = image_file_sizes(&self.data_dir).unwrap_or_default();
                 self.launcher.image_error = None;
             }
             Err(error) => {
                 crate::shell_log!("image usage check failed: {error}");
+                self.launcher.image_files.clear();
                 self.launcher.image_error = Some(error.to_string());
             }
         }
@@ -464,6 +458,7 @@ impl App {
             return;
         }
         self.image_check_running = true;
+        self.launcher.image_check_running = true;
         crate::shell_log!("checking channel v2 image download");
         self.message = "Checking image...".to_owned();
         let data_dir = self.data_dir.clone();
@@ -1753,6 +1748,7 @@ impl App {
             LauncherIntent::SetMode(mode) => self.set_mode(ctx, mode),
             LauncherIntent::DeleteImage => self.delete_image(ctx),
             LauncherIntent::RefreshPhoneTools => self.refresh_phone_tools(ctx),
+            LauncherIntent::CheckImage => self.spawn_channel_v2_check(ctx),
         }
     }
 
@@ -1835,6 +1831,7 @@ impl App {
                 }
                 LauncherEvent::ImageCheck(result) => {
                     self.image_check_running = false;
+                    self.launcher.image_check_running = false;
                     match result {
                         ImageCheckResult::Present => {
                             crate::shell_log!("channel v2 check complete: image present");
@@ -1976,6 +1973,25 @@ fn absolute_data_dir(path: &Path) -> PathBuf {
     }
 }
 
+fn display_data_dir(path: &Path) -> String {
+    let absolute = absolute_data_dir(path);
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        if let Ok(relative) = absolute.strip_prefix(PathBuf::from(local)) {
+            let relative = relative.to_string_lossy().replace('/', "\\");
+            return if relative.is_empty() {
+                "%LOCALAPPDATA%".to_owned()
+            } else {
+                format!("%LOCALAPPDATA%\\{relative}")
+            };
+        }
+    }
+    absolute
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| absolute.display().to_string())
+}
+
 fn sibling_cli() -> Result<PathBuf, String> {
     let executable = std::env::current_exe()
         .map_err(|error| format!("cannot find the shell binary: {error}"))?;
@@ -2114,9 +2130,6 @@ impl eframe::App for App {
             self.theme_applied = true;
             self.refresh_launcher_state(ctx);
         }
-        if self.brand_texture.is_none() {
-            self.brand_texture = Some(BrandTexture(crate::brand::texture(ctx)));
-        }
         let show_logs = self.launcher.show_logs;
         if show_logs != self.logs_notifier_active {
             self.logs_notifier_active = show_logs;
@@ -2178,21 +2191,23 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
 
+        self.launcher.image_check_running = self.image_check_running;
+        self.launcher.data_dir_label = display_data_dir(&self.data_dir);
         self.launcher.active_windows = self.registry.tasks().count();
         let mut intents = Vec::new();
-        let icon_id = self.brand_texture.as_ref().map(|texture| texture.0.id());
         egui::TopBottomPanel::top("top_nav")
             .frame(
                 egui::Frame::NONE
                     .fill(crate::theme::roles(self.dark).surface)
-                    .inner_margin(egui::Margin::symmetric(16, 12)),
+                    .inner_margin(egui::Margin {
+                        left: 16,
+                        right: 16,
+                        top: 8,
+                        bottom: 8,
+                    }),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some(id) = icon_id {
-                        ui.add(egui::Image::new((id, egui::vec2(36.0, 36.0))));
-                        ui.add_space(crate::theme::SPACE[1]);
-                    }
                     intents.extend(crate::launcher_ui::top_navigation(ui, &mut self.launcher));
                 });
             });
@@ -2214,7 +2229,12 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::NONE
                     .fill(roles.surface_container_low)
-                    .inner_margin(egui::Margin::same(12)),
+                    .inner_margin(egui::Margin {
+                        left: 16,
+                        right: 16,
+                        top: 8,
+                        bottom: 8,
+                    }),
             )
             .show(ctx, |ui| {
                 intents.extend(crate::launcher_ui::logs_dock(ui, &mut self.launcher));
@@ -2223,7 +2243,12 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::NONE
                     .fill(crate::theme::roles(self.dark).surface)
-                    .inner_margin(egui::Margin::same(16)),
+                    .inner_margin(egui::Margin {
+                        left: 16,
+                        right: 16,
+                        top: 8,
+                        bottom: 8,
+                    }),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {

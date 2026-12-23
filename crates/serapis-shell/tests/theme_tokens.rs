@@ -24,22 +24,46 @@ fn assert_ui_pairs(name: &str, pairs: &[(&str, Color32, Color32)]) {
 
 #[test]
 fn light_roles_match_design_tokens() {
-    assert_eq!(LIGHT.primary, Color32::from_rgb(0x00, 0x6B, 0x4B));
+    assert_eq!(LIGHT.primary, Color32::from_rgb(0x00, 0x6D, 0x3B));
     assert_eq!(LIGHT.on_primary, Color32::from_rgb(0xFF, 0xFF, 0xFF));
-    assert_eq!(LIGHT.secondary, Color32::from_rgb(0x2F, 0x5D, 0x48));
-    assert_eq!(LIGHT.surface, Color32::from_rgb(0xF7, 0xFB, 0xF8));
-    assert_eq!(LIGHT.on_surface, Color32::from_rgb(0x0D, 0x15, 0x11));
+    assert_eq!(LIGHT.primary_container, Color32::from_rgb(0x8C, 0xF8, 0xB9));
+    assert_eq!(
+        LIGHT.on_primary_container,
+        Color32::from_rgb(0x00, 0x21, 0x0F)
+    );
+    assert_eq!(LIGHT.secondary, Color32::from_rgb(0x2B, 0x6A, 0x48));
+    assert_eq!(
+        LIGHT.secondary_container,
+        Color32::from_rgb(0xC9, 0xF2, 0xD7)
+    );
+    assert_eq!(LIGHT.surface, Color32::from_rgb(0xF5, 0xFA, 0xF7));
+    assert_eq!(LIGHT.on_surface, Color32::from_rgb(0x11, 0x1A, 0x15));
+    assert_eq!(
+        LIGHT.on_surface_variant,
+        Color32::from_rgb(0x3B, 0x4A, 0x42)
+    );
+    assert_eq!(
+        LIGHT.surface_container_low,
+        Color32::from_rgb(0xEF, 0xF6, 0xF2)
+    );
+    assert_eq!(LIGHT.surface_container, Color32::from_rgb(0xE8, 0xF1, 0xEC));
+    assert_eq!(
+        LIGHT.surface_container_high,
+        Color32::from_rgb(0xE0, 0xEB, 0xE5)
+    );
     assert_eq!(
         LIGHT.surface_container_highest,
-        Color32::from_rgb(0xD8, 0xE5, 0xDD)
+        Color32::from_rgb(0xD7, 0xE4, 0xDD)
     );
-    assert_eq!(LIGHT.outline, Color32::from_rgb(0x55, 0x64, 0x5B));
+    assert_eq!(LIGHT.outline, Color32::from_rgb(0x55, 0x66, 0x5D));
+    assert_eq!(LIGHT.outline_variant, Color32::from_rgb(0xBC, 0xCA, 0xC2));
 }
 
 #[test]
 fn dark_roles_match_design_tokens() {
     assert_eq!(DARK.primary, Color32::from_rgb(0x5D, 0xF2, 0xA5));
     assert_eq!(DARK.on_primary, Color32::from_rgb(0x00, 0x39, 0x1C));
+    assert_eq!(DARK.on_secondary, Color32::from_rgb(0x07, 0x38, 0x1F));
     assert_eq!(DARK.secondary, Color32::from_rgb(0x8C, 0xD7, 0xA8));
     assert_eq!(DARK.surface, Color32::from_rgb(0x07, 0x0B, 0x09));
     assert_eq!(DARK.on_surface, Color32::from_rgb(0xF0, 0xF6, 0xF2));
@@ -80,6 +104,21 @@ fn all_intended_text_pairs_meet_wcag_aa() {
                 ),
                 ("on-surface/surface", scheme.on_surface, scheme.surface),
                 (
+                    "on-surface/surface-container-lowest",
+                    scheme.on_surface,
+                    scheme.surface_container_lowest,
+                ),
+                (
+                    "on-surface/surface-container-low",
+                    scheme.on_surface,
+                    scheme.surface_container_low,
+                ),
+                (
+                    "on-surface/surface-container",
+                    scheme.on_surface,
+                    scheme.surface_container,
+                ),
+                (
                     "on-surface/surface-container-highest",
                     scheme.on_surface,
                     scheme.surface_container_highest,
@@ -93,6 +132,21 @@ fn all_intended_text_pairs_meet_wcag_aa() {
                     "on-surface-variant/surface",
                     scheme.on_surface_variant,
                     scheme.surface,
+                ),
+                (
+                    "on-surface-variant/surface-container-lowest",
+                    scheme.on_surface_variant,
+                    scheme.surface_container_lowest,
+                ),
+                (
+                    "on-surface-variant/surface-container-low",
+                    scheme.on_surface_variant,
+                    scheme.surface_container_low,
+                ),
+                (
+                    "on-surface-variant/surface-container",
+                    scheme.on_surface_variant,
+                    scheme.surface_container,
                 ),
                 (
                     "on-surface-variant/surface-variant",
@@ -110,6 +164,26 @@ fn all_intended_text_pairs_meet_wcag_aa() {
                     scheme.surface_container_high,
                 ),
                 ("outline/surface", scheme.outline, scheme.surface),
+                (
+                    "outline/surface-container",
+                    scheme.outline,
+                    scheme.surface_container,
+                ),
+                (
+                    "outline/surface-container-high",
+                    scheme.outline,
+                    scheme.surface_container_high,
+                ),
+                (
+                    "primary/surface-container",
+                    scheme.primary,
+                    scheme.surface_container,
+                ),
+                (
+                    "primary/surface-container-high",
+                    scheme.primary,
+                    scheme.surface_container_high,
+                ),
             ],
         );
     }
@@ -125,6 +199,11 @@ fn essential_ui_and_large_text_pairs_meet_three_to_one() {
                 ("secondary/surface", scheme.secondary, scheme.surface),
                 ("outline/surface", scheme.outline, scheme.surface),
                 ("error/surface", scheme.error, scheme.surface),
+                (
+                    "error/surface-container",
+                    scheme.error,
+                    scheme.surface_container,
+                ),
                 (
                     "error/error-container",
                     scheme.on_error_container,
@@ -142,6 +221,8 @@ fn high_contrast_pairs_documented_in_design_md_hold() {
     assert!(theme::contrast_ratio(LIGHT.on_surface, LIGHT.surface) >= 15.0);
     assert!(theme::contrast_ratio(DARK.on_surface, DARK.surface) >= 15.0);
     assert!(theme::contrast_ratio(LIGHT.primary, LIGHT.surface) >= 5.0);
+    assert!(theme::contrast_ratio(LIGHT.on_surface_variant, LIGHT.surface_container_high) >= 7.0);
+    assert!(theme::contrast_ratio(DARK.on_surface_variant, DARK.surface_container_high) >= 7.0);
 }
 
 #[test]

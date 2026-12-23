@@ -10,6 +10,7 @@ fn launcher_navigation_defaults_to_home() {
     assert_eq!(LauncherTab::Home.label(), "Home");
     assert_eq!(LauncherTab::Settings.label(), "Settings");
     assert!(!view.setup_active);
+    assert!(view.dark, "the launcher defaults to dark mode");
     assert_eq!(view.mode, LauncherMode::CustomAosp);
     assert_eq!(view.image_bytes, 0);
     assert!(view.image_error.is_none());
@@ -54,8 +55,15 @@ fn launcher_registers_landscape_bento_labels() {
         "Hide",
         "Copy",
         "Clear",
-        "Continue ->",
+        "Continue",
         "Cancel",
+        "Check image",
+        "Select AOSP",
+        "Select My Phone",
+        "Show logs",
+        "ADB connection",
+        "launcher-settings.json",
+        "No active windows",
     ] {
         assert!(UI_LABELS.contains(&label), "missing {label}");
     }

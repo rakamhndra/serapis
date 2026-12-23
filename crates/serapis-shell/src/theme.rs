@@ -63,41 +63,41 @@ pub struct Roles {
     pub on_error_container: Color32,
 }
 
-/// Light scheme: emerald, mint, and soft mint paper.
+/// Light scheme: Stitch emerald, mint, and soft mint paper.
 pub const LIGHT: Roles = Roles {
-    primary: rgb(0x006B4B),
+    primary: rgb(0x006D3B),
     on_primary: rgb(0xFFFFFF),
-    primary_container: rgb(0xA4F5CD),
-    on_primary_container: rgb(0x002114),
-    secondary: rgb(0x2F5D48),
+    primary_container: rgb(0x8CF8B9),
+    on_primary_container: rgb(0x00210F),
+    secondary: rgb(0x2B6A48),
     on_secondary: rgb(0xFFFFFF),
-    secondary_container: rgb(0xBCEED1),
-    on_secondary_container: rgb(0x052013),
-    surface: rgb(0xF7FBF8),
-    on_surface: rgb(0x0D1511),
-    on_surface_variant: rgb(0x3E4A43),
-    surface_variant: rgb(0xD6E3DB),
+    secondary_container: rgb(0xC9F2D7),
+    on_secondary_container: rgb(0x072113),
+    surface: rgb(0xF5FAF7),
+    on_surface: rgb(0x111A15),
+    on_surface_variant: rgb(0x3B4A42),
+    surface_variant: rgb(0xD3E2DA),
     surface_container_lowest: rgb(0xFFFFFF),
-    surface_container_low: rgb(0xF0F7F2),
-    surface_container: rgb(0xE8F1EB),
-    surface_container_high: rgb(0xE0EBE4),
-    surface_container_highest: rgb(0xD8E5DD),
-    outline: rgb(0x55645B),
-    outline_variant: rgb(0xB6C7BC),
+    surface_container_low: rgb(0xEFF6F2),
+    surface_container: rgb(0xE8F1EC),
+    surface_container_high: rgb(0xE0EBE5),
+    surface_container_highest: rgb(0xD7E4DD),
+    outline: rgb(0x55665D),
+    outline_variant: rgb(0xBCCAC2),
     error: rgb(0xBA1A1A),
     on_error: rgb(0xFFFFFF),
-    error_container: rgb(0xFFD0CC),
+    error_container: rgb(0xFFDAD6),
     on_error_container: rgb(0x410002),
 };
 
-/// Dark scheme: mint on deep charcoal from the supplied launcher mockups.
+/// Dark scheme: Stitch mint on deep charcoal.
 pub const DARK: Roles = Roles {
     primary: rgb(0x5DF2A5),
     on_primary: rgb(0x00391C),
     primary_container: rgb(0x064E2B),
     on_primary_container: rgb(0x8CF8B9),
     secondary: rgb(0x8CD7A8),
-    on_secondary: rgb(0x00391C),
+    on_secondary: rgb(0x07381F),
     secondary_container: rgb(0x144029),
     on_secondary_container: rgb(0xC9F2D7),
     surface: rgb(0x070B09),
@@ -186,6 +186,60 @@ pub fn contrast_ratio(a: Color32, b: Color32) -> f64 {
     (lighter + 0.05) / (darker + 0.05)
 }
 
+/// Apply an alpha fraction to an opaque role colour.
+pub fn with_alpha(color: Color32, alpha: f32) -> Color32 {
+    let clamped = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        (clamped * 255.0).round() as u8,
+    )
+}
+
+/// Sample the Stitch M3 Expressive eight-sided cookie badge path into `rect`.
+pub fn cookie_points(rect: Rect) -> Vec<Pos2> {
+    const SEGMENTS: [(f32, f32, f32, f32, f32, f32); 8] = [
+        (54.6, 22.6, 63.5, 32.0, 54.6, 41.4),
+        (54.6, 41.4, 54.3, 54.3, 41.4, 54.6),
+        (41.4, 54.6, 32.0, 63.5, 22.6, 54.6),
+        (22.6, 54.6, 9.7, 54.3, 9.4, 41.4),
+        (9.4, 41.4, 0.5, 32.0, 9.4, 22.6),
+        (9.4, 22.6, 9.7, 9.7, 22.6, 9.4),
+        (22.6, 9.4, 32.0, 0.5, 41.4, 9.4),
+        (41.4, 9.4, 54.3, 9.7, 54.6, 22.6),
+    ];
+    let scale = rect.width().min(rect.height()) / 64.0;
+    let to_pos = |x: f32, y: f32| Pos2::new(rect.left() + x * scale, rect.top() + y * scale);
+    let mut points = Vec::with_capacity(SEGMENTS.len() * 6);
+    for (start_x, start_y, control_x, control_y, end_x, end_y) in SEGMENTS {
+        let start = Pos2::new(start_x, start_y);
+        let control = Pos2::new(control_x, control_y);
+        let end = Pos2::new(end_x, end_y);
+        for step in 0..6 {
+            let t = step as f32 / 6.0;
+            let inverse = 1.0 - t;
+            let x = inverse * inverse * start.x + 2.0 * inverse * t * control.x + t * t * end.x;
+            let y = inverse * inverse * start.y + 2.0 * inverse * t * control.y + t * t * end.y;
+            points.push(to_pos(x, y));
+        }
+    }
+    points
+}
+
+/// Paint the M3 Expressive eight-sided cookie shape on `rect`.
+pub fn paint_cookie_badge(painter: &Painter, rect: Rect, fill: Color32) {
+    painter.add(eframe::egui::Shape::convex_polygon(
+        cookie_points(rect),
+        fill,
+        Stroke::NONE,
+    ));
+}
+
 /// Centre and radius of the core disc and each lobe of a scalloped badge.
 ///
 /// The returned circles share one fill colour, so painting them in order yields
@@ -236,10 +290,10 @@ pub fn paint_wavy_progress(
 ) {
     let cycles = rect.width() / 36.0;
     let segments = ((cycles * 8.0).ceil() as u32).max(64);
-    let points = wave_points(rect, rect.height() * 0.35, cycles, segments);
+    let points = wave_points(rect, rect.height() * 0.25, cycles, segments);
     painter.add(eframe::egui::Shape::line(
         points.clone(),
-        Stroke::new(2.0_f32, track),
+        Stroke::new(4.0_f32, track),
     ));
     let clamped = if progress.is_finite() {
         progress.clamp(0.0, 1.0)
@@ -254,9 +308,59 @@ pub fn paint_wavy_progress(
     if filled.len() >= 2 {
         painter.add(eframe::egui::Shape::line(
             filled,
-            Stroke::new(3.0_f32, fill),
+            Stroke::new(4.0_f32, fill),
         ));
     }
+}
+
+/// Display large: 57 px Bold 700 (Stitch `display-lg`).
+pub fn font_display_lg() -> FontId {
+    FontId::new(57.0, font_family_bold())
+}
+
+/// Headline large: 32 px Bold 700 (Stitch `headline-lg`).
+pub fn font_headline_lg() -> FontId {
+    FontId::new(32.0, font_family_bold())
+}
+
+/// Headline medium: 28 px Bold 700 (Stitch `headline-md`).
+pub fn font_headline_md() -> FontId {
+    FontId::new(28.0, font_family_bold())
+}
+
+/// Title large: 22 px Bold 700 (Stitch `title-lg`).
+pub fn font_title_lg() -> FontId {
+    FontId::new(22.0, font_family_bold())
+}
+
+/// Title medium: 16 px Bold 700 (Stitch `title-md`).
+pub fn font_title_md() -> FontId {
+    FontId::new(16.0, font_family_bold())
+}
+
+/// Body large: 16 px Regular 400 (Stitch `body-lg`).
+pub fn font_body_lg() -> FontId {
+    FontId::new(16.0, FontFamily::Proportional)
+}
+
+/// Body medium: 14 px Regular 400 (Stitch `body-md`).
+pub fn font_body_md() -> FontId {
+    FontId::new(14.0, FontFamily::Proportional)
+}
+
+/// Label large: 14 px Bold 700 (Stitch `label-lg`).
+pub fn font_label_lg() -> FontId {
+    FontId::new(14.0, font_family_bold())
+}
+
+/// Label medium: 12 px Medium 500 (Stitch `label-md`).
+pub fn font_label_md() -> FontId {
+    FontId::new(12.0, font_family_medium())
+}
+
+/// Mono small: 12 px monospace metadata (Stitch `mono-sm`, default monospace fallback).
+pub fn font_mono_sm() -> FontId {
+    FontId::new(12.0, FontFamily::Monospace)
 }
 
 /// The medium-weight Roboto family.
@@ -414,12 +518,13 @@ mod tests {
 
     #[test]
     fn the_palette_constants_match_design_md() {
-        assert_eq!(LIGHT.primary, rgb(0x006B4B));
+        assert_eq!(LIGHT.primary, rgb(0x006D3B));
         assert_eq!(DARK.primary, rgb(0x5DF2A5));
-        assert_eq!(LIGHT.surface, rgb(0xF7FBF8));
+        assert_eq!(LIGHT.surface, rgb(0xF5FAF7));
         assert_eq!(DARK.surface, rgb(0x070B09));
-        assert_eq!(LIGHT.secondary, rgb(0x2F5D48));
+        assert_eq!(LIGHT.secondary, rgb(0x2B6A48));
         assert_eq!(DARK.secondary, rgb(0x8CD7A8));
+        assert_eq!(DARK.on_secondary, rgb(0x07381F));
     }
 
     #[test]
@@ -483,5 +588,14 @@ mod tests {
                 && point.y >= rect.center().y - 4.001
                 && point.y <= rect.center().y + 4.001
         }));
+
+        let badge = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(56.0, 56.0));
+        let cookie = cookie_points(badge);
+        assert_eq!(cookie.len(), 48);
+        assert!(
+            cookie
+                .iter()
+                .all(|point| badge.expand(0.001).contains(*point))
+        );
     }
 }
