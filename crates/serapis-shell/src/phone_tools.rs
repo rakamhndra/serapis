@@ -1,8 +1,9 @@
-//! Read-only detection for user-supplied `adb` and `scrcpy` tools and pairing validators.
+//! Detection for user-supplied or setup-managed `adb` and `scrcpy` tools plus pairing validators.
 //!
-//! Serapis never bundles, downloads, or installs these tools; this module only locates an
-//! existing executable, runs its `--version` command, and validates user pairing input.
+//! Serapis checks a configured tools folder before `PATH`, runs each executable's `--version`
+//! command without a shell, and validates pairing input.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -150,18 +151,60 @@ fn executable_candidates(name: &str) -> Vec<String> {
     }
 }
 
+fn executable_in_directory(directory: &Path, name: &str) -> Option<PathBuf> {
+    executable_candidates(name)
+        .into_iter()
+        .map(|candidate| directory.join(candidate))
+        .find(|path| path.is_file())
+}
+
+/// Locate one tool executable directly inside a tools folder.
+pub fn find_tool_in_dir(kind: ToolKind, directory: &Path) -> Option<PathBuf> {
+    executable_in_directory(directory, kind.executable())
+}
+
+/// Resolve one tool path, checking an explicit tools folder before `PATH`.
+pub fn resolve_tool_path(
+    kind: ToolKind,
+    custom_dir: Option<&Path>,
+    path_env: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(directory) = custom_dir {
+        if let Some(path) = find_tool_in_dir(kind, directory) {
+            return Some(path);
+        }
+    }
+    let path_env = path_env?;
+    for directory in std::env::split_paths(path_env) {
+        if let Some(path) = executable_in_directory(&directory, kind.executable()) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 /// Locate an executable on `PATH` without invoking a shell.
 pub fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for directory in std::env::split_paths(&path) {
-        for candidate in executable_candidates(name) {
-            let path = directory.join(&candidate);
-            if path.is_file() {
-                return Some(path);
-            }
+        if let Some(found) = executable_in_directory(&directory, name) {
+            return Some(found);
         }
     }
     None
+}
+
+/// Resolve a Windows system executable from `System32` before searching `PATH`.
+#[cfg(windows)]
+pub(crate) fn resolve_windows_system_tool(name: &str) -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let candidate = PathBuf::from(root).join("System32").join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let stem = name.strip_suffix(".exe").unwrap_or(name);
+    find_on_path(stem)
 }
 
 fn capture_stream(mut stream: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
@@ -225,7 +268,11 @@ pub fn probe_tool(kind: ToolKind, explicit: Option<&Path>) -> ToolStatus {
             None => return ToolStatus::Missing,
         },
     };
-    let Some((success, stdout, stderr)) = run_probe_command(&path) else {
+    probe_tool_path(&path, kind)
+}
+
+fn probe_tool_path(path: &Path, kind: ToolKind) -> ToolStatus {
+    let Some((success, stdout, stderr)) = run_probe_command(path) else {
         return ToolStatus::Failed;
     };
     if !success {
@@ -241,22 +288,47 @@ pub fn probe_tool(kind: ToolKind, explicit: Option<&Path>) -> ToolStatus {
     };
     let minimum = kind.minimum();
     if version >= minimum {
-        ToolStatus::Ready { path, version }
+        ToolStatus::Ready {
+            path: path.to_path_buf(),
+            version,
+        }
     } else {
         ToolStatus::TooOld {
-            path,
+            path: path.to_path_buf(),
             version,
             minimum,
         }
     }
 }
 
+/// Probe one tool from a custom tools folder before falling back to `PATH`.
+pub fn probe_tool_with_custom_dir(kind: ToolKind, custom_dir: Option<&Path>) -> ToolStatus {
+    let path_env = std::env::var_os("PATH");
+    probe_tool_with_custom_dir_and_path_env(kind, custom_dir, path_env.as_deref())
+}
+
+fn probe_tool_with_custom_dir_and_path_env(
+    kind: ToolKind,
+    custom_dir: Option<&Path>,
+    path_env: Option<&OsStr>,
+) -> ToolStatus {
+    let Some(path) = resolve_tool_path(kind, custom_dir, path_env) else {
+        return ToolStatus::Missing;
+    };
+    probe_tool_path(&path, kind)
+}
+
+/// Probe both tools from a custom tools folder before falling back to `PATH`.
+pub fn probe_phone_tools_in_dir(custom_dir: Option<&Path>) -> (ToolStatus, ToolStatus) {
+    (
+        probe_tool_with_custom_dir(ToolKind::Adb, custom_dir),
+        probe_tool_with_custom_dir(ToolKind::Scrcpy, custom_dir),
+    )
+}
+
 /// Probe both user-supplied tools for the My Phone status card.
 pub fn probe_phone_tools() -> (ToolStatus, ToolStatus) {
-    (
-        probe_tool(ToolKind::Adb, None),
-        probe_tool(ToolKind::Scrcpy, None),
-    )
+    probe_phone_tools_in_dir(None)
 }
 
 /// Why a host and port pairing input was rejected.

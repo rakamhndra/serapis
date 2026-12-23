@@ -10,7 +10,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -81,6 +82,35 @@ pub enum DownloadError {
     SizeMismatch { expected: u64, actual: u64 },
     #[error("download SHA-256 mismatch")]
     DigestMismatch,
+    #[error("download cancelled")]
+    Cancelled,
+}
+
+/// Live byte progress for resumable image downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
+impl DownloadProgress {
+    /// Percentage clamped to `0..=100`, or zero when the total is unknown.
+    pub fn percent(&self) -> u8 {
+        progress_percent(self.downloaded_bytes, self.total_bytes)
+    }
+}
+
+/// Percentage clamped to `0..=100`, or zero when the total is unknown.
+pub fn progress_percent(downloaded: u64, total: u64) -> u8 {
+    if total == 0 {
+        return 0;
+    }
+    if downloaded >= total {
+        return 100;
+    }
+    let numerator = u128::from(downloaded).saturating_mul(100);
+    let value = numerator / u128::from(total);
+    u8::try_from(value).unwrap_or(100)
 }
 
 impl ChannelV2Manifest {
@@ -236,6 +266,11 @@ pub fn verify_file(
         source,
     })?;
     validate_size(expected_size, metadata.len())?;
+    verify_sha256(path, expected_sha256)
+}
+
+/// Compute a file's lowercase hex SHA-256 digest.
+pub fn sha256_file(path: &Path) -> Result<String, DownloadError> {
     let mut file = File::open(path).map_err(|source| DownloadError::Io {
         path: path.display().to_string(),
         source,
@@ -261,7 +296,12 @@ pub fn verify_file(
         };
         hasher.update(chunk);
     }
-    let digest = format!("{:x}", hasher.finalize());
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Verify a file's SHA-256 digest without checking a size.
+pub fn verify_sha256(path: &Path, expected_sha256: &str) -> Result<(), DownloadError> {
+    let digest = sha256_file(path)?;
     if digest.eq_ignore_ascii_case(expected_sha256) {
         Ok(())
     } else {
@@ -284,6 +324,23 @@ pub fn download_resumable(
     manifest: &ChannelV2Manifest,
     target: &Path,
 ) -> Result<(), DownloadError> {
+    download_resumable_with_progress(manifest, target, |_| {}, || false)
+}
+
+/// Download a channel v2 image with live byte progress and cancellation.
+///
+/// Cancellation stops curl and folds any received response bytes into the `.part` file when the
+/// response status is known, so a later call resumes from the saved Range offset.
+pub fn download_resumable_with_progress<F, C>(
+    manifest: &ChannelV2Manifest,
+    target: &Path,
+    mut on_progress: F,
+    is_cancelled: C,
+) -> Result<(), DownloadError>
+where
+    F: FnMut(DownloadProgress),
+    C: Fn() -> bool,
+{
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|source| DownloadError::Io {
             path: parent.display().to_string(),
@@ -293,21 +350,36 @@ pub fn download_resumable(
     let part = part_path(target);
     let mut offset = existing_part_len(&part)?;
     if offset > manifest.size {
-        remove_if_exists(&part);
+        remove_required(&part)?;
         offset = 0;
     }
     if offset == manifest.size && offset > 0 {
         match verify_file(&part, manifest.size, &manifest.sha256) {
-            Ok(()) => return rename_into_target(&part, target),
+            Ok(()) => {
+                on_progress(DownloadProgress {
+                    downloaded_bytes: manifest.size,
+                    total_bytes: manifest.size,
+                });
+                return rename_into_target(&part, target);
+            }
             Err(DownloadError::DigestMismatch) => {
-                remove_if_exists(&part);
+                remove_required(&part)?;
                 offset = 0;
             }
             Err(error) => return Err(error),
         }
     }
+    on_progress(DownloadProgress {
+        downloaded_bytes: offset,
+        total_bytes: manifest.size,
+    });
+    if is_cancelled() {
+        return Err(DownloadError::Cancelled);
+    }
     let response = response_path(&part);
-    remove_if_exists(&response);
+    let headers = headers_path(&response);
+    remove_required(&response)?;
+    remove_required(&headers)?;
     let mut command = Command::new("curl");
     command.args([
         "--silent",
@@ -331,66 +403,251 @@ pub fn download_resumable(
     command.arg(manifest.size.to_string());
     command.args(["--output"]);
     command.arg(&response);
+    command.args(["--dump-header"]);
+    command.arg(&headers);
     command.args(["--write-out", "%{http_code}"]);
     if let Some(range) = range_header(offset) {
         command.args(["--header"]).arg(format!("Range: {range}"));
     }
     command.arg(&manifest.url);
-    let output = command
-        .output()
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
         .map_err(|error| DownloadError::Transport(format!("cannot run curl: {error}")))?;
-    if !output.status.success() {
-        if let Ok(status) = String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .parse::<u16>()
-        {
-            if let Ok(plan) = plan_resume(offset, status) {
-                let _ = match plan {
-                    ResumePlan::Append(_) => append_file(&response, &part),
-                    ResumePlan::Restart => restart_file(&response, &part),
+    let stdout_handle = child.stdout.take().map(spawn_reader);
+    let stderr_handle = child.stderr.take().map(spawn_reader);
+    let exit = loop {
+        if is_cancelled() {
+            let stop = terminate_child(&mut child);
+            drop(stdout_handle);
+            drop(stderr_handle);
+            let preserve = preserve_partial_response(&response, &headers, &part, offset);
+            let cleanup = remove_required(&headers);
+            stop?;
+            preserve?;
+            cleanup?;
+            return Err(DownloadError::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(exit)) => break exit,
+            Ok(None) => {
+                let status = read_http_status(&headers);
+                let base = match status {
+                    Some(206) if offset > 0 => offset,
+                    Some(_) => 0,
+                    None => offset,
                 };
+                let received = match response_len(&response) {
+                    Ok(received) => received,
+                    Err(error) => {
+                        let stop = terminate_child(&mut child);
+                        drop(stdout_handle);
+                        drop(stderr_handle);
+                        let cleanup =
+                            remove_required(&response).and_then(|()| remove_required(&headers));
+                        stop?;
+                        cleanup?;
+                        return Err(error);
+                    }
+                };
+                let downloaded = base.saturating_add(received).min(manifest.size);
+                on_progress(DownloadProgress {
+                    downloaded_bytes: downloaded,
+                    total_bytes: manifest.size,
+                });
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => {
+                let stop = terminate_child(&mut child);
+                drop(stdout_handle);
+                drop(stderr_handle);
+                let cleanup = remove_required(&response).and_then(|()| remove_required(&headers));
+                stop?;
+                cleanup?;
+                return Err(DownloadError::Transport(format!(
+                    "cannot poll curl: {error}"
+                )));
             }
         }
-        remove_if_exists(&response);
+    };
+    let stdout = collect_reader(stdout_handle)?;
+    let stderr = collect_reader(stderr_handle)?;
+    if !exit.success() {
+        let preserve = preserve_partial_response(&response, &headers, &part, offset);
+        let cleanup = remove_required(&headers);
+        preserve?;
+        cleanup?;
         return Err(DownloadError::Transport(format!(
-            "curl exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            "curl exited with {exit}: {}",
+            String::from_utf8_lossy(&stderr).trim()
         )));
     }
-    let status_text = String::from_utf8_lossy(&output.stdout);
+    let status_text = String::from_utf8_lossy(&stdout);
     let status = match status_text.trim().parse::<u16>() {
         Ok(status) => status,
         Err(_) => {
-            let error = DownloadError::Transport(format!("invalid HTTP status {status_text:?}"));
-            remove_if_exists(&response);
-            return Err(error);
+            let cleanup = remove_required(&response).and_then(|()| remove_required(&headers));
+            cleanup?;
+            return Err(DownloadError::Transport(format!(
+                "invalid HTTP status {status_text:?}"
+            )));
         }
     };
     let plan = match plan_resume(offset, status) {
         Ok(plan) => plan,
         Err(error) => {
-            remove_if_exists(&response);
-            if matches!(error, DownloadError::HttpStatus(code) if (400..500).contains(&code)) {
-                remove_if_exists(&part);
-            }
+            let cleanup = remove_required(&response)
+                .and_then(|()| remove_required(&headers))
+                .and_then(|()| {
+                    if matches!(error, DownloadError::HttpStatus(code) if (400..500).contains(&code))
+                    {
+                        remove_required(&part)
+                    } else {
+                        Ok(())
+                    }
+                });
+            cleanup?;
             return Err(error);
         }
     };
+    if is_cancelled() {
+        let stop = preserve_partial_response(&response, &headers, &part, offset);
+        let cleanup = remove_required(&headers);
+        stop?;
+        cleanup?;
+        return Err(DownloadError::Cancelled);
+    }
     let applied = match plan {
         ResumePlan::Append(_) => append_file(&response, &part),
         ResumePlan::Restart => restart_file(&response, &part),
     };
-    remove_if_exists(&response);
+    let cleanup = remove_required(&response).and_then(|()| remove_required(&headers));
+    cleanup?;
     applied?;
+    on_progress(DownloadProgress {
+        downloaded_bytes: manifest.size,
+        total_bytes: manifest.size,
+    });
     match verify_file(&part, manifest.size, &manifest.sha256) {
         Ok(()) => rename_into_target(&part, target),
         Err(error) => {
-            if matches!(error, DownloadError::DigestMismatch) {
-                remove_if_exists(&part);
+            if matches!(
+                error,
+                DownloadError::DigestMismatch | DownloadError::SizeMismatch { .. }
+            ) {
+                remove_required(&part)?;
             }
             Err(error)
         }
+    }
+}
+
+fn spawn_reader(
+    mut reader: impl Read + Send + 'static,
+) -> std::thread::JoinHandle<io::Result<Vec<u8>>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+fn collect_reader(
+    handle: Option<std::thread::JoinHandle<io::Result<Vec<u8>>>>,
+) -> Result<Vec<u8>, DownloadError> {
+    let Some(handle) = handle else {
+        return Ok(Vec::new());
+    };
+    match handle.join() {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(error)) => Err(DownloadError::Transport(format!(
+            "cannot read curl output: {error}"
+        ))),
+        Err(_) => Err(DownloadError::Transport(
+            "curl output reader stopped unexpectedly".to_owned(),
+        )),
+    }
+}
+
+fn terminate_child(child: &mut std::process::Child) -> Result<(), DownloadError> {
+    match child.kill() {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
+        Err(error) => {
+            return Err(DownloadError::Transport(format!(
+                "cannot stop curl: {error}"
+            )));
+        }
+    }
+    child
+        .wait()
+        .map_err(|error| DownloadError::Transport(format!("cannot wait for curl: {error}")))?;
+    Ok(())
+}
+
+fn headers_path(response: &Path) -> PathBuf {
+    let mut name = response
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_else(|| "image.download.headers".into());
+    name.push(".headers");
+    response.with_file_name(name)
+}
+
+fn read_http_status(headers: &Path) -> Option<u16> {
+    let text = std::fs::read_to_string(headers).ok()?;
+    let mut status = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("HTTP/") {
+            status = rest
+                .split_whitespace()
+                .nth(1)
+                .and_then(|code| code.parse::<u16>().ok());
+        }
+    }
+    status
+}
+
+fn response_len(response: &Path) -> Result<u64, DownloadError> {
+    match std::fs::metadata(response) {
+        Ok(metadata) => Ok(metadata.len()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(source) => Err(DownloadError::Io {
+            path: response.display().to_string(),
+            source,
+        }),
+    }
+}
+
+fn preserve_partial_response(
+    response: &Path,
+    headers: &Path,
+    part: &Path,
+    offset: u64,
+) -> Result<(), DownloadError> {
+    let received = response_len(response)?;
+    if received == 0 {
+        return remove_required(response);
+    }
+    match read_http_status(headers) {
+        Some(206) if offset > 0 => {
+            append_file(response, part)?;
+            remove_required(response)
+        }
+        Some(200) | Some(206) => restart_file(response, part),
+        _ => remove_required(response),
+    }
+}
+
+fn remove_required(path: &Path) -> Result<(), DownloadError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(DownloadError::Io {
+            path: path.display().to_string(),
+            source,
+        }),
     }
 }
 
@@ -427,7 +684,7 @@ fn append_file(response: &Path, part: &Path) -> Result<(), DownloadError> {
 }
 
 fn restart_file(response: &Path, part: &Path) -> Result<(), DownloadError> {
-    remove_if_exists(part);
+    remove_required(part)?;
     std::fs::rename(response, part).map_err(|source| DownloadError::Io {
         path: part.display().to_string(),
         source,
@@ -441,10 +698,54 @@ fn rename_into_target(part: &Path, target: &Path) -> Result<(), DownloadError> {
     })
 }
 
-fn remove_if_exists(path: &Path) {
-    if let Err(error) = std::fs::remove_file(path) {
-        if error.kind() != io::ErrorKind::NotFound {
-            // Cleanup is best effort; the caller still reports the primary operation result.
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "serapis-channel-v2-unit-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn read_http_status_parses_http_1_and_http_2_headers() {
+        let dir = temp_dir("status");
+        let headers = dir.join("headers");
+        std::fs::write(
+            &headers,
+            b"HTTP/1.1 302 Found\r\nLocation: https://example.invalid/x\r\n\r\nHTTP/2 206\r\ncontent-range: bytes 10-99/100\r\n",
+        )
+        .unwrap();
+        assert_eq!(read_http_status(&headers), Some(206));
+        std::fs::write(&headers, b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n").unwrap();
+        assert_eq!(read_http_status(&headers), Some(200));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preserve_partial_response_appends_206_and_restarts_on_200() {
+        let dir = temp_dir("partial");
+        let response = dir.join("response");
+        let headers = dir.join("headers");
+        let part = dir.join("image.zip.part");
+        std::fs::write(&part, [1_u8; 10]).unwrap();
+        std::fs::write(&response, [2_u8; 5]).unwrap();
+        std::fs::write(&headers, b"HTTP/2 206 Partial Content\r\n").unwrap();
+        preserve_partial_response(&response, &headers, &part, 10).unwrap();
+        let mut expected = vec![1_u8; 10];
+        expected.extend([2_u8; 5]);
+        assert_eq!(std::fs::read(&part).unwrap(), expected);
+        assert!(!response.exists());
+        std::fs::write(&response, [3_u8; 4]).unwrap();
+        std::fs::write(&headers, b"HTTP/1.1 200 OK\r\n").unwrap();
+        preserve_partial_response(&response, &headers, &part, 10).unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), vec![3_u8; 4]);
+        assert!(!response.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

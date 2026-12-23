@@ -2,8 +2,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serapis_provision::channel_v2::{
-    ChannelV2Manifest, DownloadError, ManifestError, ResumePlan, existing_part_len, plan_resume,
-    range_header, validate_size, verify_file,
+    ChannelV2Manifest, DownloadError, DownloadProgress, ManifestError, ResumePlan,
+    download_resumable_with_progress, existing_part_len, plan_resume, progress_percent,
+    range_header, validate_size, verify_file, verify_sha256,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -149,6 +150,12 @@ fn final_size_and_digest_are_verified_before_acceptance() {
         })
     ));
     assert!(verify_file(&file, 5, good_sha).is_ok());
+    assert!(verify_file(&file, 6, good_sha).is_err());
+    assert!(verify_sha256(&file, good_sha).is_ok());
+    assert!(matches!(
+        verify_sha256(&file, &"b".repeat(64)),
+        Err(DownloadError::DigestMismatch)
+    ));
     assert!(matches!(
         verify_file(&file, 6, good_sha),
         Err(DownloadError::SizeMismatch {
@@ -160,5 +167,51 @@ fn final_size_and_digest_are_verified_before_acceptance() {
         verify_file(&file, 5, &"b".repeat(64)),
         Err(DownloadError::DigestMismatch)
     ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn channel_download_progress_helpers_are_safe() {
+    assert_eq!(progress_percent(0, 0), 0);
+    assert_eq!(progress_percent(25, 100), 25);
+    assert_eq!(progress_percent(200, 100), 100);
+    let progress = DownloadProgress {
+        downloaded_bytes: 64,
+        total_bytes: 128,
+    };
+    assert_eq!(progress.percent(), 50);
+    assert_eq!(DownloadError::Cancelled.to_string(), "download cancelled");
+}
+
+#[test]
+fn cancelled_download_stops_before_transport_and_preserves_part() {
+    let dir = temp_dir("cancel");
+    let target = dir.join("image.zip");
+    let part = dir.join("image.zip.part");
+    std::fs::write(&part, [1_u8; 10]).unwrap();
+    let manifest = ChannelV2Manifest {
+        schema_version: 2,
+        origin: "self-built-aosp".to_owned(),
+        url: "https://example.invalid/image.zip".to_owned(),
+        sha256: "a".repeat(64),
+        size: 100,
+    };
+    let mut reported = None;
+    let result = download_resumable_with_progress(
+        &manifest,
+        &target,
+        |progress| reported = Some(progress),
+        || true,
+    );
+    assert!(matches!(result, Err(DownloadError::Cancelled)));
+    assert_eq!(
+        reported,
+        Some(DownloadProgress {
+            downloaded_bytes: 10,
+            total_bytes: 100
+        })
+    );
+    assert_eq!(std::fs::read(&part).unwrap(), vec![1_u8; 10]);
+    assert!(!target.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

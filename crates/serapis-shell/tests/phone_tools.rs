@@ -1,8 +1,9 @@
+use std::ffi::OsString;
 use std::path::Path;
 
 use serapis_shell::phone_tools::{
     MIN_ADB_VERSION, MIN_SCRCPY_VERSION, ToolKind, ToolStatus, parse_adb_version, parse_host_port,
-    parse_scrcpy_version, probe_tool, validate_pairing_code,
+    parse_scrcpy_version, probe_tool, resolve_tool_path, validate_pairing_code,
 };
 
 #[test]
@@ -178,4 +179,32 @@ fn probing_an_explicit_missing_path_is_safe_and_missing() {
         ),
         ToolStatus::Missing
     );
+}
+
+#[test]
+fn custom_directory_is_probed_before_path() {
+    let root = std::env::temp_dir().join(format!("serapis-tool-priority-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let custom = root.join("custom");
+    let on_path = root.join("path");
+    std::fs::create_dir_all(&custom).unwrap();
+    std::fs::create_dir_all(&on_path).unwrap();
+    for dir in [&custom, &on_path] {
+        for name in ["adb.exe", "adb"] {
+            std::fs::write(dir.join(name), b"fixture").unwrap();
+        }
+    }
+    let path_env = OsString::from(on_path.as_os_str());
+    let resolved = resolve_tool_path(ToolKind::Adb, Some(&custom), Some(&path_env)).unwrap();
+    assert_eq!(resolved.parent(), Some(custom.as_path()));
+
+    let resolved_path_only = resolve_tool_path(ToolKind::Adb, None, Some(&path_env)).unwrap();
+    assert_eq!(resolved_path_only.parent(), Some(on_path.as_path()));
+
+    let missing_custom = root.join("missing");
+    std::fs::create_dir_all(&missing_custom).unwrap();
+    let fallback =
+        resolve_tool_path(ToolKind::Adb, Some(&missing_custom), Some(&path_env)).unwrap();
+    assert_eq!(fallback.parent(), Some(on_path.as_path()));
+    let _ = std::fs::remove_dir_all(&root);
 }

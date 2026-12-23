@@ -41,6 +41,8 @@ pub fn map_pointer(
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, TextEdit};
@@ -51,20 +53,28 @@ use serapis_agent_protocol::window::{
 };
 use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
 use serapis_core::state::State;
-use serapis_provision::channel_v2::{ChannelV2Manifest, download_resumable, verify_file};
+use serapis_provision::channel_v2::{
+    ChannelV2Manifest, DownloadError, ManifestError, download_resumable_with_progress, verify_file,
+};
 
 use crate::apk_dedup::ApkDedup;
 use crate::image_store::{
-    delete_image_files, format_freed_bytes, has_local_image, image_file_sizes, image_usage,
+    ImageImportError, ImageImportOutcome, delete_image_files, format_freed_bytes, has_local_image,
+    image_file_sizes, image_usage, import_image_with_progress, pick_image_file,
 };
 use crate::launcher::{
     DiagnosticsOutput, LauncherCommand, LauncherPhase, PreflightSummary, cli_command_spec,
     current_target_os, folder_open_command, is_apk_path, parse_app_list, parse_diagnostics_output,
 };
-use crate::launcher_settings::{LauncherMode, LauncherSettings};
-use crate::launcher_ui::{LauncherIntent, LauncherTab, LauncherView};
+use crate::launcher_settings::{LauncherMode, LauncherSettings, validate_channel_manifest_url};
+use crate::launcher_ui::{
+    ImageTransferKind, ImageTransferProgress, LauncherIntent, LauncherTab, LauncherView,
+};
 use crate::native::Attachment;
-use crate::phone_tools::{ToolKind, probe_phone_tools};
+use crate::phone_setup::{
+    PhoneToolsProgress, pick_phone_tools_folder, setup_phone_tools, validate_tools_folder,
+};
+use crate::phone_tools::{ToolKind, ToolStatus, probe_phone_tools_in_dir};
 use crate::single_instance::IpcCommand;
 use crate::tasks::{
     BASE_DPI, FocusAction, FocusCoordinator, RESIZE_DEBOUNCE_MS, ResizeTarget, ResizeTracker,
@@ -95,21 +105,27 @@ enum LauncherEvent {
     Apps(Result<Vec<String>, String>),
     Install(Result<String, String>),
     Diagnostics(Result<DiagnosticsOutput, String>),
-    ImageCheck(ImageCheckResult),
-    PhoneTools(
-        (
-            crate::phone_tools::ToolStatus,
-            crate::phone_tools::ToolStatus,
-        ),
-    ),
+    PhoneTools((ToolStatus, ToolStatus)),
+    PhoneToolsProgress(PhoneToolsProgress),
+    PhoneToolsSetup(Result<(PathBuf, ToolStatus, ToolStatus), String>),
+    PhoneToolsFolderPicked(Result<Option<PathBuf>, String>),
+    ImageDownload(ImageDownloadResult),
+    ImageTransferProgress(ImageTransferProgress),
+    ImageImport(ImageImportResult),
 }
 
 #[derive(Debug)]
-enum ImageCheckResult {
+enum ImageDownloadResult {
     Present,
     Downloaded,
-    Missing,
-    Invalid(String),
+    Cancelled,
+    Failed(String),
+}
+
+#[derive(Debug)]
+enum ImageImportResult {
+    Imported(ImageImportOutcome),
+    Cancelled,
     Failed(String),
 }
 
@@ -180,6 +196,7 @@ fn spawn_resize_worker() -> ResizeWorker {
 #[derive(Debug)]
 pub struct App {
     data_dir: PathBuf,
+    settings: LauncherSettings,
     theme_applied: bool,
     dark: bool,
     state: Option<SessionRecord>,
@@ -222,6 +239,9 @@ pub struct App {
     logs_notifier_active: bool,
     image_check_running: bool,
     phone_tools_running: bool,
+    phone_tools_setup_cancel: Option<Arc<AtomicBool>>,
+    phone_tools_picker_running: bool,
+    image_transfer_cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for App {
@@ -266,8 +286,16 @@ impl App {
         launcher.setup_choice = settings.mode;
         launcher.setup_active = setup;
         launcher.data_dir_label = display_data_dir(&data_dir);
+        launcher.phone_tools_dir_input = settings
+            .phone_tools_dir
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        launcher.channel_manifest_url_input =
+            settings.channel_manifest_url.clone().unwrap_or_default();
         let mut app = Self {
             data_dir,
+            settings,
             theme_applied: false,
             dark: true,
             state: None,
@@ -306,6 +334,9 @@ impl App {
             logs_notifier_active: false,
             image_check_running: false,
             phone_tools_running: false,
+            phone_tools_setup_cancel: None,
+            phone_tools_picker_running: false,
+            image_transfer_cancel: None,
         };
         app.refresh_image_usage();
         if let Some(path) = install_apk {
@@ -357,13 +388,15 @@ impl App {
     }
 
     fn persist_mode(&mut self, mode: LauncherMode) -> bool {
-        let settings = LauncherSettings { mode };
-        match settings.save(&self.data_dir) {
+        let previous = self.settings.mode;
+        self.settings.mode = mode;
+        match self.settings.save(&self.data_dir) {
             Ok(()) => {
                 crate::shell_log!("launcher mode saved: {}", mode.as_str());
                 true
             }
             Err(error) => {
+                self.settings.mode = previous;
                 crate::shell_log!("launcher mode save failed: {error}");
                 self.message = "Mode save failed".to_owned();
                 false
@@ -384,8 +417,11 @@ impl App {
             LauncherMode::MyPhone => "Phone mode active".to_owned(),
         };
         self.refresh_image_usage();
-        if mode == LauncherMode::CustomAosp && !has_local_image(&self.data_dir) {
-            self.spawn_channel_v2_check(ctx);
+        if mode == LauncherMode::CustomAosp
+            && !has_local_image(&self.data_dir)
+            && !self.launcher.channel_manifest_url_input.trim().is_empty()
+        {
+            self.start_image_download(ctx);
         }
         ctx.request_repaint();
     }
@@ -402,8 +438,11 @@ impl App {
         self.launcher.mode = mode;
         self.launcher.setup_choice = mode;
         self.message = "Mode saved".to_owned();
-        if mode == LauncherMode::CustomAosp && !has_local_image(&self.data_dir) {
-            self.spawn_channel_v2_check(ctx);
+        if mode == LauncherMode::CustomAosp
+            && !has_local_image(&self.data_dir)
+            && !self.launcher.channel_manifest_url_input.trim().is_empty()
+        {
+            self.start_image_download(ctx);
         }
         ctx.request_repaint();
     }
@@ -448,23 +487,10 @@ impl App {
             }
         }
         self.launcher.image_confirm = false;
+        self.launcher.channel_error = None;
+        self.launcher.image_import_error = None;
         self.refresh_image_usage();
         ctx.request_repaint();
-    }
-
-    fn spawn_channel_v2_check(&mut self, ctx: &egui::Context) {
-        if self.image_check_running {
-            crate::shell_log!("channel v2 check already running");
-            return;
-        }
-        self.image_check_running = true;
-        self.launcher.image_check_running = true;
-        crate::shell_log!("checking channel v2 image download");
-        self.message = "Checking image...".to_owned();
-        let data_dir = self.data_dir.clone();
-        self.spawn_launcher_job(ctx, move || {
-            LauncherEvent::ImageCheck(run_channel_v2_check(&data_dir))
-        });
     }
 
     fn refresh_phone_tools(&mut self, ctx: &egui::Context) {
@@ -474,8 +500,436 @@ impl App {
         self.phone_tools_running = true;
         self.launcher.adb_status = None;
         self.launcher.scrcpy_status = None;
-        crate::shell_log!("checking user-supplied phone tools");
-        self.spawn_launcher_job(ctx, || LauncherEvent::PhoneTools(probe_phone_tools()));
+        crate::shell_log!("checking configured phone tools");
+        let custom_dir = self.settings.phone_tools_dir.clone();
+        self.spawn_launcher_job(ctx, move || {
+            LauncherEvent::PhoneTools(probe_phone_tools_in_dir(custom_dir.as_deref()))
+        });
+    }
+
+    fn apply_phone_tools_dir(&mut self, ctx: &egui::Context, directory: PathBuf) {
+        match validate_tools_folder(&directory) {
+            Ok(()) => {
+                let previous = self.settings.phone_tools_dir.clone();
+                self.settings.phone_tools_dir = Some(directory.clone());
+                match self.settings.save(&self.data_dir) {
+                    Ok(()) => {
+                        crate::shell_log!("phone tools folder saved");
+                        self.launcher.phone_tools_dir_input = directory.display().to_string();
+                        self.launcher.phone_tools_error = None;
+                        self.launcher.adb_status = None;
+                        self.launcher.scrcpy_status = None;
+                        self.message = "Tools folder saved".to_owned();
+                        self.refresh_phone_tools(ctx);
+                    }
+                    Err(error) => {
+                        self.settings.phone_tools_dir = previous;
+                        crate::shell_log!("phone tools folder save failed: {error}");
+                        self.launcher.phone_tools_error = Some("Save failed".to_owned());
+                        self.message = "Save failed".to_owned();
+                    }
+                }
+            }
+            Err(error) => {
+                crate::shell_log!("phone tools folder rejected: {error}");
+                self.launcher.phone_tools_error = Some(error.clone());
+                self.message = error;
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn locate_phone_tools_folder(&mut self, ctx: &egui::Context) {
+        if self.phone_tools_picker_running {
+            return;
+        }
+        self.phone_tools_picker_running = true;
+        let sender = self.launcher_events.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let event = LauncherEvent::PhoneToolsFolderPicked(pick_phone_tools_folder());
+            if sender.send(event).is_err() {
+                crate::shell_log!("phone tools folder picker result was not delivered");
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_phone_tools_setup(&mut self, ctx: &egui::Context) {
+        if self.phone_tools_setup_cancel.is_some() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.phone_tools_setup_cancel = Some(Arc::clone(&cancel));
+        self.launcher.phone_tools_progress = Some(PhoneToolsProgress {
+            downloaded_bytes: 0,
+            total_bytes: None,
+        });
+        self.launcher.phone_tools_error = None;
+        self.message.clear();
+        crate::shell_log!("starting scrcpy v5.1 download");
+        let sender = self.launcher_events.clone();
+        let ctx = ctx.clone();
+        let data_dir = self.data_dir.clone();
+        std::thread::spawn(move || {
+            let progress_sender = sender.clone();
+            let progress_ctx = ctx.clone();
+            let result = setup_phone_tools(&data_dir, &cancel, move |progress| {
+                if progress_sender
+                    .send(LauncherEvent::PhoneToolsProgress(progress))
+                    .is_err()
+                {
+                    crate::shell_log!("phone tools progress was not delivered");
+                }
+                progress_ctx.request_repaint();
+            });
+            let event = match result {
+                Ok(directory) => {
+                    let (adb, scrcpy) = probe_phone_tools_in_dir(Some(&directory));
+                    LauncherEvent::PhoneToolsSetup(Ok((directory, adb, scrcpy)))
+                }
+                Err(error) => LauncherEvent::PhoneToolsSetup(Err(error)),
+            };
+            if sender.send(event).is_err() {
+                crate::shell_log!("phone tools setup result was not delivered");
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn cancel_phone_tools_setup(&mut self) {
+        if let Some(cancel) = &self.phone_tools_setup_cancel {
+            cancel.store(true, Ordering::SeqCst);
+            crate::shell_log!("phone tools setup cancel requested");
+        }
+    }
+
+    fn set_channel_manifest_url(&mut self, input: String) {
+        let input = input.trim().to_owned();
+        if input.is_empty() {
+            let previous = self.settings.channel_manifest_url.take();
+            match self.settings.save(&self.data_dir) {
+                Ok(()) => {
+                    crate::shell_log!("channel manifest URL cleared");
+                    self.launcher.channel_manifest_url_input.clear();
+                    self.launcher.channel_error = None;
+                    self.launcher.image_import_error = None;
+                    self.message = "URL cleared".to_owned();
+                }
+                Err(error) => {
+                    self.settings.channel_manifest_url = previous;
+                    crate::shell_log!("channel manifest URL save failed: {error}");
+                    self.launcher.channel_error = Some("Save failed".to_owned());
+                    self.message = "Save failed".to_owned();
+                }
+            }
+            return;
+        }
+        match validate_channel_manifest_url(&input) {
+            Ok(url) => {
+                let previous = self.settings.channel_manifest_url.clone();
+                self.settings.channel_manifest_url = Some(url.clone());
+                match self.settings.save(&self.data_dir) {
+                    Ok(()) => {
+                        crate::shell_log!("channel manifest URL saved");
+                        self.launcher.channel_manifest_url_input = url;
+                        self.launcher.channel_error = None;
+                        self.launcher.image_import_error = None;
+                        self.message = "URL saved".to_owned();
+                    }
+                    Err(error) => {
+                        self.settings.channel_manifest_url = previous;
+                        crate::shell_log!("channel manifest URL save failed: {error}");
+                        self.launcher.channel_error = Some("Save failed".to_owned());
+                        self.message = "Save failed".to_owned();
+                    }
+                }
+            }
+            Err(error) => {
+                crate::shell_log!("channel manifest URL rejected: {error}");
+                self.launcher.channel_error = Some("Invalid URL".to_owned());
+                self.message = "Invalid URL".to_owned();
+            }
+        }
+    }
+
+    fn start_image_download(&mut self, ctx: &egui::Context) {
+        if self.image_check_running || self.image_transfer_cancel.is_some() {
+            crate::shell_log!("image download already running");
+            return;
+        }
+        let input = self.launcher.channel_manifest_url_input.trim().to_owned();
+        if input.is_empty() {
+            self.launcher.channel_error = Some("Channel URL needed".to_owned());
+            self.message = "Channel URL needed".to_owned();
+            crate::shell_log!("channel image download blocked: channel URL needed");
+            return;
+        }
+        let url = match validate_channel_manifest_url(&input) {
+            Ok(url) => url,
+            Err(error) => {
+                crate::shell_log!("channel manifest URL rejected: {error}");
+                self.launcher.channel_error = Some("Invalid URL".to_owned());
+                self.message = "Invalid URL".to_owned();
+                return;
+            }
+        };
+        let previous = self.settings.channel_manifest_url.clone();
+        self.settings.channel_manifest_url = Some(url.clone());
+        if let Err(error) = self.settings.save(&self.data_dir) {
+            self.settings.channel_manifest_url = previous;
+            crate::shell_log!("channel manifest URL save failed: {error}");
+            self.launcher.channel_error = Some("Save failed".to_owned());
+            self.message = "Save failed".to_owned();
+            return;
+        }
+        self.launcher.channel_manifest_url_input = url.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.image_transfer_cancel = Some(Arc::clone(&cancel));
+        self.image_check_running = true;
+        self.launcher.image_check_running = true;
+        self.launcher.image_transfer = Some(ImageTransferProgress {
+            kind: ImageTransferKind::Download,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+        });
+        self.launcher.channel_error = None;
+        self.launcher.image_import_error = None;
+        self.message = "Downloading...".to_owned();
+        crate::shell_log!("starting channel v2 image download");
+        let sender = self.launcher_events.clone();
+        let ctx = ctx.clone();
+        let data_dir = self.data_dir.clone();
+        std::thread::spawn(move || {
+            let manifest = match ChannelV2Manifest::load(&url) {
+                Ok(manifest) => manifest,
+                Err(error) => {
+                    crate::shell_log!("channel manifest load failed: {error}");
+                    let label = match error {
+                        ManifestError::Fetch(_) => "Download failed",
+                        _ => "Channel invalid",
+                    };
+                    if sender
+                        .send(LauncherEvent::ImageDownload(ImageDownloadResult::Failed(
+                            label.to_owned(),
+                        )))
+                        .is_err()
+                    {
+                        crate::shell_log!("image download result was not delivered");
+                    }
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            let target = data_dir
+                .join("images")
+                .join(format!("{}.zip", manifest.sha256));
+            if target.is_file() {
+                match verify_file(&target, manifest.size, &manifest.sha256) {
+                    Ok(()) => {
+                        if sender
+                            .send(LauncherEvent::ImageDownload(ImageDownloadResult::Present))
+                            .is_err()
+                        {
+                            crate::shell_log!("image download result was not delivered");
+                        }
+                        ctx.request_repaint();
+                        return;
+                    }
+                    Err(DownloadError::DigestMismatch) => {
+                        if let Err(error) = std::fs::remove_file(&target) {
+                            if error.kind() != std::io::ErrorKind::NotFound {
+                                crate::shell_log!("cannot remove stale image: {error}");
+                                if sender
+                                    .send(LauncherEvent::ImageDownload(
+                                        ImageDownloadResult::Failed("Download failed".to_owned()),
+                                    ))
+                                    .is_err()
+                                {
+                                    crate::shell_log!("image download result was not delivered");
+                                }
+                                ctx.request_repaint();
+                                return;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        crate::shell_log!("existing image verification failed: {error}");
+                        if sender
+                            .send(LauncherEvent::ImageDownload(ImageDownloadResult::Failed(
+                                "Download failed".to_owned(),
+                            )))
+                            .is_err()
+                        {
+                            crate::shell_log!("image download result was not delivered");
+                        }
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+            }
+            let progress_sender = sender.clone();
+            let progress_ctx = ctx.clone();
+            let cancel_for_download = Arc::clone(&cancel);
+            let result = download_resumable_with_progress(
+                &manifest,
+                &target,
+                move |progress| {
+                    let event = LauncherEvent::ImageTransferProgress(ImageTransferProgress {
+                        kind: ImageTransferKind::Download,
+                        downloaded_bytes: progress.downloaded_bytes,
+                        total_bytes: progress.total_bytes,
+                    });
+                    if progress_sender.send(event).is_err() {
+                        crate::shell_log!("image download progress was not delivered");
+                    }
+                    progress_ctx.request_repaint();
+                },
+                move || cancel_for_download.load(Ordering::SeqCst),
+            );
+            let outcome = match result {
+                Ok(()) => {
+                    crate::shell_log!("channel v2 image downloaded and verified");
+                    ImageDownloadResult::Downloaded
+                }
+                Err(DownloadError::Cancelled) => {
+                    crate::shell_log!("channel v2 image download cancelled");
+                    ImageDownloadResult::Cancelled
+                }
+                Err(DownloadError::DigestMismatch) => {
+                    crate::shell_log!("channel v2 image download failed: digest mismatch");
+                    ImageDownloadResult::Failed("SHA-256 mismatch".to_owned())
+                }
+                Err(error) => {
+                    crate::shell_log!("channel v2 image download failed: {error}");
+                    ImageDownloadResult::Failed("Download failed".to_owned())
+                }
+            };
+            if sender.send(LauncherEvent::ImageDownload(outcome)).is_err() {
+                crate::shell_log!("image download result was not delivered");
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_image_import(&mut self, ctx: &egui::Context) {
+        if self.image_check_running || self.image_transfer_cancel.is_some() {
+            crate::shell_log!("image import already running");
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.image_transfer_cancel = Some(Arc::clone(&cancel));
+        self.image_check_running = true;
+        self.launcher.image_check_running = true;
+        self.launcher.image_transfer = Some(ImageTransferProgress {
+            kind: ImageTransferKind::Import,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+        });
+        self.launcher.channel_error = None;
+        self.launcher.image_import_error = None;
+        self.message = "Importing...".to_owned();
+        let sender = self.launcher_events.clone();
+        let ctx = ctx.clone();
+        let data_dir = self.data_dir.clone();
+        std::thread::spawn(move || {
+            let event = match pick_image_file() {
+                Err(error) => {
+                    crate::shell_log!("image file picker failed: {error}");
+                    let label = if error == "Picker unavailable" {
+                        "Picker unavailable"
+                    } else {
+                        "Picker failed"
+                    };
+                    LauncherEvent::ImageImport(ImageImportResult::Failed(label.to_owned()))
+                }
+                Ok(None) => LauncherEvent::ImageImport(ImageImportResult::Cancelled),
+                Ok(Some(path)) => {
+                    if cancel.load(Ordering::SeqCst) {
+                        LauncherEvent::ImageImport(ImageImportResult::Cancelled)
+                    } else {
+                        crate::shell_log!("starting local image import");
+                        let progress_sender = sender.clone();
+                        let progress_ctx = ctx.clone();
+                        let result = import_image_with_progress(
+                            &data_dir,
+                            &path,
+                            move |progress| {
+                                let event =
+                                    LauncherEvent::ImageTransferProgress(ImageTransferProgress {
+                                        kind: ImageTransferKind::Import,
+                                        downloaded_bytes: progress.copied_bytes,
+                                        total_bytes: progress.total_bytes,
+                                    });
+                                if progress_sender.send(event).is_err() {
+                                    crate::shell_log!("image import progress was not delivered");
+                                }
+                                progress_ctx.request_repaint();
+                            },
+                            || cancel.load(Ordering::SeqCst),
+                        );
+                        match result {
+                            Ok(outcome) => {
+                                let name = outcome
+                                    .target
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "image".to_owned());
+                                crate::shell_log!(
+                                    "image imported: {name} ({} bytes)",
+                                    outcome.bytes
+                                );
+                                LauncherEvent::ImageImport(ImageImportResult::Imported(outcome))
+                            }
+                            Err(ImageImportError::Cancelled) => {
+                                crate::shell_log!("image import cancelled");
+                                LauncherEvent::ImageImport(ImageImportResult::Cancelled)
+                            }
+                            Err(error) => {
+                                crate::shell_log!("image import failed: {error}");
+                                let label = match &error {
+                                    ImageImportError::Missing => "Image missing",
+                                    ImageImportError::Directory => "Invalid image",
+                                    ImageImportError::Symlink => "Invalid image",
+                                    ImageImportError::Empty => "Empty image",
+                                    ImageImportError::Unsupported => "Unsupported image",
+                                    ImageImportError::Cancelled => "Import cancelled",
+                                    ImageImportError::Io { source, .. }
+                                        if matches!(
+                                            source.raw_os_error(),
+                                            Some(28) | Some(39) | Some(112)
+                                        ) =>
+                                    {
+                                        "Not enough space"
+                                    }
+                                    ImageImportError::Io { .. } | ImageImportError::Message(_) => {
+                                        if error.to_string().contains("SHA-256") {
+                                            "SHA-256 mismatch"
+                                        } else {
+                                            "Import failed"
+                                        }
+                                    }
+                                };
+                                LauncherEvent::ImageImport(ImageImportResult::Failed(
+                                    label.to_owned(),
+                                ))
+                            }
+                        }
+                    }
+                }
+            };
+            if sender.send(event).is_err() {
+                crate::shell_log!("image import result was not delivered");
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn cancel_image_transfer(&mut self) {
+        if let Some(cancel) = &self.image_transfer_cancel {
+            cancel.store(true, Ordering::SeqCst);
+            crate::shell_log!("image transfer cancel requested");
+        }
     }
 
     fn poll_ipc(&mut self, ctx: &egui::Context) {
@@ -1748,7 +2202,14 @@ impl App {
             LauncherIntent::SetMode(mode) => self.set_mode(ctx, mode),
             LauncherIntent::DeleteImage => self.delete_image(ctx),
             LauncherIntent::RefreshPhoneTools => self.refresh_phone_tools(ctx),
-            LauncherIntent::CheckImage => self.spawn_channel_v2_check(ctx),
+            LauncherIntent::SetupPhoneTools => self.start_phone_tools_setup(ctx),
+            LauncherIntent::CancelPhoneToolsSetup => self.cancel_phone_tools_setup(),
+            LauncherIntent::LocatePhoneToolsFolder => self.locate_phone_tools_folder(ctx),
+            LauncherIntent::SetPhoneToolsDir(path) => self.apply_phone_tools_dir(ctx, path),
+            LauncherIntent::SetupAospImage => self.start_image_download(ctx),
+            LauncherIntent::CancelImageTransfer => self.cancel_image_transfer(),
+            LauncherIntent::ImportImage => self.start_image_import(ctx),
+            LauncherIntent::SetChannelManifestUrl(url) => self.set_channel_manifest_url(url),
         }
     }
 
@@ -1829,35 +2290,6 @@ impl App {
                         Err(error) => self.message = error,
                     }
                 }
-                LauncherEvent::ImageCheck(result) => {
-                    self.image_check_running = false;
-                    self.launcher.image_check_running = false;
-                    match result {
-                        ImageCheckResult::Present => {
-                            crate::shell_log!("channel v2 check complete: image present");
-                            self.message = "Image ready".to_owned();
-                        }
-                        ImageCheckResult::Downloaded => {
-                            crate::shell_log!("channel v2 check complete: image downloaded");
-                            self.message = "Image downloaded".to_owned();
-                        }
-                        ImageCheckResult::Missing => {
-                            crate::shell_log!("channel v2 check failed: channel missing");
-                            self.message = "Channel missing".to_owned();
-                        }
-                        ImageCheckResult::Invalid(error) => {
-                            crate::shell_log!("channel v2 check failed: channel invalid: {error}");
-                            self.message = "Channel invalid".to_owned();
-                        }
-                        ImageCheckResult::Failed(error) => {
-                            crate::shell_log!(
-                                "channel v2 check failed: image check failed: {error}"
-                            );
-                            self.message = "Image check failed".to_owned();
-                        }
-                    }
-                    self.refresh_image_usage();
-                }
                 LauncherEvent::PhoneTools((adb, scrcpy)) => {
                     self.phone_tools_running = false;
                     crate::shell_log!(
@@ -1867,6 +2299,125 @@ impl App {
                     );
                     self.launcher.adb_status = Some(adb);
                     self.launcher.scrcpy_status = Some(scrcpy);
+                }
+                LauncherEvent::PhoneToolsProgress(progress) => {
+                    self.launcher.phone_tools_progress = Some(progress);
+                }
+                LauncherEvent::PhoneToolsSetup(result) => {
+                    self.phone_tools_setup_cancel = None;
+                    self.launcher.phone_tools_progress = None;
+                    match result {
+                        Ok((directory, adb, scrcpy)) => {
+                            crate::shell_log!("phone tools installed into managed folder");
+                            let previous = self.settings.phone_tools_dir.clone();
+                            self.settings.phone_tools_dir = Some(directory.clone());
+                            match self.settings.save(&self.data_dir) {
+                                Ok(()) => {
+                                    self.launcher.phone_tools_error = None;
+                                    self.launcher.phone_tools_dir_input =
+                                        directory.to_string_lossy().into_owned();
+                                    self.message = "Phone tools ready".to_owned();
+                                }
+                                Err(error) => {
+                                    self.settings.phone_tools_dir = previous;
+                                    crate::shell_log!("phone tools settings save failed: {error}");
+                                    self.launcher.phone_tools_error =
+                                        Some("Save failed".to_owned());
+                                    self.message = "Save failed".to_owned();
+                                }
+                            }
+                            self.launcher.adb_status = Some(adb);
+                            self.launcher.scrcpy_status = Some(scrcpy);
+                        }
+                        Err(error) => {
+                            if error == "Download cancelled" {
+                                crate::shell_log!("phone tools setup cancelled");
+                                self.launcher.phone_tools_error = None;
+                                self.message = error;
+                            } else {
+                                crate::shell_log!("phone tools setup failed: {error}");
+                                self.launcher.phone_tools_error = Some(error.clone());
+                                self.message = error;
+                            }
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                LauncherEvent::PhoneToolsFolderPicked(result) => {
+                    self.phone_tools_picker_running = false;
+                    match result {
+                        Ok(Some(path)) => self.apply_phone_tools_dir(ctx, path),
+                        Ok(None) => {}
+                        Err(error) => {
+                            crate::shell_log!("phone tools folder picker failed: {error}");
+                            self.launcher.phone_tools_error = Some(error.clone());
+                            self.message = error;
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+                LauncherEvent::ImageDownload(result) => {
+                    self.image_check_running = false;
+                    self.image_transfer_cancel = None;
+                    self.launcher.image_check_running = false;
+                    self.launcher.image_transfer = None;
+                    match result {
+                        ImageDownloadResult::Present => {
+                            crate::shell_log!("channel v2 image already present");
+                            self.launcher.channel_error = None;
+                            self.launcher.image_import_error = None;
+                            self.message = "Image ready".to_owned();
+                        }
+                        ImageDownloadResult::Downloaded => {
+                            crate::shell_log!("channel v2 image downloaded");
+                            self.launcher.channel_error = None;
+                            self.launcher.image_import_error = None;
+                            self.message = "Image downloaded".to_owned();
+                        }
+                        ImageDownloadResult::Cancelled => {
+                            crate::shell_log!("channel v2 image download cancelled");
+                            self.launcher.channel_error = None;
+                            self.launcher.image_import_error = None;
+                            self.message = "Download cancelled".to_owned();
+                        }
+                        ImageDownloadResult::Failed(label) => {
+                            crate::shell_log!("channel v2 image failed: {label}");
+                            self.launcher.channel_error = Some(label.clone());
+                            self.message = label;
+                        }
+                    }
+                    self.refresh_image_usage();
+                    ctx.request_repaint();
+                }
+                LauncherEvent::ImageTransferProgress(progress) => {
+                    self.launcher.image_transfer = Some(progress);
+                }
+                LauncherEvent::ImageImport(result) => {
+                    self.image_check_running = false;
+                    self.image_transfer_cancel = None;
+                    self.launcher.image_check_running = false;
+                    self.launcher.image_transfer = None;
+                    match result {
+                        ImageImportResult::Imported(outcome) => {
+                            crate::shell_log!("image import complete ({} bytes)", outcome.bytes);
+                            self.launcher.channel_error = None;
+                            self.launcher.image_import_error = None;
+                            self.message = "Image imported".to_owned();
+                        }
+                        ImageImportResult::Cancelled => {
+                            crate::shell_log!("image import cancelled");
+                            self.launcher.channel_error = None;
+                            self.launcher.image_import_error = None;
+                            self.message = "Import cancelled".to_owned();
+                        }
+                        ImageImportResult::Failed(label) => {
+                            crate::shell_log!("image import failed: {label}");
+                            self.launcher.image_import_error = Some(label.clone());
+                            self.message = label;
+                        }
+                    }
+                    self.refresh_image_usage();
+                    ctx.request_repaint();
                 }
             }
         }
@@ -1918,43 +2469,6 @@ impl App {
             ctx.request_repaint();
         });
         self.pending = Some(receiver);
-    }
-}
-
-fn run_channel_v2_check(data_dir: &Path) -> ImageCheckResult {
-    let reference = std::env::var("SERAPIS_CHANNEL_V2")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            let local = data_dir.join("channel-v2.json");
-            local.is_file().then(|| local.display().to_string())
-        })
-        .ok_or(ImageCheckResult::Missing);
-    let reference = match reference {
-        Ok(value) => value,
-        Err(result) => return result,
-    };
-    let manifest = match ChannelV2Manifest::load(&reference) {
-        Ok(manifest) => manifest,
-        Err(error) => return ImageCheckResult::Invalid(error.to_string()),
-    };
-    let target = data_dir
-        .join("images")
-        .join(format!("{}.zip", manifest.sha256));
-    if target.is_file() {
-        if verify_file(&target, manifest.size, &manifest.sha256).is_ok() {
-            return ImageCheckResult::Present;
-        }
-        if let Err(error) = std::fs::remove_file(&target) {
-            return ImageCheckResult::Failed(format!(
-                "cannot remove stale image {}: {error}",
-                target.display()
-            ));
-        }
-    }
-    match download_resumable(&manifest, &target) {
-        Ok(()) => ImageCheckResult::Downloaded,
-        Err(error) => ImageCheckResult::Failed(error.to_string()),
     }
 }
 
@@ -2146,7 +2660,7 @@ impl eframe::App for App {
         poll_pending(&mut self.pending, &mut self.message);
         self.poll_launcher_events(ctx);
         self.poll_ipc(ctx);
-        if self.launcher.mode == LauncherMode::MyPhone
+        if (self.launcher.mode == LauncherMode::MyPhone || self.launcher.setup_active)
             && self.launcher.adb_status.is_none()
             && !self.phone_tools_running
         {

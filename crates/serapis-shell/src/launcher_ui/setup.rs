@@ -15,7 +15,7 @@ use crate::ui_components::{
     self, ActionButton, ProgressState, connected_left, connected_right, pill,
 };
 
-use super::{LauncherIntent, LauncherView, split_widths};
+use super::{LauncherIntent, LauncherView, image_ui, phone_tools_ui, split_widths};
 
 pub(super) fn setup_view(
     ui: &mut Ui,
@@ -190,8 +190,14 @@ fn setup_aosp_card(
     let selected = view.setup_choice == LauncherMode::CustomAosp;
     let (fill, foreground, stroke) = selected_card_style(selected, dark, roles);
     let image_bytes = view.image_bytes;
+    let complete_bytes = image_ui::complete_image_bytes(view);
+    let url_missing = view.channel_manifest_url_input.trim().is_empty();
     let image_error = view.image_error.is_some();
-    let checking = view.image_check_running;
+    let checking = view.image_check_running || view.image_transfer.is_some();
+    let channel_error = view
+        .channel_error
+        .clone()
+        .or_else(|| view.image_import_error.clone());
     let subtitle_color = if selected {
         if dark {
             roles.primary
@@ -201,6 +207,7 @@ fn setup_aosp_card(
     } else {
         roles.on_surface_variant
     };
+    let elevated = selected && dark;
     ui_components::card_with_stroke(ui, fill, theme::CORNER_HERO_SETUP, 16, stroke, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.set_min_height(228.0);
@@ -236,28 +243,28 @@ fn setup_aosp_card(
         ui.add_space(theme::SPACE[2]);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            if ActionButton::primary("Check image")
+            if ActionButton::primary("Setup AOSP")
                 .icon(Icon::CloudDownload)
                 .corners(connected_left(theme::CORNER_SMALL))
                 .height(36.0)
                 .padding_x(14.0)
                 .show(ui, !checking, dark, roles)
             {
-                intents.push(LauncherIntent::CheckImage);
+                intents.push(LauncherIntent::SetupAospImage);
             }
-            let secondary_kind = if selected && dark {
-                ActionButton::elevated("Open Data Folder")
+            let import_kind = if elevated {
+                ActionButton::elevated("Import image")
             } else {
-                ActionButton::tonal("Open Data Folder")
+                ActionButton::tonal("Import image")
             };
-            if secondary_kind
-                .icon(Icon::FolderOpen)
+            if import_kind
+                .icon(Icon::InstallDesktop)
                 .corners(connected_right(theme::CORNER_SMALL))
                 .height(36.0)
                 .padding_x(14.0)
-                .show(ui, true, dark, roles)
+                .show(ui, !checking, dark, roles)
             {
-                intents.push(LauncherIntent::OpenDataFolder);
+                intents.push(LauncherIntent::ImportImage);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
@@ -267,76 +274,90 @@ fn setup_aosp_card(
                 );
             });
         });
-        ui.add_space(theme::SPACE[2]);
-        let panel_fill = if dark {
-            roles.surface_container_lowest
-        } else {
-            roles.surface
-        };
-        egui::Frame::NONE
-            .fill(panel_fill)
-            .corner_radius(theme::corner(theme::CORNER_LARGE_INCREASED))
-            .inner_margin(egui::Margin::same(12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    if checking {
+        ui.add_space(theme::SPACE[1]);
+        if !checking {
+            image_ui::channel_url_field(ui, view, dark, roles, intents);
+            ui.add_space(theme::SPACE[1]);
+        }
+        if !image_ui::transfer_panel(ui, view, dark, roles, elevated, intents) {
+            let panel_fill = if dark {
+                roles.surface_container_lowest
+            } else {
+                roles.surface
+            };
+            egui::Frame::NONE
+                .fill(panel_fill)
+                .corner_radius(theme::corner(theme::CORNER_LARGE_INCREASED))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let (status_label, status_color, detail, progress) =
+                        if let Some(error) = channel_error.as_deref() {
+                            let color = if image_ui::channel_label_is_hint(error) {
+                                roles.on_surface_variant
+                            } else {
+                                roles.error
+                            };
+                            (error, color, "Channel v2".to_owned(), 0.0_f32)
+                        } else if image_error {
+                            (
+                                "Image check failed",
+                                roles.error,
+                                "Channel v2".to_owned(),
+                                0.0_f32,
+                            )
+                        } else if complete_bytes > 0 {
+                            (
+                                "Image ready",
+                                roles.primary,
+                                format_freed_bytes(complete_bytes),
+                                1.0_f32,
+                            )
+                        } else if image_bytes > 0 {
+                            (
+                                "Partial image",
+                                roles.on_surface_variant,
+                                format_freed_bytes(image_bytes),
+                                0.0_f32,
+                            )
+                        } else if url_missing {
+                            (
+                                "Channel URL needed",
+                                roles.on_surface_variant,
+                                "Channel v2".to_owned(),
+                                0.0_f32,
+                            )
+                        } else {
+                            (
+                                "No image",
+                                roles.on_surface,
+                                "Channel v2".to_owned(),
+                                0.0_f32,
+                            )
+                        };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
                         ui.label(
-                            RichText::new("Checking image...")
+                            RichText::new(status_label)
                                 .font(theme::font_headline_md())
-                                .color(roles.primary),
+                                .color(status_color),
                         );
                         ui.label(
-                            RichText::new("Channel v2")
+                            RichText::new(detail)
                                 .font(theme::font_mono_sm())
                                 .color(roles.on_surface_variant),
                         );
-                    } else if image_error {
-                        ui.label(
-                            RichText::new("Image check failed")
-                                .font(theme::font_headline_md())
-                                .color(roles.error),
-                        );
-                    } else if image_bytes > 0 {
-                        ui.label(
-                            RichText::new("Image ready")
-                                .font(theme::font_headline_md())
-                                .color(roles.primary),
-                        );
-                        ui.label(
-                            RichText::new(format_freed_bytes(image_bytes))
-                                .font(theme::font_mono_sm())
-                                .color(roles.on_surface_variant),
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new("No image")
-                                .font(theme::font_headline_md())
-                                .color(roles.on_surface),
-                        );
-                        ui.label(
-                            RichText::new("Channel v2")
-                                .font(theme::font_mono_sm())
-                                .color(roles.on_surface_variant),
-                        );
-                    }
+                    });
+                    ui.add_space(theme::SPACE[1]);
+                    ui_components::wavy_progress(
+                        ui,
+                        ProgressState::Determinate(progress),
+                        theme::with_alpha(roles.on_surface, 0.22),
+                        roles.primary,
+                    );
                 });
-                ui.add_space(theme::SPACE[1]);
-                let state = if checking {
-                    ProgressState::Indeterminate
-                } else if image_bytes > 0 && !image_error {
-                    ProgressState::Determinate(1.0)
-                } else {
-                    ProgressState::Determinate(0.0)
-                };
-                ui_components::wavy_progress(
-                    ui,
-                    state,
-                    theme::with_alpha(roles.on_surface, 0.22),
-                    roles.primary,
-                );
-            });
+        }
     });
 }
 
@@ -438,31 +459,14 @@ fn setup_phone_card(
         ui.add_space(theme::SPACE[2]);
         soft_divider(ui, roles);
         ui.add_space(theme::SPACE[2]);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            if ActionButton::secondary("Refresh tools")
-                .icon(Icon::Refresh)
-                .corners(connected_left(theme::CORNER_SMALL))
-                .height(36.0)
-                .padding_x(14.0)
-                .show(ui, true, dark, roles)
-            {
-                intents.push(LauncherIntent::RefreshPhoneTools);
-            }
-            let secondary_kind = if selected && dark {
-                ActionButton::elevated("Open Data Folder")
-            } else {
-                ActionButton::tonal("Open Data Folder")
-            };
-            if secondary_kind
-                .icon(Icon::FolderOpen)
-                .corners(connected_right(theme::CORNER_SMALL))
-                .height(36.0)
-                .padding_x(14.0)
-                .show(ui, true, dark, roles)
-            {
-                intents.push(LauncherIntent::OpenDataFolder);
-            }
-        });
+        phone_tools_ui::phone_tools_controls(
+            ui,
+            view,
+            dark,
+            roles,
+            selected && dark,
+            true,
+            intents,
+        );
     });
 }

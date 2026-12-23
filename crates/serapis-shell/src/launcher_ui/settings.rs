@@ -14,7 +14,7 @@ use crate::ui_components::{
     self, ActionButton, Tone, connected_left, connected_right, pill, switch,
 };
 
-use super::{LauncherIntent, LauncherView, split_widths};
+use super::{LauncherIntent, LauncherView, image_ui, split_widths};
 
 pub(super) fn settings_view(
     ui: &mut Ui,
@@ -294,8 +294,13 @@ fn aosp_image_card(
     intents: &mut Vec<LauncherIntent>,
 ) {
     let image_bytes = view.image_bytes;
+    let complete_bytes = image_ui::complete_image_bytes(view);
+    let url_missing = view.channel_manifest_url_input.trim().is_empty();
     let image_error = view.image_error.is_some();
-    let checking = view.image_check_running;
+    let running = view.image_check_running || view.image_transfer.is_some();
+    let transfer = view.image_transfer;
+    let channel_error = view.channel_error.clone();
+    let import_error = view.image_import_error.clone();
     let files = view.image_files.clone();
     ui_components::card(
         ui,
@@ -328,12 +333,25 @@ fn aosp_image_card(
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (label, tone) = if checking {
-                        ("Checking image...", Tone::Primary)
+                    let (label, tone) = if let Some(transfer) = transfer {
+                        (transfer.kind.label(), Tone::Primary)
+                    } else if let Some(error) = channel_error.as_deref() {
+                        let tone = if image_ui::channel_label_is_hint(error) {
+                            Tone::Neutral
+                        } else {
+                            Tone::Error
+                        };
+                        (error, tone)
+                    } else if let Some(error) = import_error.as_deref() {
+                        (error, Tone::Error)
                     } else if image_error {
                         ("Image check failed", Tone::Error)
-                    } else if image_bytes > 0 {
+                    } else if complete_bytes > 0 {
                         ("Image ready", Tone::Primary)
+                    } else if image_bytes > 0 {
+                        ("Partial image", Tone::Neutral)
+                    } else if url_missing {
+                        ("Channel URL needed", Tone::Neutral)
                     } else {
                         ("No image", Tone::Neutral)
                     };
@@ -387,13 +405,21 @@ fn aosp_image_card(
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if ActionButton::tonal("Check image")
-                    .icon(Icon::Refresh)
+                if ActionButton::primary("Setup AOSP")
+                    .icon(Icon::CloudDownload)
                     .height(32.0)
                     .padding_x(12.0)
-                    .show(ui, !checking, dark, roles)
+                    .show(ui, !running, dark, roles)
                 {
-                    intents.push(LauncherIntent::CheckImage);
+                    intents.push(LauncherIntent::SetupAospImage);
+                }
+                if ActionButton::tonal("Import image")
+                    .icon(Icon::InstallDesktop)
+                    .height(32.0)
+                    .padding_x(12.0)
+                    .show(ui, !running, dark, roles)
+                {
+                    intents.push(LauncherIntent::ImportImage);
                 }
                 if image_error || image_bytes > 0 {
                     if view.image_confirm {
@@ -402,7 +428,7 @@ fn aosp_image_card(
                             .corners(connected_left(theme::CORNER_SMALL))
                             .height(32.0)
                             .padding_x(12.0)
-                            .show(ui, true, dark, roles)
+                            .show(ui, !running, dark, roles)
                         {
                             intents.push(LauncherIntent::DeleteImage);
                         }
@@ -418,13 +444,21 @@ fn aosp_image_card(
                         .icon(Icon::Delete)
                         .height(32.0)
                         .padding_x(12.0)
-                        .show(ui, true, dark, roles)
+                        .show(ui, !running, dark, roles)
                     {
                         view.image_confirm = true;
                     }
                 }
             });
-            ui.add_space(8.0);
+            ui.add_space(6.0);
+            if !running {
+                image_ui::channel_url_field(ui, view, dark, roles, intents);
+                ui.add_space(4.0);
+            }
+            if !image_ui::transfer_panel(ui, view, dark, roles, false, intents) {
+                ui.add_space(4.0);
+            }
+            ui.add_space(6.0);
             let total: u64 = files.iter().map(|(_, len)| *len).sum();
             let mut segments = Vec::new();
             let mut ranked: Vec<(usize, u64)> = files
