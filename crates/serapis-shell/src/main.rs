@@ -98,8 +98,8 @@ fn main() -> ExitCode {
     );
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([420.0, 720.0])
-            .with_min_inner_size([320.0, 480.0])
+            .with_inner_size(serapis_shell::window::LAUNCHER_DEFAULT_SIZE)
+            .with_min_inner_size(serapis_shell::window::LAUNCHER_MIN_SIZE)
             .with_icon(serapis_shell::brand::icon_data())
             .with_visible(false),
         ..Default::default()
@@ -116,7 +116,7 @@ fn main() -> ExitCode {
             // start of the next pass, so applying named-family styles inside `update` on frame one
             // would draw a heading before the families exist.
             serapis_shell::theme::install_fonts(&cc.egui_ctx);
-            serapis_shell::theme::apply(&cc.egui_ctx, false);
+            serapis_shell::theme::apply(&cc.egui_ctx, true);
             match ipc_ctx.set(cc.egui_ctx.clone()) {
                 Ok(()) | Err(_) => {}
             }

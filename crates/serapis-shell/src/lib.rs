@@ -1,9 +1,11 @@
 //! The Serapis shell: one host window that shows the guest surface.
 
 pub mod apk_dedup;
+pub mod backend;
 pub mod brand;
 pub mod clipboard;
 pub mod files;
+pub mod icons;
 pub mod image_store;
 pub mod launcher;
 pub mod launcher_settings;
@@ -15,6 +17,7 @@ pub mod shortcuts;
 pub mod single_instance;
 pub mod tasks;
 pub mod theme;
+pub mod ui_components;
 pub mod window;
 
 pub use window::App;

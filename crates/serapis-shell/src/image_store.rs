@@ -129,17 +129,27 @@ fn allowed_image_paths(data_root: &Path) -> Result<Vec<PathBuf>, ImageStoreError
     Ok(paths)
 }
 
-/// Compute exact total bytes of allowlisted image files under the data root.
-pub fn image_usage(data_root: &Path) -> Result<ImageUsage, ImageStoreError> {
-    let mut bytes = 0_u64;
+/// Exact per-file sizes for allowlisted image files under the data root.
+pub fn image_file_sizes(data_root: &Path) -> Result<Vec<(String, u64)>, ImageStoreError> {
+    let mut sizes = Vec::new();
     for path in allowed_image_paths(data_root)? {
         let metadata = std::fs::symlink_metadata(&path).map_err(|source| ImageStoreError::Io {
             path: path.display().to_string(),
             source,
         })?;
-        bytes = bytes
-            .checked_add(metadata.len())
-            .ok_or(ImageStoreError::Overflow)?;
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        sizes.push((name.to_owned(), metadata.len()));
+    }
+    Ok(sizes)
+}
+
+/// Compute exact total bytes of allowlisted image files under the data root.
+pub fn image_usage(data_root: &Path) -> Result<ImageUsage, ImageStoreError> {
+    let mut bytes = 0_u64;
+    for (_, len) in image_file_sizes(data_root)? {
+        bytes = bytes.checked_add(len).ok_or(ImageStoreError::Overflow)?;
     }
     Ok(ImageUsage { bytes })
 }
