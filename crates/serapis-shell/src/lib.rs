@@ -12,6 +12,7 @@ pub mod launcher_settings;
 pub mod launcher_ui;
 pub mod log_buffer;
 pub mod native;
+pub mod phone_setup;
 pub mod phone_tools;
 pub mod shortcuts;
 pub mod single_instance;

@@ -12,7 +12,7 @@ use crate::ui_components::{
     self, ActionButton, HERO_ACTION_HEIGHT, Tone, connected_left, connected_right, text_field,
 };
 
-use super::{LauncherIntent, LauncherView, display_app_label, split_widths};
+use super::{LauncherIntent, LauncherView, display_app_label, phone_tools_ui, split_widths};
 
 fn section_label(ui: &mut Ui, label: &str, roles: &Roles) {
     ui.label(
@@ -746,6 +746,8 @@ pub(super) fn phone_home_view(
             phone_hero(ui, view, dark, roles, intents);
             ui.add_space(gap);
             phone_apps_card(ui, roles);
+            ui.add_space(gap);
+            phone_tools_card(ui, view, dark, roles, intents);
         });
         ui.add_space(gap);
         ui.vertical(|ui| {
@@ -983,6 +985,27 @@ fn adb_connection_card(ui: &mut Ui, view: &LauncherView, dark: bool, roles: &Rol
                     ui_components::tone_chip(ui, "Manual pins only", Tone::Neutral, roles);
                 }
             });
+        },
+    );
+}
+
+fn phone_tools_card(
+    ui: &mut Ui,
+    view: &mut LauncherView,
+    dark: bool,
+    roles: &Roles,
+    intents: &mut Vec<LauncherIntent>,
+) {
+    ui_components::card(
+        ui,
+        roles.surface_container,
+        theme::CORNER_LARGE_INCREASED,
+        16,
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            card_heading(ui, "Phone tools", roles);
+            ui.add_space(theme::SPACE[1]);
+            phone_tools_ui::phone_tools_controls(ui, view, dark, roles, false, false, intents);
         },
     );
 }

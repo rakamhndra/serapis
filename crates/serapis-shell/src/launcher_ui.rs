@@ -2,6 +2,8 @@
 //! `window.rs` without performing I/O.
 
 mod home;
+mod image_ui;
+mod phone_tools_ui;
 mod settings;
 mod setup;
 
@@ -13,6 +15,7 @@ use eframe::egui::{self, RichText, Ui};
 use crate::icons::Icon;
 use crate::launcher::{LauncherBusy, LauncherPhase, PreflightSummary, action_availability};
 use crate::launcher_settings::LauncherMode;
+use crate::phone_setup::{PhoneToolsProgress, progress_percent};
 use crate::phone_tools::ToolStatus;
 use crate::theme;
 use crate::ui_components::{self, ActionButton};
@@ -64,6 +67,7 @@ pub const UI_LABELS: &[&str] = &[
     "Image ready",
     "Image downloaded",
     "Image check failed",
+    "Partial image",
     "Checking image...",
     "Check image",
     "Image files",
@@ -162,6 +166,44 @@ pub const UI_LABELS: &[&str] = &[
     "Manual pin",
     "Readiness",
     "launcher-settings.json",
+    "Setup Phone Tools",
+    "Locate folder",
+    "Tools folder",
+    "Tools folder saved",
+    "Tools folder missing",
+    "Tools missing",
+    "GitHub v5.1",
+    "Windows only",
+    "Install failed",
+    "Cleanup failed",
+    "Phone tools failed",
+    "Setup AOSP",
+    "Import image",
+    "Channel URL needed",
+    "Channel manifest URL",
+    "Downloading...",
+    "Importing...",
+    "Download cancelled",
+    "Import cancelled",
+    "Download failed",
+    "Import failed",
+    "SHA-256 mismatch",
+    "Phone tools ready",
+    "Image imported",
+    "URL saved",
+    "URL cleared",
+    "Invalid URL",
+    "Unsafe archive",
+    "Extract failed",
+    "Verification failed",
+    "Not enough space",
+    "Picker failed",
+    "Picker unavailable",
+    "Save failed",
+    "Image missing",
+    "Invalid image",
+    "Empty image",
+    "Unsupported image",
 ];
 
 /// The two launcher navigation tabs.
@@ -179,6 +221,38 @@ impl LauncherTab {
             Self::Home => "Home",
             Self::Settings => "Settings",
         }
+    }
+}
+
+/// Which image operation is currently transferring bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageTransferKind {
+    Download,
+    Import,
+}
+
+impl ImageTransferKind {
+    /// Concise status label for the active transfer.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Download => "Downloading...",
+            Self::Import => "Importing...",
+        }
+    }
+}
+
+/// Live image download or import progress shown by the launcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageTransferProgress {
+    pub kind: ImageTransferKind,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
+impl ImageTransferProgress {
+    /// Percentage clamped to `0..=100`, or zero when the total is unknown.
+    pub fn percent(self) -> u8 {
+        progress_percent(self.downloaded_bytes, self.total_bytes)
     }
 }
 
@@ -202,7 +276,14 @@ pub enum LauncherIntent {
     SetMode(LauncherMode),
     DeleteImage,
     RefreshPhoneTools,
-    CheckImage,
+    SetupPhoneTools,
+    CancelPhoneToolsSetup,
+    LocatePhoneToolsFolder,
+    SetPhoneToolsDir(PathBuf),
+    SetupAospImage,
+    CancelImageTransfer,
+    ImportImage,
+    SetChannelManifestUrl(String),
 }
 
 /// Everything the launcher panel draws, owned by the shell app.
@@ -233,6 +314,13 @@ pub struct LauncherView {
     pub adb_status: Option<ToolStatus>,
     pub scrcpy_status: Option<ToolStatus>,
     pub active_windows: usize,
+    pub phone_tools_dir_input: String,
+    pub phone_tools_progress: Option<PhoneToolsProgress>,
+    pub phone_tools_error: Option<String>,
+    pub image_transfer: Option<ImageTransferProgress>,
+    pub channel_manifest_url_input: String,
+    pub channel_error: Option<String>,
+    pub image_import_error: Option<String>,
     logs_generation: u64,
     logs_text: String,
     logs_rich: Option<Arc<RichText>>,
@@ -267,6 +355,13 @@ impl Default for LauncherView {
             adb_status: None,
             scrcpy_status: None,
             active_windows: 0,
+            phone_tools_dir_input: String::new(),
+            phone_tools_progress: None,
+            phone_tools_error: None,
+            image_transfer: None,
+            channel_manifest_url_input: String::new(),
+            channel_error: None,
+            image_import_error: None,
             logs_generation: 0,
             logs_text: String::new(),
             logs_rich: None,
