@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText, Ui};
 
+use crate::adb_client::{AdbDevice, AdbTransport, PhoneApp};
 use crate::icons::Icon;
 use crate::launcher::{LauncherBusy, LauncherPhase, PreflightSummary, action_availability};
 use crate::launcher_settings::LauncherMode;
@@ -26,13 +27,10 @@ pub const UI_LABELS: &[&str] = &[
     "Settings",
     "Serapis",
     "Serapis Setup",
-    "Session",
     "AOSP LocalVm",
     "My Phone AdbPhone",
-    "AOSP · LocalVm",
     "LocalVm",
     "AdbPhone",
-    "Local VM",
     "AdbPhone · Pairing pending",
     "LocalVm · WHPX",
     "Start Serapis",
@@ -51,16 +49,16 @@ pub const UI_LABELS: &[&str] = &[
     "Loading...",
     "No apps",
     "Launch",
+    "Screenshot",
+    "Package",
+    "Package name",
+    "Developer",
     "Not loaded",
     "Not available",
     "Preflight",
-    "Recheck",
     "Checking...",
     "Not checked",
     "Checks",
-    "PASS",
-    "WARN",
-    "FAIL",
     "Image size",
     "Image needed",
     "No image",
@@ -72,28 +70,23 @@ pub const UI_LABELS: &[&str] = &[
     "Check image",
     "Image files",
     "No image files",
-    "Channel v2",
     "Audio",
-    "Playback only",
-    "48 kHz stereo",
+    "Volume",
+    "Volume failed",
     "APK",
     "APK path",
     "Install APK",
     "Session required",
     "Session ready",
     "Installing...",
+    "APK installed",
+    "APK queued",
     "Device mode",
-    "Select active runtime backend",
     "Appearance",
-    "Theme & developer dock",
     "M3 Expressive",
     "Dark theme",
     "Light theme",
-    "Dark tonal surface active",
-    "Light tonal surface active",
     "Show logs",
-    "Bottom dock shown",
-    "Bottom dock hidden",
     "AOSP image",
     "Image",
     "Delete image",
@@ -104,7 +97,6 @@ pub const UI_LABELS: &[&str] = &[
     "Partial delete",
     "Image deleted",
     "Delete failed",
-    "Mode saved",
     "Mode save failed",
     "Setup complete",
     "Stop session first",
@@ -116,7 +108,6 @@ pub const UI_LABELS: &[&str] = &[
     "Collect Diagnostics",
     "Open Data Folder",
     "My Phone",
-    "Phone mode",
     "Phone mode active",
     "Phone apps",
     "Phone tools",
@@ -126,10 +117,43 @@ pub const UI_LABELS: &[&str] = &[
     "APK install pending",
     "Active windows",
     "No active windows",
-    "Audio owner",
-    "1 audio/clipboard owner",
     "ADB",
     "ADB connection",
+    "Wireless IP:port",
+    "Pairing code",
+    "Connect",
+    "Connecting...",
+    "Pair Phone",
+    "Pairing complete",
+    "Pairing...",
+    "Disconnect",
+    "Disconnecting...",
+    "Disconnected",
+    "Phone connected",
+    "Phone disconnected",
+    "Refresh devices",
+    "Devices",
+    "No devices",
+    "No device",
+    "Connected",
+    "Unauthorized",
+    "Offline",
+    "Unknown",
+    "USB",
+    "Wireless",
+    "Wired",
+    "Invalid address",
+    "Invalid code",
+    "Invalid input",
+    "Pair failed",
+    "Connect failed",
+    "Disconnect failed",
+    "Apps failed",
+    "ADB failed",
+    "Timed out",
+    "Working...",
+    "Device ready",
+    "Device required",
     "scrcpy",
     "ADB ready",
     "ADB missing",
@@ -141,7 +165,6 @@ pub const UI_LABELS: &[&str] = &[
     "Refresh tools",
     "Minimum tools",
     "Windows unlimited",
-    "Manual pins only",
     "ADB 37.0.4",
     "scrcpy 5.1",
     "Setup",
@@ -160,19 +183,12 @@ pub const UI_LABELS: &[&str] = &[
     "Clear",
     "No logs yet",
     "Toggle theme",
-    "Backend",
-    "Shortcuts",
-    "Auto-sync",
-    "Manual pin",
-    "Readiness",
-    "launcher-settings.json",
     "Setup Phone Tools",
     "Locate folder",
     "Tools folder",
     "Tools folder saved",
     "Tools folder missing",
     "Tools missing",
-    "GitHub v5.1",
     "Windows only",
     "Install failed",
     "Cleanup failed",
@@ -205,6 +221,31 @@ pub const UI_LABELS: &[&str] = &[
     "Empty image",
     "Unsupported image",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AdbConnectionMode {
+    Wireless,
+    #[default]
+    Wired,
+}
+
+impl AdbConnectionMode {
+    /// Concise mode button label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wireless => "Wireless",
+            Self::Wired => "Wired",
+        }
+    }
+
+    /// Whether a device belongs to the selected connection mode.
+    pub fn matches_transport(self, transport: AdbTransport) -> bool {
+        match self {
+            Self::Wireless => transport == AdbTransport::Wireless,
+            Self::Wired => transport == AdbTransport::Usb,
+        }
+    }
+}
 
 /// The two launcher navigation tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -266,6 +307,14 @@ pub enum LauncherIntent {
     RecheckPreflight,
     RefreshStatus,
     RefreshApps,
+    RefreshPhoneApps,
+    RefreshAdbDevices,
+    ConnectPhone(String),
+    PairPhone { host_port: String, code: String },
+    DisconnectPhone(String),
+    SelectAdbDevice(String),
+    SetAdbConnectionMode(AdbConnectionMode),
+    SetAudioVolume(u8),
     InstallApk(PathBuf),
     LaunchApp(String),
     ToggleTheme,
@@ -314,6 +363,20 @@ pub struct LauncherView {
     pub adb_status: Option<ToolStatus>,
     pub scrcpy_status: Option<ToolStatus>,
     pub active_windows: usize,
+    pub adb_host_port_input: String,
+    pub adb_pairing_code_input: String,
+    pub adb_devices: Vec<AdbDevice>,
+    pub adb_selected_serial: Option<String>,
+    pub adb_connection_mode: AdbConnectionMode,
+    pub adb_busy: bool,
+    pub adb_devices_loaded: bool,
+    pub adb_error: Option<String>,
+    pub phone_apps: Vec<PhoneApp>,
+    pub phone_apps_loading: bool,
+    pub phone_apps_error: Option<String>,
+    pub audio_volume: u8,
+    pub audio_volume_ready: bool,
+    pub audio_volume_error: Option<String>,
     pub phone_tools_dir_input: String,
     pub phone_tools_progress: Option<PhoneToolsProgress>,
     pub phone_tools_error: Option<String>,
@@ -355,6 +418,20 @@ impl Default for LauncherView {
             adb_status: None,
             scrcpy_status: None,
             active_windows: 0,
+            adb_host_port_input: String::new(),
+            adb_pairing_code_input: String::new(),
+            adb_devices: Vec::new(),
+            adb_selected_serial: None,
+            adb_connection_mode: AdbConnectionMode::default(),
+            adb_busy: false,
+            adb_devices_loaded: false,
+            adb_error: None,
+            phone_apps: Vec::new(),
+            phone_apps_loading: false,
+            phone_apps_error: None,
+            audio_volume: 0,
+            audio_volume_ready: false,
+            audio_volume_error: None,
             phone_tools_dir_input: String::new(),
             phone_tools_progress: None,
             phone_tools_error: None,
@@ -367,6 +444,27 @@ impl Default for LauncherView {
             logs_rich: None,
             logs_cached_dark: false,
         }
+    }
+}
+
+impl LauncherView {
+    /// Whether the cached adb probe is ready for live My Phone operations.
+    pub fn adb_ready(&self) -> bool {
+        matches!(self.adb_status.as_ref(), Some(ToolStatus::Ready { .. }))
+    }
+
+    /// The currently selected ADB device, if it is still in the device list.
+    pub fn selected_adb_device(&self) -> Option<&AdbDevice> {
+        let serial = self.adb_selected_serial.as_deref()?;
+        self.adb_devices
+            .iter()
+            .find(|device| device.serial == serial)
+    }
+
+    /// The selected ADB device only when it is authorized and ready.
+    pub fn selected_connected_device(&self) -> Option<&AdbDevice> {
+        self.selected_adb_device()
+            .filter(|device| device.is_connected())
     }
 }
 
@@ -442,6 +540,9 @@ pub fn show(ui: &mut Ui, view: &mut LauncherView, message: &str) -> Vec<Launcher
 
     intents
 }
+
+/// Width below which two-column launcher layouts stack into one column.
+pub(super) const STACK_BREAKPOINT: f32 = 760.0;
 
 pub(super) fn split_widths(ui: &Ui, left_fraction: f32) -> (f32, f32, f32) {
     let gap = theme::SPACE[2];

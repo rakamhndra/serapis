@@ -325,7 +325,7 @@ fn stage_release(root: &Path, version: &str, name: &str) -> Result<PathBuf, Stri
 This is an early alpha. Run launcher.ps1 (or serapis-shell.exe) to open the GUI launcher, then use Start Serapis.\n\
 The launcher also collects diagnostics, opens the data folder, lists apps, and installs APKs; per-app windows are hosted by the shell.\n\
 The guest image is provided separately: `serapis init --channel <url>` (or --vendor <image-dir>).\n\
-No Play Services, no ARM, no Widevine; Windows audio is playback-only (microphone/capture, volume UI, and device picker are not implemented); see docs/limitations.md and docs/quickstart.md.\n"
+No Play Services, no ARM, no Widevine; Windows audio is playback-only with a launcher host volume control (microphone/capture and device picker are not implemented); see docs/limitations.md and docs/quickstart.md.\n"
     );
     fs::write(stage.join("README.txt"), readme)
         .map_err(|error| std::format!("cannot write README.txt: {error}"))?;

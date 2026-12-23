@@ -5,7 +5,7 @@ use eframe::egui::{
     WidgetInfo, WidgetType,
 };
 
-use crate::backend::{self, BackendKind};
+use crate::backend::BackendKind;
 use crate::icons::{Icon, paint_icon};
 use crate::image_store::format_freed_bytes;
 use crate::launcher::ActionAvailability;
@@ -24,6 +24,18 @@ pub(super) fn settings_view(
     intents: &mut Vec<LauncherIntent>,
 ) {
     let dark = view.dark;
+    if ui.available_width() < super::STACK_BREAKPOINT {
+        ui.vertical(|ui| {
+            device_mode_card(ui, view, dark, roles, intents);
+            ui.add_space(theme::SPACE[2]);
+            aosp_image_card(ui, view, dark, roles, intents);
+            ui.add_space(theme::SPACE[2]);
+            appearance_card(ui, view, dark, roles, intents);
+            ui.add_space(theme::SPACE[2]);
+            diagnostics_card(ui, view, availability, dark, roles, intents);
+        });
+        return;
+    }
     let (left_width, gap, right_width) = split_widths(ui, 0.58);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -59,6 +71,18 @@ fn mode_option(
     response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, label));
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     let hovered = response.hovered();
+    let hover_t = ui_components::animate_state(
+        ui.ctx(),
+        response.id.with("hover"),
+        hovered && !selected,
+        theme::MOTION_SHORT3,
+    );
+    let select_t = ui_components::animate_state(
+        ui.ctx(),
+        response.id.with("selected"),
+        selected,
+        theme::MOTION_SHORT4,
+    );
     let corners = if selected {
         pill()
     } else if left_slot {
@@ -66,13 +90,16 @@ fn mode_option(
     } else {
         connected_right(theme::CORNER_SMALL)
     };
-    let (fill, foreground) = if selected {
-        (roles.primary, roles.on_primary)
-    } else if hovered {
-        (roles.surface_container_highest, roles.on_surface)
-    } else {
-        (roles.surface_container_high, roles.on_surface)
-    };
+    let fill = ui_components::mix(
+        ui_components::mix(
+            roles.surface_container_high,
+            roles.surface_container_highest,
+            hover_t,
+        ),
+        roles.primary,
+        select_t,
+    );
+    let foreground = ui_components::mix(roles.on_surface, roles.on_primary, select_t);
     let painter = ui.painter();
     if response.has_focus() {
         painter.rect_stroke(
@@ -87,7 +114,7 @@ fn mode_option(
         BackendKind::LocalVm => Icon::DeployedCode,
         BackendKind::AdbPhone => Icon::Smartphone,
     };
-    let icon_color = if selected { foreground } else { roles.primary };
+    let icon_color = ui_components::mix(roles.primary, foreground, select_t);
     let icon_center = egui::Pos2::new(rect.left() + 16.0 + 11.0, rect.center().y);
     paint_icon(painter, icon, icon_center, 22.0, icon_color);
     let text_x = rect.left() + 16.0 + 22.0 + 12.0;
@@ -112,6 +139,8 @@ fn mode_option(
         subtitle_galley,
         subtitle_color,
     );
+    let right_center = rect.center().y;
+    let check_center = egui::Pos2::new(rect.right() - 16.0 - 10.0, right_center);
     let check_icon = if selected {
         Icon::CheckCircle
     } else {
@@ -122,13 +151,7 @@ fn mode_option(
     } else {
         theme::with_alpha(foreground, 0.4)
     };
-    paint_icon(
-        painter,
-        check_icon,
-        egui::Pos2::new(rect.right() - 16.0 - 10.0, rect.center().y),
-        20.0,
-        check_color,
-    );
+    paint_icon(painter, check_icon, check_center, 20.0, check_color);
     response.clicked() && !selected
 }
 
@@ -160,24 +183,6 @@ fn device_mode_card(
                             .font(theme::font_headline_md())
                             .color(roles.on_surface),
                     );
-                    ui.label(
-                        RichText::new("Select active runtime backend")
-                            .font(theme::font_body_md())
-                            .color(roles.on_surface_variant),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let fill = if dark {
-                        roles.surface_container
-                    } else {
-                        roles.surface_container_lowest
-                    };
-                    ui_components::chip(
-                        ui,
-                        "launcher-settings.json",
-                        fill,
-                        roles.on_surface_variant,
-                    );
                 });
             });
             ui.add_space(theme::SPACE[2]);
@@ -202,88 +207,8 @@ fn device_mode_card(
                     }
                 });
             });
-            ui.add_space(theme::SPACE[2]);
-            let gap = theme::SPACE[1];
-            let cell_width = ((ui.available_width() - gap * 2.0) / 3.0).max(0.0);
-            let current = BackendKind::from_mode(view.mode);
-            let capabilities = backend::BackendCapabilities::for_kind(current);
-            let readiness = backend::readiness(current, view.image_bytes > 0);
-            let cells = [
-                (
-                    "Backend",
-                    match current {
-                        BackendKind::LocalVm => "LocalVm",
-                        BackendKind::AdbPhone => "AdbPhone",
-                    },
-                    roles.primary,
-                ),
-                (
-                    "Shortcuts",
-                    if capabilities.auto_start_menu_shortcuts {
-                        "Auto-sync"
-                    } else {
-                        "Manual pin"
-                    },
-                    roles.on_surface,
-                ),
-                (
-                    "Readiness",
-                    readiness.label(),
-                    readiness_color(readiness, roles),
-                ),
-            ];
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                for (index, (label, value, color)) in cells.into_iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(gap);
-                    }
-                    ui.vertical(|ui| {
-                        ui.set_width(cell_width);
-                        let fill = if dark {
-                            roles.surface_container
-                        } else {
-                            roles.surface_container_lowest
-                        };
-                        egui::Frame::NONE
-                            .fill(fill)
-                            .corner_radius(theme::corner(theme::CORNER_LARGE))
-                            .inner_margin(egui::Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    ui.label(
-                                        RichText::new(label)
-                                            .font(theme::font_label_md())
-                                            .color(roles.on_surface_variant),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(value)
-                                                    .font(theme::font_mono_sm())
-                                                    .color(color),
-                                            );
-                                        },
-                                    );
-                                });
-                            });
-                    });
-                }
-            });
         },
     );
-}
-
-fn readiness_color(readiness: backend::SetupReadiness, roles: &Roles) -> Color32 {
-    match readiness {
-        backend::SetupReadiness::Ready => roles.primary,
-        backend::SetupReadiness::NeedsImage
-        | backend::SetupReadiness::PairingPending
-        | backend::SetupReadiness::PendingApps => roles.secondary,
-    }
 }
 
 fn aosp_image_card(
@@ -325,11 +250,6 @@ fn aosp_image_card(
                         RichText::new("AOSP image")
                             .font(theme::font_title_lg())
                             .color(roles.on_surface),
-                    );
-                    ui.label(
-                        RichText::new("Channel v2")
-                            .font(theme::font_mono_sm())
-                            .color(roles.on_surface_variant),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -374,19 +294,11 @@ fn aosp_image_card(
                     );
                 });
             } else if image_bytes == 0 {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(
-                        RichText::new("No image")
-                            .font(theme::font_display_lg())
-                            .color(roles.on_surface),
-                    );
-                    ui.label(
-                        RichText::new("Channel v2")
-                            .font(theme::font_body_md())
-                            .color(roles.on_surface_variant),
-                    );
-                });
+                ui.label(
+                    RichText::new("No image")
+                        .font(theme::font_display_lg())
+                        .color(roles.on_surface),
+                );
             } else {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -509,13 +421,6 @@ fn aosp_image_card(
                         }
                     }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("Channel v2")
-                            .font(theme::font_mono_sm())
-                            .color(roles.on_surface_variant),
-                    );
-                });
             });
         },
     );
@@ -551,11 +456,6 @@ fn appearance_card(
                         RichText::new("Appearance")
                             .font(theme::font_title_lg())
                             .color(roles.on_surface),
-                    );
-                    ui.label(
-                        RichText::new("Theme & developer dock")
-                            .font(theme::font_body_md())
-                            .color(roles.on_surface_variant),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -598,15 +498,6 @@ fn appearance_card(
                                     .font(theme::font_title_md())
                                     .color(roles.on_surface),
                             );
-                            ui.label(
-                                RichText::new(if view.dark {
-                                    "Dark tonal surface active"
-                                } else {
-                                    "Light tonal surface active"
-                                })
-                                .font(theme::font_body_md())
-                                .color(roles.on_surface_variant),
-                            );
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let mut value = view.dark;
@@ -641,15 +532,6 @@ fn appearance_card(
                                 RichText::new("Show logs")
                                     .font(theme::font_title_md())
                                     .color(roles.on_surface),
-                            );
-                            ui.label(
-                                RichText::new(if view.show_logs {
-                                    "Bottom dock shown"
-                                } else {
-                                    "Bottom dock hidden"
-                                })
-                                .font(theme::font_body_md())
-                                .color(roles.on_surface_variant),
                             );
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

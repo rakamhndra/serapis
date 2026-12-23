@@ -25,19 +25,27 @@ pub(super) fn setup_view(
     intents: &mut Vec<LauncherIntent>,
 ) {
     let dark = view.dark;
-    let (left_width, gap, right_width) = split_widths(ui, 0.58);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
+    if ui.available_width() < super::STACK_BREAKPOINT {
         ui.vertical(|ui| {
-            ui.set_width(left_width);
             setup_aosp_card(ui, view, dark, roles, intents);
-        });
-        ui.add_space(gap);
-        ui.vertical(|ui| {
-            ui.set_width(right_width);
+            ui.add_space(theme::SPACE[2]);
             setup_phone_card(ui, view, dark, roles, intents);
         });
-    });
+    } else {
+        let (left_width, gap, right_width) = split_widths(ui, 0.58);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.vertical(|ui| {
+                ui.set_width(left_width);
+                setup_aosp_card(ui, view, dark, roles, intents);
+            });
+            ui.add_space(gap);
+            ui.vertical(|ui| {
+                ui.set_width(right_width);
+                setup_phone_card(ui, view, dark, roles, intents);
+            });
+        });
+    }
     ui.add_space(theme::SPACE[2]);
     let footer = egui::Frame::NONE
         .fill(roles.surface_container)
@@ -46,11 +54,7 @@ pub(super) fn setup_view(
     footer.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            let status = if message.is_empty() {
-                "launcher-settings.json"
-            } else {
-                message
-            };
+            let status = if message.is_empty() { "Setup" } else { message };
             ui.label(
                 RichText::new(status)
                     .font(theme::font_mono_sm())
@@ -117,20 +121,39 @@ fn select_pill(ui: &mut Ui, label: &str, selected: bool, dark: bool, roles: &Rol
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, label));
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
-    let fill = if selected {
-        if dark {
-            roles.surface_container_highest
-        } else {
-            roles.surface_container_lowest
-        }
+    let hovered = response.hovered();
+    let hover_t = ui_components::animate_state(
+        ui.ctx(),
+        response.id.with("hover"),
+        hovered && !selected,
+        theme::MOTION_SHORT3,
+    );
+    let select_t = ui_components::animate_state(
+        ui.ctx(),
+        response.id.with("selected"),
+        selected,
+        theme::MOTION_SHORT4,
+    );
+    let selected_fill = if dark {
+        roles.surface_container_highest
     } else {
-        roles.surface_container_high
+        roles.surface_container_lowest
     };
+    let fill = ui_components::mix(
+        ui_components::mix(
+            roles.surface_container_high,
+            roles.surface_container_highest,
+            hover_t,
+        ),
+        selected_fill,
+        select_t,
+    );
     let label_color = if selected && !dark {
         roles.on_primary_container
     } else {
         roles.on_surface
     };
+    let icon_color = ui_components::mix(roles.on_surface_variant, roles.primary, select_t);
     let painter = ui.painter();
     if response.has_focus() {
         painter.rect_stroke(
@@ -154,11 +177,6 @@ fn select_pill(ui: &mut Ui, label: &str, selected: bool, dark: bool, roles: &Rol
         Icon::RadioChecked
     } else {
         Icon::RadioUnchecked
-    };
-    let icon_color = if selected {
-        roles.primary
-    } else {
-        roles.on_surface_variant
     };
     paint_icon(
         painter,
@@ -266,13 +284,6 @@ fn setup_aosp_card(
             {
                 intents.push(LauncherIntent::ImportImage);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new("Channel v2")
-                        .font(theme::font_mono_sm())
-                        .color(subtitle_color),
-                );
-            });
         });
         ui.add_space(theme::SPACE[1]);
         if !checking {
@@ -299,14 +310,9 @@ fn setup_aosp_card(
                             } else {
                                 roles.error
                             };
-                            (error, color, "Channel v2".to_owned(), 0.0_f32)
+                            (error, color, String::new(), 0.0_f32)
                         } else if image_error {
-                            (
-                                "Image check failed",
-                                roles.error,
-                                "Channel v2".to_owned(),
-                                0.0_f32,
-                            )
+                            ("Image check failed", roles.error, String::new(), 0.0_f32)
                         } else if complete_bytes > 0 {
                             (
                                 "Image ready",
@@ -325,16 +331,11 @@ fn setup_aosp_card(
                             (
                                 "Channel URL needed",
                                 roles.on_surface_variant,
-                                "Channel v2".to_owned(),
+                                String::new(),
                                 0.0_f32,
                             )
                         } else {
-                            (
-                                "No image",
-                                roles.on_surface,
-                                "Channel v2".to_owned(),
-                                0.0_f32,
-                            )
+                            ("No image", roles.on_surface, String::new(), 0.0_f32)
                         };
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
@@ -343,11 +344,13 @@ fn setup_aosp_card(
                                 .font(theme::font_headline_md())
                                 .color(status_color),
                         );
-                        ui.label(
-                            RichText::new(detail)
-                                .font(theme::font_mono_sm())
-                                .color(roles.on_surface_variant),
-                        );
+                        if !detail.is_empty() {
+                            ui.label(
+                                RichText::new(detail)
+                                    .font(theme::font_mono_sm())
+                                    .color(roles.on_surface_variant),
+                            );
+                        }
                     });
                     ui.add_space(theme::SPACE[1]);
                     ui_components::wavy_progress(

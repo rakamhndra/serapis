@@ -8,8 +8,8 @@ pub const GUEST_HEIGHT: u16 = 1280;
 
 /// Default landscape launcher window size.
 pub const LAUNCHER_DEFAULT_SIZE: [f32; 2] = [1024.0, 680.0];
-/// Minimum landscape launcher window size.
-pub const LAUNCHER_MIN_SIZE: [f32; 2] = [860.0, 580.0];
+/// Minimum landscape launcher window size, narrow enough for snapped layouts.
+pub const LAUNCHER_MIN_SIZE: [f32; 2] = [640.0, 520.0];
 
 /// Map a point inside the surface rectangle to a guest screen pixel.
 ///
@@ -45,7 +45,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, TextEdit};
+use eframe::egui;
 use serapis_agent_protocol::rpc::{Method, Request, parse_launch_task_id};
 use serapis_agent_protocol::window::{
     AppIcon, CloseState, FocusState, ResizeState, parse_app_icon, parse_close_state,
@@ -57,7 +57,9 @@ use serapis_provision::channel_v2::{
     ChannelV2Manifest, DownloadError, ManifestError, download_resumable_with_progress, verify_file,
 };
 
+use crate::adb_client::{self, AdbDevice, AdbError, PhoneApp};
 use crate::apk_dedup::ApkDedup;
+use crate::audio_volume::{self, AudioVolumeError};
 use crate::image_store::{
     ImageImportError, ImageImportOutcome, delete_image_files, format_freed_bytes, has_local_image,
     image_file_sizes, image_usage, import_image_with_progress, pick_image_file,
@@ -68,7 +70,8 @@ use crate::launcher::{
 };
 use crate::launcher_settings::{LauncherMode, LauncherSettings, validate_channel_manifest_url};
 use crate::launcher_ui::{
-    ImageTransferKind, ImageTransferProgress, LauncherIntent, LauncherTab, LauncherView,
+    AdbConnectionMode, ImageTransferKind, ImageTransferProgress, LauncherIntent, LauncherTab,
+    LauncherView,
 };
 use crate::native::Attachment;
 use crate::phone_setup::{
@@ -109,6 +112,17 @@ enum LauncherEvent {
     PhoneToolsProgress(PhoneToolsProgress),
     PhoneToolsSetup(Result<(PathBuf, ToolStatus, ToolStatus), String>),
     PhoneToolsFolderPicked(Result<Option<PathBuf>, String>),
+    AdbDevices(Result<Vec<AdbDevice>, AdbError>),
+    AdbPair(Result<String, AdbError>),
+    AdbConnect(Result<String, AdbError>),
+    AdbDisconnect(Result<String, AdbError>),
+    PhoneApps {
+        serial: String,
+        result: Result<Vec<PhoneApp>, AdbError>,
+    },
+    PhoneInstall(Result<String, AdbError>),
+    AudioVolume(Result<u8, AudioVolumeError>),
+    AudioVolumeSet(Result<(), AudioVolumeError>),
     ImageDownload(ImageDownloadResult),
     ImageTransferProgress(ImageTransferProgress),
     ImageImport(ImageImportResult),
@@ -242,6 +256,7 @@ pub struct App {
     phone_tools_setup_cancel: Option<Arc<AtomicBool>>,
     phone_tools_picker_running: bool,
     image_transfer_cancel: Option<Arc<AtomicBool>>,
+    audio_volume_started: bool,
 }
 
 impl Default for App {
@@ -337,6 +352,7 @@ impl App {
             phone_tools_setup_cancel: None,
             phone_tools_picker_running: false,
             image_transfer_cancel: None,
+            audio_volume_started: false,
         };
         app.refresh_image_usage();
         if let Some(path) = install_apk {
@@ -437,7 +453,6 @@ impl App {
         }
         self.launcher.mode = mode;
         self.launcher.setup_choice = mode;
-        self.message = "Mode saved".to_owned();
         if mode == LauncherMode::CustomAosp
             && !has_local_image(&self.data_dir)
             && !self.launcher.channel_manifest_url_input.trim().is_empty()
@@ -500,11 +515,200 @@ impl App {
         self.phone_tools_running = true;
         self.launcher.adb_status = None;
         self.launcher.scrcpy_status = None;
+        self.launcher.adb_devices_loaded = false;
+        self.launcher.adb_error = None;
         crate::shell_log!("checking configured phone tools");
         let custom_dir = self.settings.phone_tools_dir.clone();
         self.spawn_launcher_job(ctx, move || {
             LauncherEvent::PhoneTools(probe_phone_tools_in_dir(custom_dir.as_deref()))
         });
+    }
+
+    fn apply_phone_tools_status(&mut self, adb: ToolStatus, scrcpy: ToolStatus) {
+        if matches!(&adb, ToolStatus::Ready { .. }) {
+            self.launcher.adb_devices_loaded = false;
+        } else {
+            self.launcher.adb_devices.clear();
+            self.launcher.adb_selected_serial = None;
+            self.launcher.adb_busy = false;
+            self.launcher.adb_error = None;
+            self.launcher.phone_apps.clear();
+            self.launcher.phone_apps_loading = false;
+            self.launcher.phone_apps_error = None;
+        }
+        self.launcher.adb_status = Some(adb);
+        self.launcher.scrcpy_status = Some(scrcpy);
+    }
+
+    fn refresh_adb_devices(&mut self, ctx: &egui::Context) {
+        if self.launcher.adb_busy {
+            return;
+        }
+        self.launcher.adb_busy = true;
+        self.launcher.adb_error = None;
+        let custom_dir = self.settings.phone_tools_dir.clone();
+        crate::shell_log!("refreshing ADB devices");
+        self.spawn_launcher_job(ctx, move || {
+            let result = adb_client::resolve_adb_path(custom_dir.as_deref())
+                .and_then(|adb| adb_client::list_devices(&adb));
+            LauncherEvent::AdbDevices(result)
+        });
+    }
+
+    fn connect_phone(&mut self, ctx: &egui::Context, host_port: String) {
+        if self.launcher.adb_busy {
+            return;
+        }
+        self.launcher.adb_busy = true;
+        self.launcher.adb_error = None;
+        self.message = "Connecting...".to_owned();
+        let host_port = host_port.trim().to_owned();
+        let custom_dir = self.settings.phone_tools_dir.clone();
+        crate::shell_log!("ADB connect requested");
+        self.spawn_launcher_job(ctx, move || {
+            let result = adb_client::resolve_adb_path(custom_dir.as_deref())
+                .and_then(|adb| adb_client::connect_device(&adb, &host_port));
+            LauncherEvent::AdbConnect(result)
+        });
+    }
+
+    fn pair_phone(&mut self, ctx: &egui::Context, host_port: String, code: String) {
+        if self.launcher.adb_busy {
+            return;
+        }
+        self.launcher.adb_busy = true;
+        self.launcher.adb_error = None;
+        self.message = "Pairing...".to_owned();
+        let host_port = host_port.trim().to_owned();
+        let code = code.trim().to_owned();
+        let custom_dir = self.settings.phone_tools_dir.clone();
+        crate::shell_log!("ADB pair requested");
+        self.spawn_launcher_job(ctx, move || {
+            let result = adb_client::resolve_adb_path(custom_dir.as_deref())
+                .and_then(|adb| adb_client::pair_device(&adb, &host_port, &code));
+            LauncherEvent::AdbPair(result)
+        });
+    }
+
+    fn disconnect_phone(&mut self, ctx: &egui::Context, serial: String) {
+        if self.launcher.adb_busy {
+            return;
+        }
+        self.launcher.adb_busy = true;
+        self.launcher.adb_error = None;
+        self.message = "Disconnecting...".to_owned();
+        let serial = serial.trim().to_owned();
+        let custom_dir = self.settings.phone_tools_dir.clone();
+        crate::shell_log!("ADB disconnect requested");
+        self.spawn_launcher_job(ctx, move || {
+            let result = adb_client::resolve_adb_path(custom_dir.as_deref())
+                .and_then(|adb| adb_client::disconnect_device(&adb, &serial));
+            LauncherEvent::AdbDisconnect(result)
+        });
+    }
+
+    fn select_adb_device(&mut self, ctx: &egui::Context, serial: String) {
+        if self.launcher.adb_selected_serial.as_deref() == Some(serial.as_str()) {
+            return;
+        }
+        let Some(device) = self
+            .launcher
+            .adb_devices
+            .iter()
+            .find(|device| device.serial == serial)
+            .cloned()
+        else {
+            return;
+        };
+        self.launcher.adb_selected_serial = Some(device.serial.clone());
+        self.launcher.phone_apps.clear();
+        self.launcher.phone_apps_error = None;
+        self.launcher.phone_apps_loading = false;
+        self.launcher.adb_error = None;
+        if device.is_connected() {
+            self.refresh_phone_apps(ctx);
+        }
+        ctx.request_repaint();
+    }
+
+    fn refresh_phone_apps(&mut self, ctx: &egui::Context) {
+        if self.launcher.phone_apps_loading {
+            return;
+        }
+        let Some(device) = self.launcher.selected_connected_device().cloned() else {
+            self.launcher.phone_apps.clear();
+            self.launcher.phone_apps_error = None;
+            return;
+        };
+        self.launcher.phone_apps_loading = true;
+        self.launcher.phone_apps_error = None;
+        let serial = device.serial;
+        let custom_dir = self.settings.phone_tools_dir.clone();
+        crate::shell_log!("refreshing phone apps");
+        self.spawn_launcher_job(ctx, move || {
+            let result = adb_client::resolve_adb_path(custom_dir.as_deref())
+                .and_then(|adb| adb_client::list_user_packages(&adb, &serial));
+            LauncherEvent::PhoneApps { serial, result }
+        });
+    }
+
+    fn refresh_audio_volume(&mut self, ctx: &egui::Context) {
+        crate::shell_log!("checking host playback volume");
+        self.spawn_launcher_job(ctx, || {
+            let result = audio_volume::current_volume();
+            LauncherEvent::AudioVolume(result)
+        });
+    }
+
+    fn set_audio_volume(&mut self, ctx: &egui::Context, percent: u8) {
+        let percent = percent.min(100);
+        self.launcher.audio_volume = percent;
+        crate::shell_log!("setting host playback volume: {percent}%");
+        self.spawn_launcher_job(ctx, move || {
+            let result = audio_volume::set_volume(percent);
+            LauncherEvent::AudioVolumeSet(result)
+        });
+    }
+
+    fn set_adb_connection_mode(&mut self, ctx: &egui::Context, mode: AdbConnectionMode) {
+        if self.launcher.adb_connection_mode == mode {
+            return;
+        }
+        self.launcher.adb_connection_mode = mode;
+        self.launcher.adb_error = None;
+        let next = self
+            .launcher
+            .adb_devices
+            .iter()
+            .filter(|device| mode.matches_transport(device.transport))
+            .find(|device| device.is_connected())
+            .or_else(|| {
+                self.launcher
+                    .adb_devices
+                    .iter()
+                    .find(|device| mode.matches_transport(device.transport))
+            })
+            .map(|device| device.serial.clone());
+        let next_connected = next
+            .as_deref()
+            .and_then(|serial| {
+                self.launcher
+                    .adb_devices
+                    .iter()
+                    .find(|device| device.serial == serial)
+            })
+            .is_some_and(AdbDevice::is_connected);
+        let changed = self.launcher.adb_selected_serial != next;
+        self.launcher.adb_selected_serial = next;
+        if changed {
+            self.launcher.phone_apps.clear();
+            self.launcher.phone_apps_error = None;
+            self.launcher.phone_apps_loading = false;
+            if next_connected {
+                self.refresh_phone_apps(ctx);
+            }
+        }
+        ctx.request_repaint();
     }
 
     fn apply_phone_tools_dir(&mut self, ctx: &egui::Context, directory: PathBuf) {
@@ -2048,7 +2252,9 @@ impl App {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let event = work();
-            let _ = sender.send(event);
+            if sender.send(event).is_err() {
+                crate::shell_log!("launcher job result was not delivered");
+            }
             ctx.request_repaint();
         });
     }
@@ -2128,6 +2334,26 @@ impl App {
         if self.launcher.busy.install || !is_apk_path(&apk) {
             return;
         }
+        if self.launcher.mode == LauncherMode::MyPhone {
+            let Some(device) = self.launcher.selected_connected_device().cloned() else {
+                crate::shell_log!("phone APK install blocked: no connected device");
+                self.message = "Device required".to_owned();
+                ctx.request_repaint();
+                return;
+            };
+            self.launcher.busy.install = true;
+            self.message = format!("installing {}...", apk.display());
+            self.install_in_flight = Some(self.apk_dedup.mark_pending_key(&apk, Instant::now()));
+            crate::shell_log!("phone APK install started: {}", apk.display());
+            let serial = device.serial;
+            let custom_dir = self.settings.phone_tools_dir.clone();
+            self.spawn_launcher_job(ctx, move || {
+                let result = adb_client::resolve_adb_path(custom_dir.as_deref())
+                    .and_then(|adb| adb_client::install_apk(&adb, &serial, &apk));
+                LauncherEvent::PhoneInstall(result)
+            });
+            return;
+        }
         self.launcher.busy.install = true;
         self.message = format!("installing {}...", apk.display());
         self.install_in_flight = Some(self.apk_dedup.mark_pending_key(&apk, Instant::now()));
@@ -2169,6 +2395,18 @@ impl App {
             LauncherIntent::RecheckPreflight => self.dispatch_preflight(ctx),
             LauncherIntent::RefreshStatus => self.refresh_launcher_state(ctx),
             LauncherIntent::RefreshApps => self.fetch_apps(ctx),
+            LauncherIntent::RefreshPhoneApps => self.refresh_phone_apps(ctx),
+            LauncherIntent::RefreshAdbDevices => self.refresh_adb_devices(ctx),
+            LauncherIntent::ConnectPhone(host_port) => self.connect_phone(ctx, host_port),
+            LauncherIntent::PairPhone { host_port, code } => {
+                self.pair_phone(ctx, host_port, code);
+            }
+            LauncherIntent::DisconnectPhone(serial) => self.disconnect_phone(ctx, serial),
+            LauncherIntent::SelectAdbDevice(serial) => self.select_adb_device(ctx, serial),
+            LauncherIntent::SetAdbConnectionMode(mode) => {
+                self.set_adb_connection_mode(ctx, mode);
+            }
+            LauncherIntent::SetAudioVolume(percent) => self.set_audio_volume(ctx, percent),
             LauncherIntent::InstallApk(apk) => self.install_apk(ctx, apk),
             LauncherIntent::LaunchApp(package) => {
                 self.package = package;
@@ -2297,8 +2535,7 @@ impl App {
                         adb.label(ToolKind::Adb),
                         scrcpy.label(ToolKind::Scrcpy)
                     );
-                    self.launcher.adb_status = Some(adb);
-                    self.launcher.scrcpy_status = Some(scrcpy);
+                    self.apply_phone_tools_status(adb, scrcpy);
                 }
                 LauncherEvent::PhoneToolsProgress(progress) => {
                     self.launcher.phone_tools_progress = Some(progress);
@@ -2326,8 +2563,7 @@ impl App {
                                     self.message = "Save failed".to_owned();
                                 }
                             }
-                            self.launcher.adb_status = Some(adb);
-                            self.launcher.scrcpy_status = Some(scrcpy);
+                            self.apply_phone_tools_status(adb, scrcpy);
                         }
                         Err(error) => {
                             if error == "Download cancelled" {
@@ -2355,6 +2591,226 @@ impl App {
                             ctx.request_repaint();
                         }
                     }
+                }
+                LauncherEvent::AdbDevices(result) => {
+                    self.launcher.adb_busy = false;
+                    self.launcher.adb_devices_loaded = true;
+                    match result {
+                        Ok(devices) => {
+                            let mode = self.launcher.adb_connection_mode;
+                            let previous = self.launcher.adb_selected_serial.clone();
+                            let previous_matches = previous.as_deref().is_some_and(|serial| {
+                                self.launcher.adb_devices.iter().any(|device| {
+                                    device.serial == serial
+                                        && mode.matches_transport(device.transport)
+                                })
+                            });
+                            let previous_connected = previous
+                                .as_deref()
+                                .filter(|_| previous_matches)
+                                .and_then(|serial| {
+                                    self.launcher
+                                        .adb_devices
+                                        .iter()
+                                        .find(|device| device.serial == serial)
+                                })
+                                .is_some_and(AdbDevice::is_connected);
+                            let previous = if previous_matches { previous } else { None };
+                            self.launcher.adb_devices = devices;
+                            let next = previous
+                                .as_deref()
+                                .filter(|serial| {
+                                    self.launcher.adb_devices.iter().any(|device| {
+                                        device.serial == *serial
+                                            && mode.matches_transport(device.transport)
+                                    })
+                                })
+                                .map(str::to_owned)
+                                .or_else(|| {
+                                    self.launcher
+                                        .adb_devices
+                                        .iter()
+                                        .find(|device| {
+                                            mode.matches_transport(device.transport)
+                                                && device.is_connected()
+                                        })
+                                        .map(|device| device.serial.clone())
+                                })
+                                .or_else(|| {
+                                    self.launcher
+                                        .adb_devices
+                                        .iter()
+                                        .find(|device| mode.matches_transport(device.transport))
+                                        .map(|device| device.serial.clone())
+                                });
+                            let next_connected = next
+                                .as_deref()
+                                .and_then(|serial| {
+                                    self.launcher
+                                        .adb_devices
+                                        .iter()
+                                        .find(|device| device.serial == serial)
+                                })
+                                .is_some_and(AdbDevice::is_connected);
+                            let changed = next != previous;
+                            self.launcher.adb_selected_serial = next;
+                            self.launcher.adb_error = None;
+                            crate::shell_log!(
+                                "ADB devices refreshed: {}",
+                                self.launcher.adb_devices.len()
+                            );
+                            if changed || (next_connected && !previous_connected) {
+                                self.launcher.phone_apps.clear();
+                                self.launcher.phone_apps_error = None;
+                                self.launcher.phone_apps_loading = false;
+                                if next_connected {
+                                    self.refresh_phone_apps(ctx);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            let label = adb_error_label(&error, "ADB failed");
+                            crate::shell_log!("ADB device list failed: {error}");
+                            self.launcher.adb_error = Some(label.to_owned());
+                            self.message = label.to_owned();
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                LauncherEvent::AdbPair(result) => {
+                    self.launcher.adb_busy = false;
+                    match result {
+                        Ok(output) => {
+                            self.launcher.adb_error = None;
+                            self.launcher.adb_pairing_code_input.clear();
+                            self.message = "Pairing complete".to_owned();
+                            crate::shell_log!("ADB pair succeeded: {}", log_excerpt(&output));
+                        }
+                        Err(error) => {
+                            let label = adb_error_label(&error, "Pair failed");
+                            crate::shell_log!("ADB pair failed: {error}");
+                            self.launcher.adb_error = Some(label.to_owned());
+                            self.message = label.to_owned();
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                LauncherEvent::AdbConnect(result) => {
+                    self.launcher.adb_busy = false;
+                    match result {
+                        Ok(output) => {
+                            self.launcher.adb_error = None;
+                            self.message = "Phone connected".to_owned();
+                            crate::shell_log!("ADB connect succeeded: {}", log_excerpt(&output));
+                            self.refresh_adb_devices(ctx);
+                        }
+                        Err(error) => {
+                            let label = adb_error_label(&error, "Connect failed");
+                            crate::shell_log!("ADB connect failed: {error}");
+                            self.launcher.adb_error = Some(label.to_owned());
+                            self.message = label.to_owned();
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                LauncherEvent::AdbDisconnect(result) => {
+                    self.launcher.adb_busy = false;
+                    match result {
+                        Ok(output) => {
+                            self.launcher.adb_error = None;
+                            self.launcher.adb_selected_serial = None;
+                            self.launcher.phone_apps.clear();
+                            self.launcher.phone_apps_error = None;
+                            self.launcher.phone_apps_loading = false;
+                            self.message = "Phone disconnected".to_owned();
+                            crate::shell_log!("ADB disconnect succeeded: {}", log_excerpt(&output));
+                            self.refresh_adb_devices(ctx);
+                        }
+                        Err(error) => {
+                            let label = adb_error_label(&error, "Disconnect failed");
+                            crate::shell_log!("ADB disconnect failed: {error}");
+                            self.launcher.adb_error = Some(label.to_owned());
+                            self.message = label.to_owned();
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                LauncherEvent::PhoneApps { serial, result } => {
+                    if self.launcher.adb_selected_serial.as_deref() != Some(serial.as_str()) {
+                        crate::shell_log!("ignoring stale phone apps result");
+                    } else {
+                        self.launcher.phone_apps_loading = false;
+                        match result {
+                            Ok(apps) => {
+                                self.launcher.phone_apps = apps;
+                                self.launcher.phone_apps_error = None;
+                                crate::shell_log!(
+                                    "phone apps refreshed: {}",
+                                    self.launcher.phone_apps.len()
+                                );
+                            }
+                            Err(error) => {
+                                let label = adb_error_label(&error, "Apps failed");
+                                crate::shell_log!("phone apps refresh failed: {error}");
+                                self.launcher.phone_apps_error = Some(label.to_owned());
+                                self.message = label.to_owned();
+                            }
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                LauncherEvent::PhoneInstall(result) => {
+                    self.launcher.busy.install = false;
+                    if let Some(key) = self.install_in_flight.take() {
+                        self.apk_dedup.release_key(&key);
+                    }
+                    match result {
+                        Ok(output) => {
+                            crate::shell_log!("phone APK installed: {}", log_excerpt(&output));
+                            self.message = "APK installed".to_owned();
+                            self.refresh_phone_apps(ctx);
+                        }
+                        Err(error) => {
+                            let label = adb_error_label(&error, "Install failed");
+                            crate::shell_log!("phone APK install failed: {error}");
+                            self.message = label.to_owned();
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                LauncherEvent::AudioVolume(result) => {
+                    match result {
+                        Ok(percent) => {
+                            self.launcher.audio_volume = percent;
+                            self.launcher.audio_volume_ready = true;
+                            self.launcher.audio_volume_error = None;
+                            crate::shell_log!("host playback volume: {percent}%");
+                        }
+                        Err(error) => {
+                            let label = audio_volume_error_label(&error);
+                            crate::shell_log!("host playback volume unavailable: {error}");
+                            self.launcher.audio_volume_ready = false;
+                            self.launcher.audio_volume_error = Some(label.to_owned());
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                LauncherEvent::AudioVolumeSet(result) => {
+                    match result {
+                        Ok(()) => {
+                            self.launcher.audio_volume_error = None;
+                            crate::shell_log!(
+                                "host playback volume set: {}%",
+                                self.launcher.audio_volume
+                            );
+                        }
+                        Err(error) => {
+                            let label = audio_volume_error_label(&error);
+                            crate::shell_log!("host playback volume update failed: {error}");
+                            self.launcher.audio_volume_error = Some(label.to_owned());
+                        }
+                    }
+                    ctx.request_repaint();
                 }
                 LauncherEvent::ImageDownload(result) => {
                     self.image_check_running = false;
@@ -2615,6 +3071,32 @@ fn run_preflight(data_dir: &Path) -> PreflightSummary {
     }
 }
 
+fn audio_volume_error_label(error: &AudioVolumeError) -> &'static str {
+    match error {
+        AudioVolumeError::Unsupported => "Windows only",
+        AudioVolumeError::Timeout => "Timed out",
+        AudioVolumeError::Unavailable | AudioVolumeError::Failed(_) => "Volume failed",
+    }
+}
+
+fn adb_error_label(error: &AdbError, operation: &'static str) -> &'static str {
+    match error {
+        AdbError::MissingAdb => "ADB missing",
+        AdbError::Timeout => "Timed out",
+        AdbError::InvalidInput(_) => "Invalid input",
+        AdbError::Spawn(_) | AdbError::Failed(_) => operation,
+    }
+}
+
+fn log_excerpt(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut excerpt: String = collapsed.chars().take(200).collect();
+    if collapsed.chars().count() > 200 {
+        excerpt.push_str("...");
+    }
+    excerpt
+}
+
 fn hide_child_console(command: &mut ProcessCommand) {
     #[cfg(windows)]
     {
@@ -2639,7 +3121,6 @@ impl eframe::App for App {
                 }
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            crate::theme::install_fonts(ctx);
             crate::theme::apply(ctx, self.dark);
             self.theme_applied = true;
             self.refresh_launcher_state(ctx);
@@ -2660,11 +3141,22 @@ impl eframe::App for App {
         poll_pending(&mut self.pending, &mut self.message);
         self.poll_launcher_events(ctx);
         self.poll_ipc(ctx);
+        if !self.audio_volume_started {
+            self.audio_volume_started = true;
+            self.refresh_audio_volume(ctx);
+        }
         if (self.launcher.mode == LauncherMode::MyPhone || self.launcher.setup_active)
             && self.launcher.adb_status.is_none()
             && !self.phone_tools_running
         {
             self.refresh_phone_tools(ctx);
+        }
+        if self.launcher.mode == LauncherMode::MyPhone
+            && self.launcher.adb_ready()
+            && !self.launcher.adb_devices_loaded
+            && !self.launcher.adb_busy
+        {
+            self.refresh_adb_devices(ctx);
         }
         if self.launcher.preflight.is_none() && !self.launcher.busy.preflight {
             self.dispatch_preflight(ctx);
@@ -2728,31 +3220,28 @@ impl eframe::App for App {
 
         let show_logs = self.launcher.show_logs;
         let roles = crate::theme::roles(self.dark);
-        let logs_panel = if show_logs {
+        if show_logs {
             egui::TopBottomPanel::bottom("logs_dock_expanded")
                 .resizable(true)
                 .default_height(220.0)
                 .min_height(120.0)
                 .max_height(360.0)
-        } else {
-            egui::TopBottomPanel::bottom("logs_dock_collapsed")
-                .resizable(false)
-                .exact_height(52.0)
-        };
-        logs_panel
-            .frame(
-                egui::Frame::NONE
-                    .fill(roles.surface_container_low)
-                    .inner_margin(egui::Margin {
-                        left: 16,
-                        right: 16,
-                        top: 8,
-                        bottom: 8,
-                    }),
-            )
-            .show(ctx, |ui| {
-                intents.extend(crate::launcher_ui::logs_dock(ui, &mut self.launcher));
-            });
+                .frame(
+                    egui::Frame::NONE
+                        .fill(roles.surface_container_low)
+                        .inner_margin(egui::Margin {
+                            left: 16,
+                            right: 16,
+                            top: 8,
+                            bottom: 8,
+                        }),
+                )
+                .show(ctx, |ui| {
+                    intents.extend(crate::launcher_ui::logs_dock(ui, &mut self.launcher));
+                });
+        }
+        let mut developer_launch = false;
+        let mut developer_screenshot = false;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -2776,36 +3265,63 @@ impl eframe::App for App {
                         egui::CollapsingHeader::new("Developer")
                             .default_open(false)
                             .show(ui, |ui| {
-                                ui.label("Application");
-                                ui.add(
-                                    TextEdit::singleline(&mut self.package)
-                                        .hint_text("package name"),
+                                crate::ui_components::card(
+                                    ui,
+                                    roles.surface_container,
+                                    crate::theme::CORNER_LARGE_INCREASED,
+                                    12,
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.label(
+                                            egui::RichText::new("Package")
+                                                .font(crate::theme::font_label_md())
+                                                .color(roles.on_surface_variant),
+                                        );
+                                        ui.add_space(2.0);
+                                        crate::ui_components::text_field(
+                                            ui,
+                                            "developer_package",
+                                            &mut self.package,
+                                            "Package name",
+                                            self.dark,
+                                            roles,
+                                        );
+                                        ui.add_space(8.0);
+                                        let can_run = !self.package.trim().is_empty()
+                                            && self.pending.is_none();
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            if crate::ui_components::ActionButton::primary("Launch")
+                                                .height(32.0)
+                                                .padding_x(12.0)
+                                                .show(ui, can_run, self.dark, roles)
+                                            {
+                                                developer_launch = true;
+                                            }
+                                            if crate::ui_components::ActionButton::tonal(
+                                                "Screenshot",
+                                            )
+                                            .height(32.0)
+                                            .padding_x(12.0)
+                                            .show(ui, can_run, self.dark, roles)
+                                            {
+                                                developer_screenshot = true;
+                                            }
+                                        });
+                                    },
                                 );
-                                ui.horizontal(|ui| {
-                                    // One control call at a time: the buttons stay disabled until the worker answers.
-                                    let can_run =
-                                        !self.package.is_empty() && self.pending.is_none();
-                                    if ui
-                                        .add_enabled(can_run, egui::Button::new("Launch"))
-                                        .clicked()
-                                    {
-                                        self.launch(ctx);
-                                    }
-                                    if ui
-                                        .add_enabled(can_run, egui::Button::new("Screenshot"))
-                                        .clicked()
-                                    {
-                                        self.shot(ctx);
-                                    }
-                                });
-                                ui.add_space(crate::theme::SPACE[3]);
-                                ui.weak("Crosvm window");
                             });
                     }
                 });
             });
         for intent in intents {
             self.handle_launcher_intent(ctx, intent);
+        }
+        if developer_launch {
+            self.launch(ctx);
+        }
+        if developer_screenshot {
+            self.shot(ctx);
         }
     }
 }

@@ -13,8 +13,6 @@ pub const SCRCPY_WIN64_URL: &str =
 /// Pinned SHA-256 digest of the official scrcpy v5.1 Windows x64 archive.
 pub const SCRCPY_WIN64_SHA256: &str =
     "c605b06a5875f54dcceecc499dcee0eca0e3102ecfacf738660c12dbcbdc78d4";
-/// One-line source label shown before the download starts.
-pub const SCRCPY_SOURCE_LABEL: &str = "GitHub v5.1";
 
 /// Reason an archive entry path was rejected before extraction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
