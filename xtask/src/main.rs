@@ -414,6 +414,19 @@ struct CommandSpec {
     args: Vec<String>,
 }
 
+fn nsis_numeric_version(version: &str) -> String {
+    let mut parts = version
+        .split(['-', '+'])
+        .next()
+        .unwrap_or(version)
+        .split('.');
+    let major = parts.next().unwrap_or("0");
+    let minor = parts.next().unwrap_or("0");
+    let patch = parts.next().unwrap_or("0");
+    let build = parts.next().unwrap_or("0");
+    std::format!("{major}.{minor}.{patch}.{build}")
+}
+
 fn installer_command_spec(
     makensis: &Path,
     root: &Path,
@@ -425,6 +438,7 @@ fn installer_command_spec(
         program: makensis.to_path_buf(),
         args: vec![
             std::format!("/DVERSION={version}"),
+            std::format!("/DVERSION_NUMERIC={}", nsis_numeric_version(version)),
             std::format!("/DSTAGE_DIR={}", stage.display()),
             std::format!("/DOUT_FILE={}", output.display()),
             std::format!("/DREPO_ROOT={}", root.display()),
@@ -678,6 +692,7 @@ mod tests {
         );
         assert_eq!(spec.program, std::path::PathBuf::from("makensis"));
         assert!(spec.args.contains(&"/DVERSION=0.2.0-alpha".to_owned()));
+        assert!(spec.args.contains(&"/DVERSION_NUMERIC=0.2.0.0".to_owned()));
         assert!(
             spec.args
                 .contains(&format!("/DSTAGE_DIR={}", stage.display()))
@@ -756,6 +771,26 @@ mod tests {
         assert!(
             script.contains("StrCmp $RemoveData \"1\""),
             "data removal must be guarded by the unchecked-by-default checkbox"
+        );
+    }
+
+    #[test]
+    fn the_installer_declares_numeric_and_release_version_metadata() {
+        let script = read_serapis_nsi();
+        for required in [
+            "VIProductVersion \"${VERSION_NUMERIC}\"",
+            "VIAddVersionKey /LANG=${LANG_ENGLISH} \"FileVersion\" \"${VERSION}\"",
+            "VIAddVersionKey /LANG=${LANG_ENGLISH} \"ProductVersion\" \"${VERSION}\"",
+        ] {
+            assert!(script.contains(required), "missing {required:?}");
+        }
+        let section = script
+            .find("Section /o \"Associate .apk files with Serapis (optional)\" SEC_APK")
+            .unwrap();
+        let on_init = script.find("Function .onInit").unwrap();
+        assert!(
+            section < on_init,
+            "Function .onInit must follow the section declaration so ${{SEC_APK}} is defined"
         );
     }
 
