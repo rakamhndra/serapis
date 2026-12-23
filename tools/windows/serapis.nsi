@@ -14,6 +14,9 @@
 !ifndef OUT_FILE
   !error "OUT_FILE must be passed by cargo xtask installer"
 !endif
+!ifndef VERSION_NUMERIC
+  !error "VERSION_NUMERIC must be passed by cargo xtask installer"
+!endif
 !ifndef REPO_ROOT
   !define REPO_ROOT "..\.."
 !endif
@@ -57,6 +60,14 @@ UninstPage custom un.DataPage un.DataPageLeave
 
 !insertmacro MUI_LANGUAGE "English"
 
+VIProductVersion "${VERSION_NUMERIC}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductName" "Serapis"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileDescription" "Serapis Setup"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "CompanyName" "Serapis contributors"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "Apache-2.0"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "${VERSION}"
+
 Var RemoveDataCheckbox
 Var RemoveData
 
@@ -85,27 +96,6 @@ Var RemoveData
 Function LaunchSerapisSetup
   ${IfNot} ${Silent}
     Exec '"$INSTDIR\serapis-shell.exe" --setup'
-  ${EndIf}
-FunctionEnd
-
-Function .onInit
-  SetRegView 64
-  StrCpy $RemoveData "0"
-  ${IfNot} ${Silent}
-    MessageBox MB_YESNO|MB_ICONQUESTION "Associate .apk files?" IDNO skip_apk
-    SectionSetFlags ${SEC_APK} ${SF_SELECTED}
-    skip_apk:
-  ${EndIf}
-  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Serapis" "InstallLocation"
-  ${If} $0 != ""
-    StrCpy $INSTDIR $0
-    DetailPrint "Existing Serapis installation found; upgrading $INSTDIR"
-  ${EndIf}
-  ${If} ${FileExists} "$INSTDIR\serapis.exe"
-    !insertmacro StopExistingSession
-    !insertmacro EnsureNotRunning "serapis-shell.exe"
-    !insertmacro EnsureNotRunning "crosvm.exe"
-    !insertmacro EnsureNotRunning "serapis-supervisor.exe"
   ${EndIf}
 FunctionEnd
 
@@ -177,6 +167,27 @@ Section /o "Associate .apk files with Serapis (optional)" SEC_APK
   WriteRegStr HKCU "Software\Classes\Serapis.APK\shell\open\command" "" '"$INSTDIR\serapis-shell.exe" --install-apk "%1"'
   apk_done:
 SectionEnd
+
+Function .onInit
+  SetRegView 64
+  StrCpy $RemoveData "0"
+  ${IfNot} ${Silent}
+    MessageBox MB_YESNO|MB_ICONQUESTION "Associate .apk files?" IDNO skip_apk
+    SectionSetFlags ${SEC_APK} ${SF_SELECTED}
+    skip_apk:
+  ${EndIf}
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Serapis" "InstallLocation"
+  ${If} $0 != ""
+    StrCpy $INSTDIR $0
+    DetailPrint "Existing Serapis installation found; upgrading $INSTDIR"
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\serapis.exe"
+    !insertmacro StopExistingSession
+    !insertmacro EnsureNotRunning "serapis-shell.exe"
+    !insertmacro EnsureNotRunning "crosvm.exe"
+    !insertmacro EnsureNotRunning "serapis-supervisor.exe"
+  ${EndIf}
+FunctionEnd
 
 Function un.DataPage
   !insertmacro MUI_HEADER_TEXT "Remove Serapis" "Choose whether to keep your Android images and session data."
