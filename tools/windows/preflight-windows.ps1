@@ -1,4 +1,4 @@
-# Read-only preflight for the Serapis Windows alpha host (v0.3.0-alpha, ADR-0013).
+# Read-only preflight for the Serapis Windows alpha host (v0.4.0-alpha, ADR-0013).
 #
 # It changes nothing: it reads the OS, the hypervisor, the disk, and the build toolchain and the
 # Android SDK, then prints PASS, FAIL, or WARN per check.

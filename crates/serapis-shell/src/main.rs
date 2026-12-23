@@ -112,6 +112,11 @@ fn main() -> ExitCode {
         serapis_shell::launcher::LAUNCHER_WINDOW_TITLE,
         options,
         Box::new(move |cc| {
+            // Load the named Roboto families before the first pass; `set_fonts` activates at the
+            // start of the next pass, so applying named-family styles inside `update` on frame one
+            // would draw a heading before the families exist.
+            serapis_shell::theme::install_fonts(&cc.egui_ctx);
+            serapis_shell::theme::apply(&cc.egui_ctx, false);
             match ipc_ctx.set(cc.egui_ctx.clone()) {
                 Ok(()) | Err(_) => {}
             }

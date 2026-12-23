@@ -8,16 +8,30 @@ is stable yet, and `-alpha` marks a build that runs but is not supported.
 
 ## [Unreleased]
 
+No unreleased changes yet.
+
+## 0.4.0-alpha - 2026-12-23
+
+Prepared on `release/v0.4.0-alpha`; not tagged or published yet.
+
 ### Added
 
-- **Brand assets and Windows PE resources (#50):** final Serapis logo SVG assets, the generated `serapis.ico` and `serapis-icon-64.rgba` assets, and Windows PE icon and version resources built with `winresource` ([#50](https://github.com/rakamhndra/serapis/pull/50)).
-- **Material 3 Expressive design foundation (#51):** root `DESIGN.md`, static Roboto fonts under `assets/fonts/`, and Nile Teal, Saffron, and warm-paper theme tokens in `serapis-shell` ([#51](https://github.com/rakamhndra/serapis/pull/51)).
+- **Brand assets and Windows PE resources (#50):** final Serapis logo SVG assets, the generated `serapis.ico` and `serapis-icon-64.rgba` assets, and Windows PE icon and version resources built with `winresource 0.1.34` ([#50](https://github.com/rakamhndra/serapis/pull/50)).
+- **Material 3 Expressive design foundation (#51):** root `DESIGN.md`, static Roboto v2.138 fonts under `assets/fonts/`, and Nile Teal, Saffron, and warm-paper theme tokens in `serapis-shell` ([#51](https://github.com/rakamhndra/serapis/pull/51)).
 - **Brand PNG assets:** uploaded `serapis-lockup-background.png`, `serapis-lockup.png`, `serapis-symbol-background.png`, and `serapis-symbol.png` in `assets/brand/`, documented with dimensions, byte sizes, and SHA-256 hashes.
 - **Shell stabilization and UX (#52):** [ADR-0033](docs/adr/0033-shell-console-logs-single-instance.md), release-only Windows console suppression, the bounded in-app Logs pane with `Show logs`, std-only loopback single-instance forwarding, and `.apk` install deduplication ([#52](https://github.com/rakamhndra/serapis/pull/52)).
+- **Launcher GUI (#53):** Material 3 Expressive Home and Settings navigation, a branded hero status surface, a Roboto header with the embedded icon, and concise labels in `serapis-shell` ([#53](https://github.com/rakamhndra/serapis/pull/53)).
+- **Unified setup and slim installer (#54):** [ADR-0034](docs/adr/0034-unified-setup-nsis-channel-v2.md), the slim 3-page NSIS installer, `--setup` dual mode cards for `Custom AOSP` and `My Phone`, the Settings mode switcher, allowlisted Delete Image, and channel v2 manifest and Range resume ([#54](https://github.com/rakamhndra/serapis/pull/54)).
+- **BYO Phone tool boundary (#55):** [ADR-0035](docs/adr/0035-byo-phone-tool-boundary-and-pairing.md), user-supplied `adb >= 37.0.4` and `scrcpy >= 5.1` that are never bundled, `phone_tools.rs` version and pairing validators, and read-only tool status in `My Phone` mode ([#55](https://github.com/rakamhndra/serapis/pull/55)).
+- **Shortcut ownership and cleanup (#56):** [ADR-0036](docs/adr/0036-shortcut-ownership-and-cleanup.md), manifest-tracked shortcut planners, safe manifest-owned cleanup, and Start Menu folder alignment in the NSIS installer ([#56](https://github.com/rakamhndra/serapis/pull/56)).
 
 ### Changed
 
-- **Launcher GUI and docs sync:** Material 3 Expressive Home and Settings navigation, a branded hero status surface, a Roboto header with the embedded icon, concise labels, and synced README, brand asset, and changelog documentation.
+- **Documentation sync (#53):** `README.md`, `assets/brand/README.md`, and `CHANGELOG.md` were synced with the M3 Expressive Launcher GUI and release docs ([#53](https://github.com/rakamhndra/serapis/pull/53)).
+
+### Fixed
+
+- **Release shell first-frame fonts:** install and bind the named Roboto families before the first egui pass so the release GUI does not panic on its first heading; covered by a theme regression test.
 
 ## 0.3.0-alpha - 2026-12-21
 
@@ -285,6 +299,7 @@ release sets the specification and the project governance.
 - The logo uses the Android robot head under CC BY 3.0, with attribution and trademark limits
   stated explicitly.
 
+[0.4.0-alpha]: https://github.com/rakamhndra/serapis/releases/tag/v0.4.0-alpha
 [0.3.0-alpha]: https://github.com/rakamhndra/serapis/releases/tag/v0.3.0-alpha
 [0.2.0-alpha]: https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha
 [0.1.0-alpha]: https://github.com/rakamhndra/serapis/compare/v0.1.0...v0.1.0-alpha
