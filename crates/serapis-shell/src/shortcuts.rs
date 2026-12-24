@@ -334,21 +334,104 @@ pub fn app_user_model_id(package: &str) -> Result<String, ShortcutError> {
     Ok(aumid)
 }
 
+/// Validated fields for creating one live `.lnk` shortcut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutLaunchSpec {
+    pub owner: ShortcutOwner,
+    pub package: String,
+    pub label: String,
+    pub filename: String,
+    pub aumid: String,
+    pub arguments: String,
+}
+
+fn validate_shortcut_label_text(label: &str) -> Result<(), ShortcutError> {
+    if label.chars().any(|character| {
+        character.is_control()
+            || matches!(
+                character,
+                '"' | '\'' | '`' | '$' | ';' | '&' | '|' | '<' | '>'
+            )
+    }) {
+        return Err(ShortcutError::InvalidName(
+            "label contains a control or shell character".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate shortcut inputs and build the safe launch arguments stored in the `.lnk`.
+pub fn build_shortcut_launch_spec(
+    owner: ShortcutOwner,
+    package: &str,
+    label: &str,
+) -> Result<ShortcutLaunchSpec, ShortcutError> {
+    let trimmed = label.trim();
+    let filename = sanitize_shortcut_filename(trimmed)?;
+    validate_shortcut_label_text(trimmed)?;
+    let aumid = app_user_model_id(package)?;
+    let backend = match owner {
+        ShortcutOwner::CustomAosp => "custom_aosp",
+        ShortcutOwner::MyPhone => "my_phone",
+    };
+    let arguments = format!("--backend {backend} --launch-app {package}");
+    Ok(ShortcutLaunchSpec {
+        owner,
+        package: package.to_owned(),
+        label: trimmed.to_owned(),
+        filename,
+        aumid,
+        arguments,
+    })
+}
+
 fn build_entry(
     owner: ShortcutOwner,
     location: ShortcutLocation,
     package: &str,
     label: &str,
 ) -> Result<ShortcutEntry, ShortcutError> {
-    let filename = sanitize_shortcut_filename(label)?;
-    let aumid = app_user_model_id(package)?;
+    let spec = build_shortcut_launch_spec(owner, package, label)?;
     Ok(ShortcutEntry {
-        owner,
+        owner: spec.owner,
         location,
-        package: package.to_owned(),
-        label: label.trim().to_owned(),
-        filename,
-        aumid,
+        package: spec.package,
+        label: spec.label,
+        filename: spec.filename,
+        aumid: spec.aumid,
+    })
+}
+
+/// Apply planned actions to a manifest in memory without touching any shortcut file.
+pub fn apply_plan_to_manifest(
+    manifest: &ShortcutManifest,
+    actions: &[ShortcutAction],
+) -> Result<ShortcutManifest, ShortcutError> {
+    let mut entries = manifest.entries.clone();
+    for action in actions {
+        match action {
+            ShortcutAction::Remove(entry) => {
+                entries.retain(|item| item != entry);
+            }
+            ShortcutAction::Create(entry) => {
+                if entries.iter().any(|existing| {
+                    existing.location == entry.location
+                        && filenames_collide(&existing.filename, &entry.filename)
+                }) {
+                    return Err(ShortcutError::InvalidName(format!(
+                        "shortcut filename {:?} already exists at {}",
+                        entry.filename,
+                        entry.location.as_str()
+                    )));
+                }
+                entries.push(entry.clone());
+            }
+        }
+    }
+    validate_manifest_entries(&entries)?;
+    Ok(ShortcutManifest {
+        schema_version: SHORTCUT_SCHEMA_VERSION,
+        entries,
     })
 }
 

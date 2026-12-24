@@ -20,6 +20,7 @@ use crate::launcher_settings::LauncherMode;
 use crate::phone_setup::{PhoneToolsProgress, progress_percent};
 use crate::phone_tools::ToolStatus;
 use crate::scrcpy_runner::ScrcpyWindowInfo;
+use crate::shortcuts::{ShortcutEntry, ShortcutLocation, ShortcutOwner};
 use crate::theme;
 use crate::ui_components::{self, ActionButton};
 
@@ -221,6 +222,10 @@ pub const UI_LABELS: &[&str] = &[
     "Invalid image",
     "Empty image",
     "Unsupported image",
+    "Add to Start Menu",
+    "Add to Desktop",
+    "Remove",
+    "Shortcut failed",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -324,6 +329,12 @@ pub enum LauncherIntent {
         serial: String,
         package: String,
         label: String,
+    },
+    SetPhoneShortcut {
+        package: String,
+        label: String,
+        location: ShortcutLocation,
+        pinned: bool,
     },
     ClosePhoneWindow(u64),
     BrowseApk,
@@ -471,6 +482,7 @@ pub struct LauncherView {
     pub phone_apps: Vec<PhoneApp>,
     pub phone_apps_loading: bool,
     pub phone_apps_error: Option<String>,
+    pub pinned_shortcuts: Vec<ShortcutEntry>,
     pub audio_volume: u8,
     pub audio_volume_ready: bool,
     pub audio_volume_error: Option<String>,
@@ -529,6 +541,7 @@ impl Default for LauncherView {
             phone_apps: Vec::new(),
             phone_apps_loading: false,
             phone_apps_error: None,
+            pinned_shortcuts: Vec::new(),
             audio_volume: 0,
             audio_volume_ready: false,
             audio_volume_error: None,
@@ -568,6 +581,15 @@ impl LauncherView {
     pub fn selected_connected_device(&self) -> Option<&AdbDevice> {
         self.selected_adb_device()
             .filter(|device| device.is_connected())
+    }
+
+    /// Whether the manifest currently pins this My Phone package at a location.
+    pub fn is_phone_pinned(&self, package: &str, location: ShortcutLocation) -> bool {
+        self.pinned_shortcuts.iter().any(|entry| {
+            entry.owner == ShortcutOwner::MyPhone
+                && entry.location == location
+                && entry.package == package
+        })
     }
 
     /// Whether the cached scrcpy probe is ready to spawn virtual-display windows.

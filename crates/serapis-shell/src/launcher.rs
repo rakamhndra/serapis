@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use serapis_core::session::SessionRecord;
 use serapis_core::state::State;
 
+use crate::launcher_settings::LauncherMode;
+use crate::shortcuts::app_user_model_id;
+
 /// AppUserModelID shared by the Start Menu shortcut and the launcher's main window.
 pub const LAUNCHER_APP_USER_MODEL_ID: &str = "Serapis.Launcher";
 
@@ -19,6 +22,8 @@ pub struct ShellArgs {
     pub data_dir: Option<PathBuf>,
     pub install_apk: Option<PathBuf>,
     pub setup: bool,
+    pub launch_app: Option<String>,
+    pub launch_backend: Option<LauncherMode>,
 }
 
 /// Parse shell flags without touching the filesystem or starting a window.
@@ -28,6 +33,9 @@ where
     S: Into<OsString>,
 {
     let mut parsed = ShellArgs::default();
+    let mut launch_package: Option<String> = None;
+    let mut launch_backend: Option<LauncherMode> = None;
+    let accepted_backends = [LauncherMode::CustomAosp, LauncherMode::MyPhone];
     let mut args = args.into_iter().map(Into::into);
     while let Some(argument) = args.next() {
         match argument.to_string_lossy().as_ref() {
@@ -36,6 +44,41 @@ where
                     .next()
                     .ok_or_else(|| "--launch requires a package name".to_owned())?;
                 parsed.launches.push(value.to_string_lossy().into_owned());
+            }
+            "--launch-app" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--launch-app requires a package name".to_owned())?;
+                if launch_package.is_some() {
+                    return Err("--launch-app may be given only once".to_owned());
+                }
+                let package = value.to_string_lossy().into_owned();
+                app_user_model_id(&package).map_err(|error| {
+                    format!("--launch-app package {package:?} is invalid: {error}")
+                })?;
+                launch_package = Some(package);
+            }
+            "--backend" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--backend requires a mode".to_owned())?;
+                if launch_backend.is_some() {
+                    return Err("--backend may be given only once".to_owned());
+                }
+                let raw = value.to_string_lossy();
+                let mode = accepted_backends
+                    .iter()
+                    .copied()
+                    .find(|mode| mode.as_str() == raw.as_ref())
+                    .ok_or_else(|| {
+                        let accepted = accepted_backends
+                            .iter()
+                            .map(|mode| mode.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" or ");
+                        format!("--backend must be {accepted}, got {raw:?}")
+                    })?;
+                launch_backend = Some(mode);
             }
             "--data-dir" => {
                 let value = args
@@ -58,6 +101,18 @@ where
     if parsed.setup && parsed.install_apk.is_some() {
         return Err("--setup and --install-apk are mutually exclusive".to_owned());
     }
+    if launch_package.is_some()
+        && (parsed.setup || parsed.install_apk.is_some() || !parsed.launches.is_empty())
+    {
+        return Err(
+            "--launch-app cannot be combined with --launch, --setup, or --install-apk".to_owned(),
+        );
+    }
+    if launch_backend.is_some() && launch_package.is_none() {
+        return Err("--backend requires --launch-app".to_owned());
+    }
+    parsed.launch_app = launch_package;
+    parsed.launch_backend = launch_backend;
     Ok(parsed)
 }
 
