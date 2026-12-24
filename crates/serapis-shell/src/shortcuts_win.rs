@@ -652,7 +652,6 @@ Add-Type -TypeDefinition $source -Language CSharp
 mod tests {
     use super::*;
     use crate::shortcuts::ShortcutOwner;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn env_value<'a>(env: &'a [(&'static str, OsString)], key: &str) -> Option<&'a OsString> {
         env.iter()
@@ -727,6 +726,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn create_shortcut_script_writes_a_windows_lnk_file() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
