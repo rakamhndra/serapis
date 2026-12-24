@@ -1162,10 +1162,7 @@ impl App {
                 Ok(manifest) => manifest,
                 Err(error) => {
                     crate::shell_log!("channel manifest load failed: {error}");
-                    let label = match error {
-                        ManifestError::Fetch(_) => "Download failed",
-                        _ => "Channel invalid",
-                    };
+                    let label = manifest_error_label(&error);
                     if sender
                         .send(LauncherEvent::ImageDownload(ImageDownloadResult::Failed(
                             label.to_owned(),
@@ -1259,7 +1256,7 @@ impl App {
                 }
                 Err(error) => {
                     crate::shell_log!("channel v2 image download failed: {error}");
-                    ImageDownloadResult::Failed("Download failed".to_owned())
+                    ImageDownloadResult::Failed(download_error_label(&error).to_owned())
                 }
             };
             if sender.send(LauncherEvent::ImageDownload(outcome)).is_err() {
@@ -3377,6 +3374,26 @@ fn run_preflight(data_dir: &Path) -> PreflightSummary {
     }
 }
 
+fn manifest_error_label(error: &ManifestError) -> &'static str {
+    if error.is_unavailable() {
+        return "Channel unavailable";
+    }
+    match error {
+        ManifestError::Fetch(_) => "Download failed",
+        _ => "Channel invalid",
+    }
+}
+
+fn download_error_label(error: &DownloadError) -> &'static str {
+    if error.is_unavailable() {
+        return "Image unavailable";
+    }
+    match error {
+        DownloadError::DigestMismatch => "SHA-256 mismatch",
+        _ => "Download failed",
+    }
+}
+
 fn audio_volume_error_label(error: &AudioVolumeError) -> &'static str {
     match error {
         AudioVolumeError::Unsupported => "Windows only",
@@ -3726,6 +3743,42 @@ mod tests {
         assert!(resize_retry_allowed(0));
         assert!(resize_retry_allowed(MAX_RESIZE_RETRIES - 1));
         assert!(!resize_retry_allowed(MAX_RESIZE_RETRIES));
+    }
+
+    #[test]
+    fn manifest_and_download_errors_map_to_honest_unavailable_labels() {
+        assert_eq!(
+            manifest_error_label(&ManifestError::ManifestForbidden),
+            "Channel unavailable"
+        );
+        assert_eq!(
+            manifest_error_label(&ManifestError::ManifestNotFound),
+            "Channel unavailable"
+        );
+        assert_eq!(
+            manifest_error_label(&ManifestError::Fetch("timeout".to_owned())),
+            "Download failed"
+        );
+        assert_eq!(
+            manifest_error_label(&ManifestError::InvalidSha256),
+            "Channel invalid"
+        );
+        assert_eq!(
+            download_error_label(&DownloadError::HttpStatus(403)),
+            "Image unavailable"
+        );
+        assert_eq!(
+            download_error_label(&DownloadError::HttpStatus(404)),
+            "Image unavailable"
+        );
+        assert_eq!(
+            download_error_label(&DownloadError::HttpStatus(500)),
+            "Download failed"
+        );
+        assert_eq!(
+            download_error_label(&DownloadError::Cancelled),
+            "Download failed"
+        );
     }
 
     #[test]

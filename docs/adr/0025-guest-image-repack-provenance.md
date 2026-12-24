@@ -2,6 +2,7 @@
 
 - **Date:** 2026-12-21
 - **Status:** Accepted
+- **Amended by:** [ADR-0038](0038-aosp-ci-mirror-vendor-zip-channel.md) adds the `aosp-ci-mirror` provenance origin and flags; `self-built-aosp` rules stay unchanged.
 - **Decides:** input provenance for official images, EROFS retention, deterministic repack flags, opt-in desktop debloat profile, and low-risk image tuning
 
 ## Context

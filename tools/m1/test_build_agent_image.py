@@ -192,6 +192,20 @@ class DeterministicRepackContract(unittest.TestCase):
         self.assertIn("--build-recipe", self.text)
         self.assertIn('--source-origin "$SOURCE_ORIGIN"', self.text)
 
+    def test_aosp_ci_mirror_flags_are_required_and_forwarded(self):
+        self.assertIn("aosp-ci-mirror", self.text)
+        for var, flag in (
+            ("AOSP_TARGET", "--aosp-target"),
+            ("UPSTREAM_URL", "--upstream-url"),
+            ("KERNEL_SOURCE", "--kernel-source"),
+        ):
+            self.assertIn('%s)' % flag, self.text)
+            self.assertIn('%s "$%s"' % (flag, var), self.text)
+        self.assertIn('PROVENANCE+=(--aosp-target "$AOSP_TARGET")', self.text)
+        self.assertIn('PROVENANCE+=(--upstream-url "$UPSTREAM_URL")', self.text)
+        self.assertIn('PROVENANCE+=(--kernel-source "$KERNEL_SOURCE")', self.text)
+        self.assertIn("--source-origin aosp-ci-mirror requires --build-id", self.text)
+
 
 class TheCheckerItself(unittest.TestCase):
     """A guard rail that cannot fail is not a guard rail, so feed it the shape of the old bug."""

@@ -30,11 +30,16 @@
 #                       system_a and is copied into --out so its hash stays verifiable
 #   --aosp-tag TAG      published AOSP tag; required with --source-origin self-built-aosp
 #   --build-recipe REF  published build recipe commit; required with self-built-aosp
-#   --build-id ID       AOSP CI build id, recorded in artifacts.json
+#   --aosp-target TGT   AOSP build target; recorded for aosp-ci-mirror
+#   --upstream-url URL  upstream AOSP CI artifact URL; recorded for aosp-ci-mirror
+#   --kernel-source URL published GPL-2.0 kernel source URL; recorded for aosp-ci-mirror
+#   --build-id ID       AOSP CI build id; required with --source-origin aosp-ci-mirror
 #   --ci-branch NAME    source branch of the cf-img set, recorded in artifacts.json
 #   --kernel-version V  guest kernel banner, recorded in artifacts.json
 #
-# --source-origin is mandatory: self-built-aosp, local-user-supplied, or aosp-ci-development-only.
+# --source-origin is mandatory: self-built-aosp, local-user-supplied, aosp-ci-development-only,
+# or aosp-ci-mirror. aosp-ci-mirror requires --build-id and is distribution_eligible only when
+# --aosp-target, --upstream-url, and --kernel-source are complete and HTTPS-valid.
 # The optional build-id, branch and kernel fields are recorded when supplied; --source-origin
 # cannot be inferred from a local image set.
 #
@@ -66,10 +71,14 @@ SELINUX_CONTEXTS=""
 WORK=""
 KEEP_WORK=0
 # Provenance of the guest image set. Required; the manifest computes distribution_eligible
-# only for self-built-aosp with a published AOSP tag and build recipe.
+# only for self-built-aosp with a published AOSP tag and build recipe, or aosp-ci-mirror with
+# complete HTTPS provenance fields.
 SOURCE_ORIGIN=""
 AOSP_TAG=""
 BUILD_RECIPE=""
+AOSP_TARGET=""
+UPSTREAM_URL=""
+KERNEL_SOURCE=""
 BUILD_ID=""
 CI_BRANCH=""
 KERNEL_VERSION=""
@@ -99,6 +108,18 @@ needs_value() {
     [ $# -ge 2 ] || die "$1 needs a value"
 }
 
+https_url() {
+    case "$1" in
+        [hH][tT][tT][pP][sS]://[!/?#]*)
+            case "$1" in
+                *[[:space:]]*) return 1 ;;
+                *) return 0 ;;
+            esac
+            ;;
+        *) return 1 ;;
+    esac
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --vendor) needs_value "$@"; VENDOR="$2"; shift 2 ;;
@@ -115,6 +136,9 @@ while [ $# -gt 0 ]; do
         --source-origin) needs_value "$@"; SOURCE_ORIGIN="$2"; shift 2 ;;
         --aosp-tag) needs_value "$@"; AOSP_TAG="$2"; shift 2 ;;
         --build-recipe) needs_value "$@"; BUILD_RECIPE="$2"; shift 2 ;;
+        --aosp-target) needs_value "$@"; AOSP_TARGET="$2"; shift 2 ;;
+        --upstream-url) needs_value "$@"; UPSTREAM_URL="$2"; shift 2 ;;
+        --kernel-source) needs_value "$@"; KERNEL_SOURCE="$2"; shift 2 ;;
         --build-id) needs_value "$@"; BUILD_ID="$2"; shift 2 ;;
         --ci-branch) needs_value "$@"; CI_BRANCH="$2"; shift 2 ;;
         --kernel-version) needs_value "$@"; KERNEL_VERSION="$2"; shift 2 ;;
@@ -131,14 +155,30 @@ done
 [ -n "$OUT" ] || die "--out is required"
 [ -n "$SALT" ] || die "--salt is required; a random salt makes the image non-reproducible"
 [ -n "$ROLLBACK" ] || die "--rollback is required (see 'avbtool info_image')"
-[ -n "$SOURCE_ORIGIN" ] || die "--source-origin is required (self-built-aosp, local-user-supplied, or aosp-ci-development-only)"
+[ -n "$SOURCE_ORIGIN" ] || die "--source-origin is required (self-built-aosp, local-user-supplied, aosp-ci-development-only, or aosp-ci-mirror)"
 case "$SOURCE_ORIGIN" in
     self-built-aosp)
         [ -n "$AOSP_TAG" ] || die "--source-origin self-built-aosp requires --aosp-tag"
         [ -n "$BUILD_RECIPE" ] || die "--source-origin self-built-aosp requires --build-recipe"
         ;;
+    aosp-ci-mirror)
+        [ -n "$BUILD_ID" ] || die "--source-origin aosp-ci-mirror requires --build-id"
+        case "$BUILD_ID" in
+            *[!0-9]*) die "--build-id must be numeric for --source-origin aosp-ci-mirror" ;;
+        esac
+        MIRROR_PROVENANCE_OK=1
+        case "$AOSP_TARGET" in
+            *[![:space:]]*) : ;;
+            *) MIRROR_PROVENANCE_OK=0 ;;
+        esac
+        https_url "$UPSTREAM_URL" || MIRROR_PROVENANCE_OK=0
+        https_url "$KERNEL_SOURCE" || MIRROR_PROVENANCE_OK=0
+        if [ "$MIRROR_PROVENANCE_OK" -eq 0 ]; then
+            printf 'warning: aosp-ci-mirror provenance is incomplete or not HTTPS; distribution_eligible will be false\n' >&2
+        fi
+        ;;
     local-user-supplied|aosp-ci-development-only) : ;;
-    *) die "--source-origin must be self-built-aosp, local-user-supplied, or aosp-ci-development-only" ;;
+    *) die "--source-origin must be self-built-aosp, local-user-supplied, aosp-ci-development-only, or aosp-ci-mirror" ;;
 esac
 case "$COMPRESSION" in
     lz4|lz4hc,9|lz4hc,12) : ;;
@@ -495,6 +535,9 @@ info "== manifest"
 PROVENANCE=()
 [ -n "$AOSP_TAG" ] && PROVENANCE+=(--aosp-tag "$AOSP_TAG")
 [ -n "$BUILD_RECIPE" ] && PROVENANCE+=(--build-recipe "$BUILD_RECIPE")
+[ -n "$AOSP_TARGET" ] && PROVENANCE+=(--aosp-target "$AOSP_TARGET")
+[ -n "$UPSTREAM_URL" ] && PROVENANCE+=(--upstream-url "$UPSTREAM_URL")
+[ -n "$KERNEL_SOURCE" ] && PROVENANCE+=(--kernel-source "$KERNEL_SOURCE")
 [ -n "$BUILD_ID" ] && PROVENANCE+=(--build-id "$BUILD_ID")
 [ -n "$CI_BRANCH" ] && PROVENANCE+=(--ci-branch "$CI_BRANCH")
 [ -n "$KERNEL_VERSION" ] && PROVENANCE+=(--kernel-version "$KERNEL_VERSION")

@@ -2,6 +2,7 @@
 
 - **Date:** 2026-12-22
 - **Status:** Accepted
+- **Amended by:** [ADR-0038](0038-aosp-ci-mirror-vendor-zip-channel.md) accepts `aosp-ci-mirror` provenance and maps 403/404 to unavailable labels; `self-built-aosp` and Range resume rules stay unchanged.
 - **Decides:** interactive installer pages, shared setup mode persistence, channel v2 manifest and resume rules, and the Settings image deletion boundary
 - **Related:** [0023](0023-launcher-gui-egui-shell.md), [0024](0024-diagnostics-bundle-contract.md), [0026](0026-per-user-nsis-windows-installer.md), [0028](0028-windows-audio-transport.md), [0033](0033-shell-console-logs-single-instance.md), and `DESIGN.md`
 

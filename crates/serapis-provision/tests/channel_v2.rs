@@ -2,9 +2,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serapis_provision::channel_v2::{
-    ChannelV2Manifest, DEFAULT_CHANNEL_V2_MANIFEST_URL, DownloadError, DownloadProgress,
-    ManifestError, ResumePlan, download_resumable_with_progress, existing_part_len, plan_resume,
-    progress_percent, range_header, validate_size, verify_file, verify_sha256,
+    ALLOWED_ORIGINS, ChannelV2Manifest, DEFAULT_CHANNEL_V2_MANIFEST_URL, DownloadError,
+    DownloadProgress, MIRROR_ORIGIN, ManifestError, REQUIRED_ORIGIN, ResumePlan,
+    download_resumable_with_progress, existing_part_len, plan_resume, progress_percent,
+    range_header, validate_size, verify_file, verify_sha256,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -30,12 +31,37 @@ fn valid_json() -> String {
     .to_string()
 }
 
+fn valid_mirror_json() -> String {
+    serde_json::json!({
+        "schema_version": 2,
+        "provenance": {
+            "origin": "aosp-ci-mirror",
+            "aosp_build_id": "16968706",
+            "aosp_target": "aosp_x86_64-trunk_staging-userdebug",
+            "ci_branch": "aosp-android-latest-release",
+            "upstream_url": "https://ci.android.com/builds/submitted/16968706/aosp_x86_64-trunk_staging-userdebug/latest/super.img",
+            "kernel_source": "https://android.googlesource.com/kernel/common/+/refs/tags/android16-6.12-2026-11"
+        },
+        "url": "https://releases.serapis.dev/serapis/images/image.zip",
+        "sha256": "b".repeat(64),
+        "size": 1234
+    })
+    .to_string()
+}
+
 #[test]
 fn default_channel_v2_manifest_url_is_a_stable_https_endpoint() {
     assert!(DEFAULT_CHANNEL_V2_MANIFEST_URL.starts_with("https://"));
     assert!(!DEFAULT_CHANNEL_V2_MANIFEST_URL.contains("pub-test"));
     assert!(DEFAULT_CHANNEL_V2_MANIFEST_URL.ends_with("/serapis/channel-v2.json"));
     assert!(!DEFAULT_CHANNEL_V2_MANIFEST_URL.contains(char::is_whitespace));
+}
+
+#[test]
+fn allowed_origins_cover_self_built_and_aosp_ci_mirror() {
+    assert_eq!(REQUIRED_ORIGIN, "self-built-aosp");
+    assert_eq!(MIRROR_ORIGIN, "aosp-ci-mirror");
+    assert_eq!(ALLOWED_ORIGINS, &["self-built-aosp", "aosp-ci-mirror"]);
 }
 
 #[test]
@@ -46,6 +72,126 @@ fn valid_self_built_aosp_manifest_is_accepted() {
     assert_eq!(manifest.url, "https://example.invalid/serapis/image.zip");
     assert_eq!(manifest.sha256, "a".repeat(64));
     assert_eq!(manifest.size, 1234);
+    assert!(manifest.aosp_build_id.is_none());
+    assert!(manifest.aosp_target.is_none());
+    assert!(manifest.upstream_url.is_none());
+    assert!(manifest.kernel_source.is_none());
+    assert!(manifest.ci_branch.is_none());
+}
+
+#[test]
+fn valid_aosp_ci_mirror_manifest_is_accepted() {
+    let manifest = ChannelV2Manifest::from_json(&valid_mirror_json()).unwrap();
+    assert_eq!(manifest.origin, "aosp-ci-mirror");
+    assert_eq!(manifest.aosp_build_id.as_deref(), Some("16968706"));
+    assert_eq!(
+        manifest.aosp_target.as_deref(),
+        Some("aosp_x86_64-trunk_staging-userdebug")
+    );
+    assert_eq!(
+        manifest.ci_branch.as_deref(),
+        Some("aosp-android-latest-release")
+    );
+    assert!(manifest.upstream_url.is_some());
+    assert!(manifest.kernel_source.is_some());
+}
+
+#[test]
+fn aosp_ci_mirror_ci_branch_is_optional() {
+    let mut value: serde_json::Value = serde_json::from_str(&valid_mirror_json()).unwrap();
+    value["provenance"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ci_branch");
+    let manifest = ChannelV2Manifest::from_json(&value.to_string()).unwrap();
+    assert!(manifest.ci_branch.is_none());
+}
+
+#[test]
+fn aosp_ci_mirror_requires_each_provenance_field() {
+    for (field, expected) in [
+        ("aosp_build_id", ManifestError::MissingAospBuildId),
+        ("aosp_target", ManifestError::MissingAospTarget),
+        ("upstream_url", ManifestError::MissingUpstreamUrl),
+        ("kernel_source", ManifestError::MissingKernelSource),
+    ] {
+        let mut value: serde_json::Value = serde_json::from_str(&valid_mirror_json()).unwrap();
+        value["provenance"].as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            ChannelV2Manifest::from_json(&value.to_string()),
+            Err(expected),
+            "missing {field}"
+        );
+    }
+}
+
+#[test]
+fn aosp_ci_mirror_rejects_invalid_provenance_values() {
+    let mut value: serde_json::Value = serde_json::from_str(&valid_mirror_json()).unwrap();
+    value["provenance"]["aosp_build_id"] = serde_json::json!("abc123");
+    assert!(matches!(
+        ChannelV2Manifest::from_json(&value.to_string()),
+        Err(ManifestError::InvalidAospBuildId(id)) if id == "abc123"
+    ));
+
+    let mut value: serde_json::Value = serde_json::from_str(&valid_mirror_json()).unwrap();
+    value["provenance"]["aosp_build_id"] = serde_json::json!(16968706);
+    assert!(matches!(
+        ChannelV2Manifest::from_json(&value.to_string()),
+        Err(ManifestError::InvalidAospBuildId(_))
+    ));
+
+    let mut value: serde_json::Value = serde_json::from_str(&valid_mirror_json()).unwrap();
+    value["provenance"]["aosp_target"] = serde_json::json!("   ");
+    assert_eq!(
+        ChannelV2Manifest::from_json(&value.to_string()),
+        Err(ManifestError::MissingAospTarget)
+    );
+
+    let mut value: serde_json::Value = serde_json::from_str(&valid_mirror_json()).unwrap();
+    value["provenance"]["ci_branch"] = serde_json::json!("");
+    assert_eq!(
+        ChannelV2Manifest::from_json(&value.to_string()),
+        Err(ManifestError::InvalidCiBranch)
+    );
+}
+
+#[test]
+fn aosp_ci_mirror_rejects_insecure_provenance_urls() {
+    let mut value: serde_json::Value = serde_json::from_str(&valid_mirror_json()).unwrap();
+    value["provenance"]["upstream_url"] = serde_json::json!("http://ci.android.com/build.zip");
+    assert!(matches!(
+        ChannelV2Manifest::from_json(&value.to_string()),
+        Err(ManifestError::NotHttpsUpstreamUrl(url)) if url == "http://ci.android.com/build.zip"
+    ));
+
+    let mut value: serde_json::Value = serde_json::from_str(&valid_mirror_json()).unwrap();
+    value["provenance"]["kernel_source"] =
+        serde_json::json!("http://android.googlesource.com/kernel/common");
+    assert!(matches!(
+        ChannelV2Manifest::from_json(&value.to_string()),
+        Err(ManifestError::NotHttpsKernelSource(url))
+            if url == "http://android.googlesource.com/kernel/common"
+    ));
+
+    let mut value: serde_json::Value = serde_json::from_str(&valid_mirror_json()).unwrap();
+    value["provenance"]["upstream_url"] = serde_json::json!("https:///build.zip");
+    assert!(matches!(
+        ChannelV2Manifest::from_json(&value.to_string()),
+        Err(ManifestError::NotHttpsUpstreamUrl(url)) if url == "https:///build.zip"
+    ));
+}
+
+#[test]
+fn manifest_and_download_unavailable_errors_are_classified() {
+    assert!(ManifestError::ManifestForbidden.is_unavailable());
+    assert!(ManifestError::ManifestNotFound.is_unavailable());
+    assert!(!ManifestError::Fetch("timeout".to_owned()).is_unavailable());
+    assert!(!ManifestError::UntrustedOrigin("other".to_owned()).is_unavailable());
+    assert!(DownloadError::HttpStatus(403).is_unavailable());
+    assert!(DownloadError::HttpStatus(404).is_unavailable());
+    assert!(!DownloadError::HttpStatus(500).is_unavailable());
+    assert!(!DownloadError::Cancelled.is_unavailable());
 }
 
 #[test]
@@ -203,6 +349,11 @@ fn cancelled_download_stops_before_transport_and_preserves_part() {
         url: "https://example.invalid/image.zip".to_owned(),
         sha256: "a".repeat(64),
         size: 100,
+        aosp_build_id: None,
+        aosp_target: None,
+        upstream_url: None,
+        kernel_source: None,
+        ci_branch: None,
     };
     let mut reported = None;
     let result = download_resumable_with_progress(

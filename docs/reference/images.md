@@ -8,7 +8,7 @@ project distributing anything that belongs to Google.
 
 | Source | When it is used | Who is responsible for its contents |
 |---|---|---|
-| Official channel | default, ordinary users | the project; only images built from AOSP in-house |
+| Official channel | default, ordinary users | the project; `self-built-aosp` builds and `aosp-ci-mirror` vendor `.zip` archives with published provenance |
 | Pre-installed folder | the user brings their own image, offline, or a community variant | the user |
 | Local build | contributors, license audit, BYO-Play | the user |
 
@@ -64,6 +64,14 @@ Selection rule: download the entry whose `datetime` is newer than the stored one
 `datetime` is the same, there is no download. This prevents repeated downloads on every
 `init`.
 
+### Channel v2 manifest
+
+The launcher's Channel v2 manifest is the JSON object served from `DEFAULT_CHANNEL_V2_MANIFEST_URL` (`https://releases.serapis.dev/serapis/channel-v2.json`).
+It carries `schema_version: 2`, `provenance`, an HTTPS `url`, a 64-character `sha256`, and a positive `size`.
+Accepted `provenance.origin` values are `self-built-aosp` and `aosp-ci-mirror`.
+`aosp-ci-mirror` requires non-empty digits-only `aosp_build_id`, non-empty `aosp_target`, an HTTPS `upstream_url`, an HTTPS `kernel_source` reference to the published GPL-2.0 kernel source, and optional `ci_branch`.
+Mirror archives are flat standard vendor image `.zip` files in the project's Cloudflare R2 bucket; manifest `403` and `404` responses map to `Channel unavailable`, and image download `403` and `404` responses map to `Image unavailable`.
+
 ## 3. Verification
 
 | Stage | Check | Failure |
@@ -98,11 +106,10 @@ with a message naming both versions.
 
 ## 5. Image licenses
 
-- Images in the official channel may only come from AOSP builds made in-house, with the
-  component license obligations (including the GPL-2.0 kernel) met through published sources
-  and build scripts.
-- Third-party AOSP CI artifacts are not used for distribution. Their redistribution status is
-  not stated explicitly; until that is clear, they may only be used for local development.
+- Images in the official channel may only come from AOSP builds made in-house, or from `aosp-ci-mirror` standard vendor image `.zip` archives with complete declared provenance and a published GPL-2.0 kernel source reference.
+- The GPL-2.0 kernel obligation is met through published sources and build scripts; an `aosp-ci-mirror` manifest must name that source in `provenance.kernel_source`.
+- Third-party AOSP CI artifacts without complete mirror provenance are not used for distribution.
+  Their redistribution status is not stated explicitly; until that is clear, they may only be used for local development.
   Do not copy another project's Google CI Cuttlefish provenance model into the official channel.
 - Google-signed images (`google_apis`, `google_apis_playstore` variants) never enter the
   official channel.
@@ -113,8 +120,10 @@ with a message naming both versions.
 `tools/m1/write_manifest.py` requires `--source-origin` and records a `provenance` object in
 `artifacts.json`:
 
-- `self-built-aosp` requires `--aosp-tag` and `--build-recipe`, and is the only origin with
-  `distribution_eligible: true`.
+- `self-built-aosp` requires `--aosp-tag` and `--build-recipe`, and is `distribution_eligible: true`.
+- `aosp-ci-mirror` requires an explicit numeric `--build-id` and records `aosp_build_id`, `aosp_target`, `upstream_url`, `kernel_source`, and optional `ci_branch`.
+  It is `distribution_eligible: true` only when the required mirror fields are complete and the upstream and kernel source URLs are HTTPS-valid.
+  The `kernel_source` URL records the published GPL-2.0 kernel source obligation for the image.
 - `local-user-supplied` and `aosp-ci-development-only` are valid for local testing and stay
   non-distributable.
 - The AOSP testkey is for local development only; an official channel image requires

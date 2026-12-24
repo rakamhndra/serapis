@@ -7,8 +7,9 @@ verified before it is trusted.
 
 Usage:
     python3 tools/m1/write_manifest.py --out artifacts.json --vendor cf-img --out-dir .
-        --source-origin {self-built-aosp,local-user-supplied,aosp-ci-development-only}
+        --source-origin {self-built-aosp,local-user-supplied,aosp-ci-development-only,aosp-ci-mirror}
         [--aosp-tag TAG] [--build-recipe REF]
+        [--aosp-target TARGET] [--upstream-url URL] [--kernel-source URL]
         [--profile FILE --profile-report JSON]
         [--salt HEX] [--rollback N] [--partition-size BYTES] [--partition-offset SECTOR]
         [--label system] [--mtime 0] [--uuid U] [--build-id ID] [--ci-branch BRANCH]
@@ -34,8 +35,24 @@ SOURCE_ORIGINS = (
     "self-built-aosp",
     "local-user-supplied",
     "aosp-ci-development-only",
+    "aosp-ci-mirror",
 )
 MKFS_ENVIRONMENT = {"LC_ALL": "C", "TZ": "UTC", "umask": "022"}
+
+
+def is_ascii_digits(value: str | None) -> bool:
+    return bool(value) and value.isascii() and value.isdigit()
+
+
+def is_https_url(value: str | None) -> bool:
+    if not isinstance(value, str) or any(ch.isspace() for ch in value):
+        return False
+    if not value.lower().startswith("https://"):
+        return False
+    rest = value[len("https://"):]
+    for delimiter in ("/", "?", "#"):
+        rest = rest.split(delimiter, 1)[0]
+    return bool(rest)
 
 
 def sha256(path: Path) -> str:
@@ -155,11 +172,18 @@ def main() -> int:
     parser.add_argument("--kernel-version", default=None,
                         help="the guest kernel banner; read from the vendor set when omitted")
     parser.add_argument("--source-origin", choices=SOURCE_ORIGINS, required=True,
-                        help="where the input image set came from; only self-built-aosp is distributable")
+                        help="where the input image set came from; self-built-aosp and complete "
+                             "aosp-ci-mirror outputs can be distribution eligible")
     parser.add_argument("--aosp-tag", default=None,
                         help="published AOSP tag; required for self-built-aosp")
     parser.add_argument("--build-recipe", default=None,
                         help="published build recipe reference; required for self-built-aosp")
+    parser.add_argument("--aosp-target", default=None,
+                        help="AOSP build target; required for aosp-ci-mirror distribution eligibility")
+    parser.add_argument("--upstream-url", default=None,
+                        help="upstream AOSP CI artifact URL; required for aosp-ci-mirror distribution eligibility")
+    parser.add_argument("--kernel-source", default=None,
+                        help="published GPL-2.0 kernel source URL; required for aosp-ci-mirror distribution eligibility")
     parser.add_argument("--profile", type=Path, default=None,
                         help="the desktop profile JSON applied during the Linux repack")
     parser.add_argument("--profile-report", type=Path, default=None,
@@ -171,8 +195,19 @@ def main() -> int:
             raise SystemExit(
                 "--source-origin self-built-aosp requires --aosp-tag and --build-recipe"
             )
-    distribution_eligible = args.source_origin == "self-built-aosp"
-
+        distribution_eligible = True
+    elif args.source_origin == "aosp-ci-mirror":
+        if not args.build_id:
+            raise SystemExit("--source-origin aosp-ci-mirror requires --build-id")
+        if not is_ascii_digits(args.build_id):
+            raise SystemExit("--source-origin aosp-ci-mirror requires a numeric --build-id")
+        distribution_eligible = (
+            bool(args.aosp_target and args.aosp_target.strip())
+            and is_https_url(args.upstream_url)
+            and is_https_url(args.kernel_source)
+        )
+    else:
+        distribution_eligible = False
 
     artifacts = {}
     for name in ARTIFACTS:
@@ -300,6 +335,11 @@ def main() -> int:
             "source_origin": args.source_origin,
             "aosp_tag": args.aosp_tag,
             "build_recipe": args.build_recipe,
+            "aosp_build_id": args.build_id,
+            "aosp_target": args.aosp_target,
+            "upstream_url": args.upstream_url,
+            "kernel_source": args.kernel_source,
+            "ci_branch": args.ci_branch,
             "distribution_eligible": distribution_eligible,
         },
         "image_profile": image_profile,

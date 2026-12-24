@@ -43,6 +43,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0035](0035-byo-phone-tool-boundary-and-pairing.md) | BYO Phone tool boundary, version detection, and wireless pairing validators | Accepted; tool download boundary amended by [0032](0032-dual-backend-local-vm-and-adb-phone.md) |
 | [0036](0036-shortcut-ownership-and-cleanup.md) | Shortcut ownership contract, manifest-tracked planner, and safe cleanup | Accepted |
 | [0037](0037-scrcpy-multi-window-orchestrator.md) | Scrcpy 5.1+ multi-window orchestrator and launcher UX contract | Accepted |
+| [0038](0038-aosp-ci-mirror-vendor-zip-channel.md) | AOSP CI mirror vendor zip channel | Accepted |
 
 ## Creating a new ADR
 
