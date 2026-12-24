@@ -48,6 +48,35 @@ const SPARSE_MAGIC: u32 = 0xED26_FF3A;
 /// Trailer the kernel bootconfig parser requires at the end of an initrd.
 const BOOTCONFIG_TRAILER: &[u8] = b"#BOOTCONFIG\n";
 
+/// Progress phase reported while building the kernel, initramfs, and super image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildPhase {
+    Kernel,
+    Initramfs,
+    SuperExpand,
+    SuperCopy,
+}
+
+impl BuildPhase {
+    /// Short human-readable phase name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kernel => "kernel",
+            Self::Initramfs => "initramfs",
+            Self::SuperExpand => "super-expand",
+            Self::SuperCopy => "super-copy",
+        }
+    }
+}
+
+/// Progress reported by [`build_with_progress`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildProgress {
+    pub phase: BuildPhase,
+    pub done_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
+
 /// Output of a build, one entry per artifact, for the log and for tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Artifact {
@@ -70,6 +99,7 @@ pub enum BuildError {
         path: String,
         detail: String,
     },
+    Cancelled,
 }
 
 impl fmt::Display for BuildError {
@@ -78,6 +108,7 @@ impl fmt::Display for BuildError {
             BuildError::Io { path, source } => write!(f, "{path}: {source}"),
             BuildError::Format { path, detail } => write!(f, "{path}: {detail}"),
             BuildError::Sparse { path, detail } => write!(f, "{path}: {detail}"),
+            BuildError::Cancelled => f.write_str("image build cancelled"),
         }
     }
 }
@@ -905,12 +936,33 @@ fn symbols(
 /// | 0xCAC2 | fill | one 4 byte pattern repeated for the whole chunk |
 /// | 0xCAC3 | don't care | zeros |
 pub fn expand_sparse(src: &mut impl Read, dst: &mut impl Write) -> Result<u64, String> {
+    expand_sparse_with_progress(src, dst, &|| false, &mut |_, _| {}).map_err(|error| match error {
+        SparseFailure::Cancelled => "cancelled".to_owned(),
+        SparseFailure::Message(detail) => detail,
+    })
+}
+
+enum SparseFailure {
+    Cancelled,
+    Message(String),
+}
+
+/// Expand a sparse image with cancellation and byte progress.
+fn expand_sparse_with_progress(
+    src: &mut impl Read,
+    dst: &mut impl Write,
+    is_cancelled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<u64, SparseFailure> {
     let mut header = [0u8; 28];
-    src.read_exact(&mut header)
-        .map_err(|error| std::format!("cannot read sparse header: {error}"))?;
+    src.read_exact(&mut header).map_err(|error| {
+        SparseFailure::Message(std::format!("cannot read sparse header: {error}"))
+    })?;
     let magic = word(&header, 0);
     if magic != SPARSE_MAGIC {
-        return Err(std::format!("not a sparse image: magic {magic:#010x}"));
+        return Err(SparseFailure::Message(std::format!(
+            "not a sparse image: magic {magic:#010x}"
+        )));
     }
     let major = u16::from_le_bytes([header[4], header[5]]);
     let file_header_size = usize::from(u16::from_le_bytes([header[8], header[9]]));
@@ -919,74 +971,103 @@ pub fn expand_sparse(src: &mut impl Read, dst: &mut impl Write) -> Result<u64, S
     let block_count = u64::from(word(&header, 16));
     let chunks = word(&header, 20);
     if major != 1 {
-        return Err(std::format!(
+        return Err(SparseFailure::Message(std::format!(
             "sparse major version {major} is not supported"
-        ));
+        )));
     }
     if !(file_header_size >= 28 && chunk_header_size >= 12 && block_size.is_power_of_two()) {
-        return Err(std::format!(
+        return Err(SparseFailure::Message(std::format!(
             "sparse header sizes are wrong: file {file_header_size}, chunk {chunk_header_size}, block {block_size}"
-        ));
+        )));
     }
+    let total = block_count
+        .checked_mul(block_size as u64)
+        .ok_or_else(|| SparseFailure::Message("sparse image size overflowed".to_owned()))?;
     let mut skip = vec![0u8; file_header_size - 28];
-    src.read_exact(&mut skip)
-        .map_err(|error| std::format!("cannot read the rest of the file header: {error}"))?;
+    src.read_exact(&mut skip).map_err(|error| {
+        SparseFailure::Message(std::format!(
+            "cannot read the rest of the file header: {error}"
+        ))
+    })?;
 
     let mut written = 0u64;
     let mut block = vec![0u8; block_size];
     for _ in 0..chunks {
+        if is_cancelled() {
+            return Err(SparseFailure::Cancelled);
+        }
         let mut chunk = vec![0u8; chunk_header_size];
-        src.read_exact(&mut chunk)
-            .map_err(|error| std::format!("cannot read a chunk header: {error}"))?;
+        src.read_exact(&mut chunk).map_err(|error| {
+            SparseFailure::Message(std::format!("cannot read a chunk header: {error}"))
+        })?;
         let kind = u16::from_le_bytes([chunk[0], chunk[1]]);
         let chunk_blocks = u64::from(word(&chunk, 4));
         let total_size = word(&chunk, 8) as usize;
         let payload = total_size
             .checked_sub(chunk_header_size)
-            .ok_or("chunk is smaller than its header")?;
+            .ok_or_else(|| SparseFailure::Message("chunk is smaller than its header".to_owned()))?;
         let bytes = chunk_blocks * block_size as u64;
         match kind {
             0xCAC1 => {
                 if payload as u64 != bytes {
-                    return Err(std::format!("raw chunk holds {payload}, declares {bytes}"));
+                    return Err(SparseFailure::Message(std::format!(
+                        "raw chunk holds {payload}, declares {bytes}"
+                    )));
                 }
                 let mut left = payload;
                 let mut piece = vec![0u8; (1 << 20).min(payload.max(1))];
                 while left > 0 {
+                    if is_cancelled() {
+                        return Err(SparseFailure::Cancelled);
+                    }
                     let take = left.min(piece.len());
-                    src.read_exact(&mut piece[..take])
-                        .map_err(|error| std::format!("raw chunk body: {error}"))?;
+                    src.read_exact(&mut piece[..take]).map_err(|error| {
+                        SparseFailure::Message(std::format!("raw chunk body: {error}"))
+                    })?;
                     dst.write_all(&piece[..take])
-                        .map_err(|error| std::format!("write: {error}"))?;
+                        .map_err(|error| SparseFailure::Message(std::format!("write: {error}")))?;
                     left -= take;
                 }
             }
             0xCAC2 => {
                 if payload != 4 {
-                    return Err(std::format!("fill chunk payload is {payload}, expected 4"));
+                    return Err(SparseFailure::Message(std::format!(
+                        "fill chunk payload is {payload}, expected 4"
+                    )));
                 }
                 let mut pattern = [0u8; 4];
-                src.read_exact(&mut pattern)
-                    .map_err(|error| std::format!("fill pattern: {error}"))?;
+                src.read_exact(&mut pattern).map_err(|error| {
+                    SparseFailure::Message(std::format!("fill pattern: {error}"))
+                })?;
                 for (index, byte) in block.iter_mut().enumerate() {
                     *byte = pattern[index % 4];
                 }
-                write_blocks(dst, &block, bytes)?;
+                write_blocks(dst, &block, bytes).map_err(SparseFailure::Message)?;
             }
             0xCAC3 => {
                 block.fill(0);
-                write_blocks(dst, &block, bytes)?;
+                write_blocks(dst, &block, bytes).map_err(SparseFailure::Message)?;
             }
-            0xCAC4 => return Err("CRC32 chunk: unsupported".to_owned()),
-            other => return Err(std::format!("unknown chunk type {other:#06x}")),
+            0xCAC4 => {
+                return Err(SparseFailure::Message(
+                    "CRC32 chunk: unsupported".to_owned(),
+                ));
+            }
+            other => {
+                return Err(SparseFailure::Message(std::format!(
+                    "unknown chunk type {other:#06x}"
+                )));
+            }
         }
-        written += bytes;
+        written = written
+            .checked_add(bytes)
+            .ok_or_else(|| SparseFailure::Message("sparse output size overflowed".to_owned()))?;
+        on_progress(written, total);
     }
-    let expected = block_count * block_size as u64;
-    if written != expected {
-        return Err(std::format!(
-            "wrote {written} bytes, header says {expected}"
-        ));
+    if written != total {
+        return Err(SparseFailure::Message(std::format!(
+            "wrote {written} bytes, header says {total}"
+        )));
     }
     Ok(written)
 }
@@ -1085,6 +1166,104 @@ pub fn build(
     out: &Path,
     bootconfig_override: Option<&[u8]>,
 ) -> Result<Vec<Artifact>, BuildError> {
+    build_with_progress(vendor, out, bootconfig_override, &|| false, &mut |_| {})
+}
+
+fn cancelled(is_cancelled: &dyn Fn() -> bool) -> Result<(), BuildError> {
+    if is_cancelled() {
+        Err(BuildError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn write_artifact(
+    path: &Path,
+    bytes: &[u8],
+    phase: BuildPhase,
+    is_cancelled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(BuildProgress),
+) -> Result<(), BuildError> {
+    cancelled(is_cancelled)?;
+    let mut file = fs::File::create(path).map_err(|error| io(path, error))?;
+    let total =
+        u64::try_from(bytes.len()).map_err(|_| format_error(path, "artifact size overflowed"))?;
+    on_progress(BuildProgress {
+        phase,
+        done_bytes: 0,
+        total_bytes: Some(total),
+    });
+    let mut done = 0u64;
+    for chunk in bytes.chunks(1024 * 1024) {
+        cancelled(is_cancelled)?;
+        file.write_all(chunk).map_err(|error| io(path, error))?;
+        let chunk_len = u64::try_from(chunk.len())
+            .map_err(|_| format_error(path, "artifact chunk size overflowed"))?;
+        done = done
+            .checked_add(chunk_len)
+            .ok_or_else(|| format_error(path, "artifact progress overflowed"))?;
+        on_progress(BuildProgress {
+            phase,
+            done_bytes: done,
+            total_bytes: Some(total),
+        });
+    }
+    file.flush().map_err(|error| io(path, error))?;
+    Ok(())
+}
+
+fn copy_artifact(
+    src: &Path,
+    dst: &Path,
+    phase: BuildPhase,
+    is_cancelled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(BuildProgress),
+) -> Result<u64, BuildError> {
+    cancelled(is_cancelled)?;
+    let mut input = fs::File::open(src).map_err(|error| io(src, error))?;
+    let total = input.metadata().map_err(|error| io(src, error))?.len();
+    let mut output = fs::File::create(dst).map_err(|error| io(dst, error))?;
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut done = 0u64;
+    on_progress(BuildProgress {
+        phase,
+        done_bytes: 0,
+        total_bytes: Some(total),
+    });
+    loop {
+        cancelled(is_cancelled)?;
+        let read = input.read(&mut buffer).map_err(|error| io(src, error))?;
+        if read == 0 {
+            break;
+        }
+        let chunk = buffer
+            .get(..read)
+            .ok_or_else(|| format_error(src, "read exceeded the copy buffer"))?;
+        output.write_all(chunk).map_err(|error| io(dst, error))?;
+        let read_u64 =
+            u64::try_from(read).map_err(|_| format_error(src, "read size overflowed"))?;
+        done = done
+            .checked_add(read_u64)
+            .ok_or_else(|| format_error(src, "copy progress overflowed"))?;
+        on_progress(BuildProgress {
+            phase,
+            done_bytes: done,
+            total_bytes: Some(total),
+        });
+    }
+    output.flush().map_err(|error| io(dst, error))?;
+    Ok(done)
+}
+
+/// Build the boot artifacts with cooperative cancellation and byte progress.
+pub fn build_with_progress(
+    vendor: &Path,
+    out: &Path,
+    bootconfig_override: Option<&[u8]>,
+    is_cancelled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(BuildProgress),
+) -> Result<Vec<Artifact>, BuildError> {
+    cancelled(is_cancelled)?;
     fs::create_dir_all(out).map_err(|error| io(out, error))?;
     let mut artifacts = Vec::new();
 
@@ -1092,7 +1271,13 @@ pub fn build(
     let boot = fs::read(&boot_path).map_err(|error| io(&boot_path, error))?;
     let kernel = extract_kernel(&boot)?;
     let kernel_path = out.join("kernel.bin");
-    fs::write(&kernel_path, &kernel).map_err(|error| io(&kernel_path, error))?;
+    write_artifact(
+        &kernel_path,
+        &kernel,
+        BuildPhase::Kernel,
+        is_cancelled,
+        on_progress,
+    )?;
     artifacts.push(Artifact {
         name: "kernel.bin".to_owned(),
         bytes: kernel.len() as u64,
@@ -1107,7 +1292,13 @@ pub fn build(
     let bootconfig = merge_bootconfig(base, &vendor_text);
     let initrd = bootconfig_append(&ramdisk, &bootconfig);
     let initrd_path = out.join("initramfs.img");
-    fs::write(&initrd_path, &initrd).map_err(|error| io(&initrd_path, error))?;
+    write_artifact(
+        &initrd_path,
+        &initrd,
+        BuildPhase::Initramfs,
+        is_cancelled,
+        on_progress,
+    )?;
     artifacts.push(Artifact {
         name: "initramfs.img".to_owned(),
         bytes: initrd.len() as u64,
@@ -1117,7 +1308,13 @@ pub fn build(
         ),
     });
     let text_path = out.join("bootconfig.txt");
-    fs::write(&text_path, &bootconfig).map_err(|error| io(&text_path, error))?;
+    write_artifact(
+        &text_path,
+        &bootconfig,
+        BuildPhase::Initramfs,
+        is_cancelled,
+        on_progress,
+    )?;
     artifacts.push(Artifact {
         name: "bootconfig.txt".to_owned(),
         bytes: bootconfig.len() as u64,
@@ -1134,15 +1331,32 @@ pub fn build(
             .map_err(|error| io(&super_path, error))?;
         file.seek(SeekFrom::Start(0))
             .map_err(|error| io(&super_path, error))?;
-        let mut raw = fs::File::create(&raw_path).map_err(|error| io(&raw_path, error))?;
         let bytes = if word(&head, 0) == SPARSE_MAGIC {
-            expand_sparse(&mut file, &mut raw).map_err(|detail| BuildError::Sparse {
-                path: super_path.display().to_string(),
-                detail,
+            let raw_path_for_error = raw_path.clone();
+            let mut raw =
+                fs::File::create(&raw_path).map_err(|error| io(&raw_path_for_error, error))?;
+            expand_sparse_with_progress(&mut file, &mut raw, is_cancelled, &mut |done, total| {
+                on_progress(BuildProgress {
+                    phase: BuildPhase::SuperExpand,
+                    done_bytes: done,
+                    total_bytes: Some(total),
+                });
+            })
+            .map_err(|failure| match failure {
+                SparseFailure::Cancelled => BuildError::Cancelled,
+                SparseFailure::Message(detail) => BuildError::Sparse {
+                    path: super_path.display().to_string(),
+                    detail,
+                },
             })?
         } else {
-            drop(raw);
-            fs::copy(&super_path, &raw_path).map_err(|error| io(&raw_path, error))?
+            copy_artifact(
+                &super_path,
+                &raw_path,
+                BuildPhase::SuperCopy,
+                is_cancelled,
+                on_progress,
+            )?
         };
         artifacts.push(Artifact {
             name: "super.raw".to_owned(),
@@ -1150,6 +1364,7 @@ pub fn build(
             note: "super.img expanded to a raw block device image".to_owned(),
         });
     }
+    cancelled(is_cancelled)?;
     Ok(artifacts)
 }
 
@@ -1750,5 +1965,67 @@ kernel.vmw_vsock_virtio_transport_common.virtio_transport_max_vsock_pkt_buf_size
         let mut out = Vec::new();
         let error = expand_sparse(&mut std::io::Cursor::new(vec![0u8; 32]), &mut out).unwrap_err();
         assert!(error.contains("not a sparse image"), "{error}");
+    }
+
+    #[test]
+    fn build_with_progress_cancels_before_start() {
+        let root =
+            std::env::temp_dir().join(format!("serapis-image-cancel-start-{}", std::process::id()));
+        let vendor = root.join("vendor");
+        let out = root.join("out");
+        std::fs::create_dir_all(&vendor).unwrap();
+        let error = build_with_progress(&vendor, &out, None, &|| true, &mut |_| {}).unwrap_err();
+        assert!(matches!(error, BuildError::Cancelled));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn vendor_fixture() -> Vec<u8> {
+        let archive = cpio(&[("init", b"x")], false);
+        let mut ramdisk = lz4_literals(&archive);
+        ramdisk.resize(VENDOR_RAMDISK, 0);
+        let mut image = vendor_image(b"");
+        let start = align_to(2128, VENDOR_PAGE);
+        image[start..start + VENDOR_RAMDISK].copy_from_slice(&ramdisk);
+        image
+    }
+
+    #[test]
+    fn build_with_progress_cancels_mid_super_copy() {
+        let root =
+            std::env::temp_dir().join(format!("serapis-image-cancel-super-{}", std::process::id()));
+        let vendor = root.join("vendor");
+        let out = root.join("out");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&vendor).unwrap();
+        std::fs::write(vendor.join("boot.img"), boot_image(&fake_kernel())).unwrap();
+        std::fs::write(vendor.join("vendor_boot.img"), vendor_fixture()).unwrap();
+        std::fs::write(vendor.join("super.img"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+        let cancelled = std::cell::Cell::new(false);
+        let error =
+            build_with_progress(&vendor, &out, None, &|| cancelled.get(), &mut |progress| {
+                if progress.phase == BuildPhase::SuperCopy && progress.done_bytes > 0 {
+                    cancelled.set(true);
+                }
+            })
+            .unwrap_err();
+        assert!(matches!(error, BuildError::Cancelled));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sparse_expansion_cancels_between_chunks() {
+        let image = sparse(&[(0xCAC2, 1, &[0xAA; 4]), (0xCAC2, 1, &[0xBB; 4])], 2);
+        let mut out = Vec::new();
+        let calls = std::cell::Cell::new(0u32);
+        let error = expand_sparse_with_progress(
+            &mut std::io::Cursor::new(image),
+            &mut out,
+            &|| calls.get() > 0,
+            &mut |_, _| {
+                calls.set(calls.get() + 1);
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(error, SparseFailure::Cancelled));
     }
 }

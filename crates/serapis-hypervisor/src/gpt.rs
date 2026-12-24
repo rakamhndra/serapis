@@ -81,6 +81,44 @@ pub struct PartitionRow {
     pub source: Option<PathBuf>,
 }
 
+/// Byte progress reported while copying partition data into the GPT disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GptProgress {
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// Failure while building the GPT disk.
+#[derive(Debug)]
+pub enum GptError {
+    Io(io::Error),
+    Cancelled,
+}
+
+impl std::fmt::Display for GptError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => std::fmt::Display::fmt(error, formatter),
+            Self::Cancelled => formatter.write_str("GPT disk build cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for GptError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Cancelled => None,
+        }
+    }
+}
+
+impl From<io::Error> for GptError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
 /// Encode a GUID string in the mixed-endian GPT byte order (the first three fields little-endian).
 fn guid_bytes(value: &str) -> [u8; 16] {
     let hex: String = value.chars().filter(|c| *c != '-').collect();
@@ -241,20 +279,47 @@ fn partition_entries(rows: &[LayoutRow], seed: &str) -> Vec<u8> {
     entries
 }
 
-fn copy_stream(src: &Path, disk: &mut File, offset: u64) -> io::Result<u64> {
+fn copy_stream(
+    src: &Path,
+    disk: &mut File,
+    offset: u64,
+    is_cancelled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(GptProgress),
+    done: &mut u64,
+    total_bytes: u64,
+) -> Result<u64, GptError> {
+    if is_cancelled() {
+        return Err(GptError::Cancelled);
+    }
     let mut file = File::open(src)?;
     disk.seek(SeekFrom::Start(offset))?;
     let mut buffer = vec![0u8; 1 << 20];
-    let mut total = 0u64;
+    let mut copied = 0u64;
     loop {
+        if is_cancelled() {
+            return Err(GptError::Cancelled);
+        }
         let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
         }
-        disk.write_all(&buffer[..read])?;
-        total += read as u64;
+        let chunk = buffer
+            .get(..read)
+            .ok_or_else(|| io::Error::other("read exceeded the GPT copy buffer"))?;
+        disk.write_all(chunk)?;
+        let read_u64 = u64::try_from(read).map_err(|_| io::Error::other("read size overflowed"))?;
+        copied = copied
+            .checked_add(read_u64)
+            .ok_or_else(|| io::Error::other("partition copy size overflowed"))?;
+        *done = done
+            .checked_add(read_u64)
+            .ok_or_else(|| io::Error::other("GPT progress overflowed"))?;
+        on_progress(GptProgress {
+            done_bytes: *done,
+            total_bytes,
+        });
     }
-    Ok(total)
+    Ok(copied)
 }
 
 /// Write the GPT disk at `out`, filling the system partitions from `images` and `super_path`.
@@ -267,6 +332,38 @@ pub fn build_gpt_disk(
     size_bytes: u64,
     seed: &str,
 ) -> io::Result<Vec<PartitionRow>> {
+    build_gpt_disk_with_progress(
+        images,
+        super_path,
+        out,
+        size_bytes,
+        seed,
+        &|| false,
+        &mut |_| {},
+    )
+    .map_err(|error| match error {
+        GptError::Io(error) => error,
+        GptError::Cancelled => io::Error::new(io::ErrorKind::Interrupted, "GPT build cancelled"),
+    })
+}
+
+/// Write the GPT disk with cooperative cancellation and copied-byte progress.
+#[expect(
+    clippy::too_many_lines,
+    reason = "keeping the existing GPT writer and progress hooks in one function"
+)]
+pub fn build_gpt_disk_with_progress(
+    images: &Path,
+    super_path: &Path,
+    out: &Path,
+    size_bytes: u64,
+    seed: &str,
+    is_cancelled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(GptProgress),
+) -> Result<Vec<PartitionRow>, GptError> {
+    if is_cancelled() {
+        return Err(GptError::Cancelled);
+    }
     let rows = layout(size_bytes)?;
     let disk_guid = named_guid(&std::format!("{seed}:disk-guid"));
     let entries = partition_entries(&rows, seed);
@@ -276,6 +373,43 @@ pub fn build_gpt_disk(
     let first_usable = 2 + entries_sectors;
     let last_usable = total_sectors - entries_sectors - 2;
     let backup_entries_lba = total_sectors - entries_sectors - 1;
+
+    let mut sources: Vec<Option<(PathBuf, u64)>> = Vec::with_capacity(rows.len());
+    let mut total_bytes = 0u64;
+    for (name, first, last, source) in &rows {
+        let Some(source_name) = source else {
+            sources.push(None);
+            continue;
+        };
+        let path = if *source_name == "super" {
+            super_path.to_path_buf()
+        } else {
+            images.join(source_name)
+        };
+        if !path.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                std::format!("missing image for partition {name}: {}", path.display()),
+            )
+            .into());
+        }
+        let capacity = (last - first + 1) * SECTOR;
+        let size = fs::metadata(&path)?.len();
+        if size > capacity {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                std::format!(
+                    "{} is {size} bytes, partition {name} holds {capacity}",
+                    path.display()
+                ),
+            )
+            .into());
+        }
+        total_bytes = total_bytes
+            .checked_add(size)
+            .ok_or_else(|| io::Error::other("GPT total size overflowed"))?;
+        sources.push(Some((path, size)));
+    }
 
     if let Some(parent) = out.parent() {
         fs::create_dir_all(parent)?;
@@ -296,9 +430,14 @@ pub fn build_gpt_disk(
     disk.seek(SeekFrom::Start(2 * SECTOR))?;
     disk.write_all(&entries)?;
 
+    let mut done = 0u64;
+    on_progress(GptProgress {
+        done_bytes: 0,
+        total_bytes,
+    });
     let mut resolved = Vec::with_capacity(rows.len());
-    for (name, first, last, source) in &rows {
-        let Some(source_name) = source else {
+    for ((name, first, last, _), source) in rows.iter().zip(sources.iter()) {
+        let Some((path, _)) = source else {
             resolved.push(PartitionRow {
                 name: name.clone(),
                 first_lba: *first,
@@ -307,35 +446,24 @@ pub fn build_gpt_disk(
             });
             continue;
         };
-        let path = if *source_name == "super" {
-            super_path.to_path_buf()
-        } else {
-            images.join(source_name)
-        };
-        if !path.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                std::format!("missing image for partition {name}: {}", path.display()),
-            ));
-        }
-        let capacity = (last - first + 1) * SECTOR;
-        let size = fs::metadata(&path)?.len();
-        if size > capacity {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                std::format!(
-                    "{} is {size} bytes, partition {name} holds {capacity}",
-                    path.display()
-                ),
-            ));
-        }
-        copy_stream(&path, &mut disk, first * SECTOR)?;
+        copy_stream(
+            path,
+            &mut disk,
+            first * SECTOR,
+            is_cancelled,
+            on_progress,
+            &mut done,
+            total_bytes,
+        )?;
         resolved.push(PartitionRow {
             name: name.clone(),
             first_lba: *first,
             last_lba: *last,
-            source: Some(path),
+            source: Some(path.clone()),
         });
+    }
+    if is_cancelled() {
+        return Err(GptError::Cancelled);
     }
 
     disk.seek(SeekFrom::Start(backup_entries_lba * SECTOR))?;
@@ -406,5 +534,51 @@ mod tests {
         copy[16..20].copy_from_slice(&[0, 0, 0, 0]);
         let expected = crc32(&copy);
         assert_eq!(&header[16..20], &expected.to_le_bytes());
+    }
+
+    #[test]
+    fn build_gpt_disk_with_progress_cancels_before_start() {
+        let error = build_gpt_disk_with_progress(
+            std::path::Path::new("missing-images"),
+            std::path::Path::new("missing-super"),
+            std::path::Path::new("missing-out"),
+            DEFAULT_SIZE,
+            "test",
+            &|| true,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(error, GptError::Cancelled));
+    }
+
+    #[test]
+    fn copy_stream_cancels_mid_partition() {
+        let root = std::env::temp_dir().join(format!("serapis-gpt-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("src.img");
+        let dst = root.join("disk.img");
+        let len = 2 * 1024 * 1024usize;
+        std::fs::write(&src, vec![0u8; len]).unwrap();
+        let mut disk = File::create(&dst).unwrap();
+        disk.set_len(len as u64).unwrap();
+        let cancelled = std::cell::Cell::new(false);
+        let mut done = 0u64;
+        let error = copy_stream(
+            &src,
+            &mut disk,
+            0,
+            &|| cancelled.get(),
+            &mut |progress| {
+                if progress.done_bytes > 0 {
+                    cancelled.set(true);
+                }
+            },
+            &mut done,
+            len as u64,
+        )
+        .unwrap_err();
+        assert!(matches!(error, GptError::Cancelled));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

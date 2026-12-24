@@ -16,6 +16,7 @@ fn launcher_navigation_defaults_to_home() {
     assert!(view.dark, "the launcher defaults to dark mode");
     assert_eq!(view.mode, LauncherMode::CustomAosp);
     assert_eq!(view.image_bytes, 0);
+    assert!(!view.image_ready);
     assert!(view.image_error.is_none());
     assert!(!view.image_confirm);
     assert!(view.adb_status.is_none());
@@ -79,10 +80,17 @@ fn launcher_registers_landscape_bento_labels() {
         "Importing...",
         "Download cancelled",
         "Import cancelled",
+        "Setup cancelled",
         "Download failed",
         "Channel unavailable",
         "Import failed",
         "SHA-256 mismatch",
+        "Invalid archive",
+        "Extract tool missing",
+        "Setup failed",
+        "Verifying...",
+        "Extracting...",
+        "Assembling VM disk...",
         "Phone tools ready",
         "Phone tools failed",
         "Image imported",

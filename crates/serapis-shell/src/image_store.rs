@@ -13,8 +13,6 @@ pub const IMAGE_FILES: [&str; 5] = [
     "gpt.raw",
 ];
 
-const CORE_IMAGE_FILES: [&str; 3] = ["kernel.bin", "initramfs.img", "gpt.raw"];
-
 /// Measured image usage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ImageUsage {
@@ -249,12 +247,10 @@ pub fn validate_image_path(data_root: &Path, path: &Path) -> Result<(), ImageSto
     }
 }
 
-/// Whether the core local custom AOSP image files exist without symlinks.
+/// Whether a launchable local custom AOSP image set exists without symlinks or reparse points.
 pub fn has_local_image(data_root: &Path) -> bool {
-    CORE_IMAGE_FILES.iter().all(|name| {
-        let path = data_root.join(name);
-        validate_image_path(data_root, &path).is_ok() && path.is_file()
-    })
+    serapis_cli::image_setup::image_status(data_root)
+        == serapis_cli::image_setup::ImageStatus::Ready
 }
 
 /// Format a byte count with one decimal in decimal units, or exact bytes below 1 KB.

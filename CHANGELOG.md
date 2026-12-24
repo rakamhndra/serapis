@@ -11,6 +11,7 @@ is stable yet, and `-alpha` marks a build that runs but is not supported.
 ### Added
 
 - **AOSP CI mirror channel (ADR-0038):** Channel v2 accepts `aosp-ci-mirror` alongside `self-built-aosp` with mirror provenance validation, maps manifest and image HTTP 403/404 to `Channel unavailable` and `Image unavailable`, and adds mirror provenance flags and eligibility checks in `tools/m1` ([ADR-0038](docs/adr/0038-aosp-ci-mirror-vendor-zip-channel.md)).
+- **One-click Setup AOSP:** Setup AOSP now preflights disk space, safely extracts the exact nine vendor entries into same-volume staging, assembles `kernel.bin`, `initramfs.img`, `bootconfig.txt`, `super.raw`, `gpt.raw`, and `session.json` with live phase progress and cancellation, commits with rollback/recovery, and keeps the verified `images/<sha>.zip` archive. Import image reuses the same pipeline, and the pre-install preflight floor rises to 24 GiB.
 
 ### Changed
 

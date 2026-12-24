@@ -205,11 +205,18 @@ pub const UI_LABELS: &[&str] = &[
     "Import image",
     "Downloading...",
     "Importing...",
+    "Verifying...",
+    "Extracting...",
+    "Assembling VM disk...",
     "Download cancelled",
     "Import cancelled",
+    "Setup cancelled",
     "Download failed",
     "Import failed",
     "SHA-256 mismatch",
+    "Invalid archive",
+    "Extract tool missing",
+    "Setup failed",
     "Phone tools ready",
     "Image imported",
     "Unsafe archive",
@@ -278,6 +285,9 @@ impl LauncherTab {
 pub enum ImageTransferKind {
     Download,
     Import,
+    Verify,
+    Extract,
+    Assemble,
 }
 
 impl ImageTransferKind {
@@ -286,6 +296,9 @@ impl ImageTransferKind {
         match self {
             Self::Download => "Downloading...",
             Self::Import => "Importing...",
+            Self::Verify => "Verifying...",
+            Self::Extract => "Extracting...",
+            Self::Assemble => "Assembling VM disk...",
         }
     }
 }
@@ -296,6 +309,7 @@ pub struct ImageTransferProgress {
     pub kind: ImageTransferKind,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
+    pub cancellable: bool,
 }
 
 impl ImageTransferProgress {
@@ -466,6 +480,7 @@ pub struct LauncherView {
     pub mode: LauncherMode,
     pub image_bytes: u64,
     pub image_files: Vec<(String, u64)>,
+    pub image_ready: bool,
     pub image_check_running: bool,
     pub image_error: Option<String>,
     pub image_confirm: bool,
@@ -525,6 +540,7 @@ impl Default for LauncherView {
             mode: LauncherMode::CustomAosp,
             image_bytes: 0,
             image_files: Vec::new(),
+            image_ready: false,
             image_check_running: false,
             image_error: None,
             image_confirm: false,
@@ -771,7 +787,10 @@ pub fn top_navigation(ui: &mut Ui, view: &mut LauncherView) -> Vec<LauncherInten
 /// Draw the launcher panel and return the requested actions without performing I/O.
 pub fn show(ui: &mut Ui, view: &mut LauncherView) -> Vec<LauncherIntent> {
     let roles = theme::roles(view.dark);
-    let availability = action_availability(view.phase, view.pid.is_some(), &view.busy);
+    let mut availability = action_availability(view.phase, view.pid.is_some(), &view.busy);
+    if view.image_check_running {
+        availability.start = false;
+    }
     let mut intents = Vec::new();
 
     if view.setup_active {

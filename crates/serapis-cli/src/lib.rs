@@ -5,3 +5,4 @@ pub mod client;
 pub mod commands;
 pub mod diagnostics;
 pub mod exit;
+pub mod image_setup;

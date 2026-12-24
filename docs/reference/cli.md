@@ -89,8 +89,13 @@ project root:
 
 `--vendor` and `--channel` are mutually exclusive. The channel entry `id` is the SHA-256 of the
 archive, so `init` reuses an already verified `<data-dir>/images/<id>` instead of downloading it
-again. A download that fails verification leaves no file behind ([images](images.md) §3). An
-HTTPS URL is required, except a loopback HTTP address used by local tests.
+again. Extraction accepts exactly the nine root vendor entries (`boot.img`, `init_boot.img`,
+`vendor_boot.img`, `super.img`, `vbmeta.img`, `vbmeta_system.img`, `vbmeta_vendor_dlkm.img`,
+`vbmeta_system_dlkm.img`, `android-info.txt`), rejects traversal, links, and extra entries, and
+assembles the generated artifacts through the same safe staging and rollback path as Setup AOSP.
+The verified `images/<id>.zip` archive stays on disk. A download that fails verification leaves no
+file behind ([images](images.md) §3). An HTTPS URL is required, except a loopback HTTP address used
+by local tests.
 
 ### 3.2 `logs collect` options
 
