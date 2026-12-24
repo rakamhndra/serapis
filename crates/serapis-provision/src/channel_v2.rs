@@ -25,12 +25,12 @@ pub const REQUIRED_ORIGIN: &str = "self-built-aosp";
 pub const MIRROR_ORIGIN: &str = "aosp-ci-mirror";
 /// Provenance origins accepted by the official channel v2 manifest.
 pub const ALLOWED_ORIGINS: &[&str] = &[REQUIRED_ORIGIN, MIRROR_ORIGIN];
-/// Built-in Cloudflare R2 Channel v2 manifest endpoint used by the launcher.
+/// Built-in GitHub Releases Channel v2 manifest endpoint used by the launcher.
 ///
-/// This single repository-owned custom-domain URL replaces user-supplied manifest input in Setup
-/// and Settings. Update this one line when the live bucket or manifest path moves.
+/// This single repository-owned release URL replaces user-supplied manifest input in Setup
+/// and Settings. Update this one line when the live repository or manifest path moves.
 pub const DEFAULT_CHANNEL_V2_MANIFEST_URL: &str =
-    "https://releases.serapis.dev/serapis/channel-v2.json";
+    "https://github.com/rakamhndra/serapis-images/releases/latest/download/channel-v2.json";
 
 /// Validated channel v2 manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -66,11 +66,11 @@ Selection rule: download the entry whose `datetime` is newer than the stored one
 
 ### Channel v2 manifest
 
-The launcher's Channel v2 manifest is the JSON object served from `DEFAULT_CHANNEL_V2_MANIFEST_URL` (`https://releases.serapis.dev/serapis/channel-v2.json`).
+The launcher's Channel v2 manifest is the JSON object served from `DEFAULT_CHANNEL_V2_MANIFEST_URL` (`https://github.com/rakamhndra/serapis-images/releases/latest/download/channel-v2.json`).
 It carries `schema_version: 2`, `provenance`, an HTTPS `url`, a 64-character `sha256`, and a positive `size`.
 Accepted `provenance.origin` values are `self-built-aosp` and `aosp-ci-mirror`.
 `aosp-ci-mirror` requires non-empty digits-only `aosp_build_id`, non-empty `aosp_target`, an HTTPS `upstream_url`, an HTTPS `kernel_source` reference to the published GPL-2.0 kernel source, and optional `ci_branch`.
-Mirror archives are flat standard vendor image `.zip` files in the project's Cloudflare R2 bucket; manifest `403` and `404` responses map to `Channel unavailable`, and image download `403` and `404` responses map to `Image unavailable`.
+Mirror archives are flat standard vendor image `.zip` files attached to GitHub Releases in `rakamhndra/serapis-images` under the 2 GiB per-file limit; manifest `403` and `404` responses map to `Channel unavailable`, and image download `403` and `404` responses map to `Image unavailable`.
 
 ## 3. Verification
 

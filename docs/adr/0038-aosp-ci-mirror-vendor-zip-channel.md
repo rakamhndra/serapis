@@ -2,13 +2,14 @@
 
 - **Date:** 2026-12-24
 - **Status:** Accepted
-- **Decides:** the two-origin Channel v2 provenance policy (`self-built-aosp` and `aosp-ci-mirror`), mirror provenance fields, GPL-2.0 kernel source obligation, Cloudflare R2 flat vendor `.zip` boundary, and 403/404 unavailable mapping
+- **Decides:** the two-origin Channel v2 provenance policy (`self-built-aosp` and `aosp-ci-mirror`), mirror provenance fields, GPL-2.0 kernel source obligation, GitHub Releases flat vendor `.zip` boundary, and 403/404 unavailable mapping
 - **Related:** [0025](0025-guest-image-repack-provenance.md), [0034](0034-unified-setup-nsis-channel-v2.md), and [0037](0037-scrcpy-multi-window-orchestrator.md)
 
 ## Context
 
 Channel v2 accepted only `self-built-aosp` manifests, so an AOSP CI vendor image archive could not be distributed truthfully even when its build identity and corresponding kernel source were published.
-The project needs a second official origin for standard AOSP CI vendor image `.zip` archives hosted in the project's Cloudflare R2 bucket under the existing `https://releases.serapis.dev/serapis/channel-v2.json` endpoint.
+The project needs a second official origin for standard AOSP CI vendor image `.zip` archives hosted as GitHub Release assets in the dedicated `rakamhndra/serapis-images` repository under the existing `https://github.com/rakamhndra/serapis-images/releases/latest/download/channel-v2.json` endpoint.
+GitHub Releases replaced the earlier Cloudflare R2 plan because R2 requires an international payment card, while public GitHub Releases provide a 2 GiB per-file limit and zero bandwidth charge.
 The GPL-2.0 kernel in the guest image requires a published corresponding source reference, and unsigned manifest metadata still relies on the trusted channel endpoint rather than a signature.
 Users also need honest failures when the manifest or image is absent instead of generic download or invalid-channel text.
 ADR numbers 0027, 0029, 0030, and 0031 remain reserved and are not reused here.
@@ -19,9 +20,9 @@ ADR numbers 0027, 0029, 0030, and 0031 remain reserved and are not reused here.
    Any other origin remains rejected as untrusted.
 2. A manifest with `provenance.origin == "aosp-ci-mirror"` must carry non-empty `aosp_build_id` containing digits only, non-empty `aosp_target`, an HTTPS `upstream_url`, and an HTTPS `kernel_source` reference to the published GPL-2.0 kernel source; `ci_branch` is optional.
    Missing or invalid mirror provenance is rejected with named errors, and non-HTTPS provenance URLs are rejected.
-3. Mirror images are standard vendor image `.zip` archives stored flat in the Cloudflare R2 bucket behind the existing `DEFAULT_CHANNEL_V2_MANIFEST_URL`.
+3. Mirror images are standard vendor image `.zip` archives stored as GitHub Release assets in `rakamhndra/serapis-images` behind the existing `DEFAULT_CHANNEL_V2_MANIFEST_URL`.
    The manifest remains schema version 2 with an HTTPS archive `url`, 64-character SHA-256 digest, and positive `size`.
-   No 7-Zip packaging, R2 upload, or automatic `gpt.raw` assembly is part of this contract change.
+   No 7-Zip packaging, release-asset upload, or automatic `gpt.raw` assembly is part of this contract change.
 4. Manifest fetch HTTP 403 and 404 map to named unavailable errors, and image download HTTP 403 and 404 keep `HttpStatus` cleanup of partial files while mapping to an honest `Image unavailable` label.
    Manifest unavailability maps to `Channel unavailable`.
    Existing HTTPS transport via system `curl` with argv only, Range resume on 206, restart on 200, and 4xx `.part` cleanup stay unchanged.

@@ -12,6 +12,10 @@ is stable yet, and `-alpha` marks a build that runs but is not supported.
 
 - **AOSP CI mirror channel (ADR-0038):** Channel v2 accepts `aosp-ci-mirror` alongside `self-built-aosp` with mirror provenance validation, maps manifest and image HTTP 403/404 to `Channel unavailable` and `Image unavailable`, and adds mirror provenance flags and eligibility checks in `tools/m1` ([ADR-0038](docs/adr/0038-aosp-ci-mirror-vendor-zip-channel.md)).
 
+### Changed
+
+- **Channel v2 default endpoint:** `DEFAULT_CHANNEL_V2_MANIFEST_URL` now points to GitHub Releases at `https://github.com/rakamhndra/serapis-images/releases/latest/download/channel-v2.json`, replacing the Cloudflare R2 plan because R2 requires an international payment card.
+
 ## 0.4.0-alpha - 2026-12-23
 
 Published on 2026-12-23 as the latest Windows x64 pre-release ([v0.4.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.4.0-alpha), tag `f67dbc3`, commit `6a52093`).

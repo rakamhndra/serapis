@@ -42,7 +42,7 @@ fn valid_mirror_json() -> String {
             "upstream_url": "https://ci.android.com/builds/submitted/16968706/aosp_x86_64-trunk_staging-userdebug/latest/super.img",
             "kernel_source": "https://android.googlesource.com/kernel/common/+/refs/tags/android16-6.12-2026-11"
         },
-        "url": "https://releases.serapis.dev/serapis/images/image.zip",
+        "url": "https://github.com/rakamhndra/serapis-images/releases/download/aosp-16968706/aosp_cf_x86_64_only_phone-img-16968706.zip",
         "sha256": "b".repeat(64),
         "size": 1234
     })
@@ -51,9 +51,13 @@ fn valid_mirror_json() -> String {
 
 #[test]
 fn default_channel_v2_manifest_url_is_a_stable_https_endpoint() {
+    assert_eq!(
+        DEFAULT_CHANNEL_V2_MANIFEST_URL,
+        "https://github.com/rakamhndra/serapis-images/releases/latest/download/channel-v2.json"
+    );
     assert!(DEFAULT_CHANNEL_V2_MANIFEST_URL.starts_with("https://"));
     assert!(!DEFAULT_CHANNEL_V2_MANIFEST_URL.contains("pub-test"));
-    assert!(DEFAULT_CHANNEL_V2_MANIFEST_URL.ends_with("/serapis/channel-v2.json"));
+    assert!(DEFAULT_CHANNEL_V2_MANIFEST_URL.ends_with("/channel-v2.json"));
     assert!(!DEFAULT_CHANNEL_V2_MANIFEST_URL.contains(char::is_whitespace));
 }
 
