@@ -16,6 +16,7 @@ pub mod log_buffer;
 pub mod native;
 pub mod phone_setup;
 pub mod phone_tools;
+pub mod scrcpy_runner;
 pub mod shortcuts;
 pub mod single_instance;
 pub mod tasks;

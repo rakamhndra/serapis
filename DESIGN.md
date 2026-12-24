@@ -159,7 +159,9 @@ The Stitch mockups express two M3 Expressive primitives with pure `egui::Painter
 
 - **Eight-sided cookie status badge:** `theme::cookie_points` and `theme::paint_cookie_badge` sample the Stitch path into a rounded eight-sided cookie; the hero and Setup cards use it as their status mark at 56 px and 48 px footprints.
 - **Scalloped badge geometry:** `theme::scallop_circles` and `theme::paint_scalloped_badge` remain available as the overlapping-circle eight-lobe silhouette for larger expressive marks and tests.
-- **Linear and wavy progress indicators:** `theme::wave_points` and `theme::paint_wavy_progress` plus `ui_components::segmented_progress` and `ui_components::wavy_progress` draw real storage breakdown segments and honest determinate or indeterminate image-check waves; the launcher never renders a fake percentage.
+- **Linear and wavy progress indicators:** `theme::wave_points` and `theme::paint_wavy_progress` plus `ui_components::segmented_progress` and `ui_components::wavy_progress` draw real storage breakdown segments and honest determinate or indeterminate image-check waves with rounded caps; the launcher never renders a fake percentage.
+- **Loading indicator:** app loading, ADB busy, audio checking, and phone tool probing reuse the same indeterminate wavy loading indicator instead of static loading text; the determinate fill uses the official slow spatial spring with clamped `dt`, and the indeterminate band tracks absolute frame time with a pulsing M3 wavy segment so it stays smooth independent of frame pacing.
+- **Alert dialog:** action failures open a centered Material 3 AlertDialog (`CORNER_EXTRA_LARGE`, `surface_container_high`, title large, scrollable selectable body, `Copy` and `OK` actions, Escape dismissal) over a subtle scrim; transient success and status updates are not rendered as inline text in the launcher UI, while errors are logged through the shell log buffer when logging is enabled.
 
 ## Typography
 
@@ -193,7 +195,20 @@ Line height is documented for layout intent; `egui` draws font metrics and must 
 
 ## Motion
 
-Motion follows Material 3 Expressive motion tokens: `short3` 150 ms for compact hover and press feedback, and `short4` 200 ms for selection, focus, switch, and slider state changes, both using emphasized easing `cubic-bezier(0.2, 0, 0, 1)` as a time-based curve in `theme.rs`; do not add a hand-rolled spring physics engine.
+Interactive motion uses the official Material 3 Expressive motion scheme springs from <https://m3.material.io/styles/motion/overview/how-it-works>, with stiffness and damping ratio values verified verbatim against the Material 3 `ExpressiveMotionTokens` table (`https://github.com/androidx/androidx/blob/androidx-main/compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/tokens/ExpressiveMotionTokens.kt`).
+No custom cubic-bezier curves or ad-hoc timing curves are used.
+
+| Token | Spring | Stiffness | Damping ratio | Use |
+|---|---|---:|---:|---|
+| `MOTION_SPATIAL_FAST` | fast spatial | 800 | 0.6 | compact position feedback |
+| `MOTION_SPATIAL_DEFAULT` | default spatial | 380 | 0.8 | tabs, switches, selection, and dialogs |
+| `MOTION_SPATIAL_SLOW` | slow spatial | 200 | 0.8 | wavy progress and larger positional changes |
+| `MOTION_EFFECTS_FAST` | fast effects | 3800 | 1.0 | hover, press, and focus color or border changes |
+| `MOTION_EFFECTS_DEFAULT` | default effects | 1600 | 1.0 | dialog scrim and default non-spatial changes |
+| `MOTION_EFFECTS_SLOW` | slow effects | 800 | 1.0 | slower non-spatial color transitions |
+
+`theme::spring_step` solves the damped spring analytically with `dt` clamped to `0..=0.05` seconds, and it bounds normalized values to `-0.5..=1.5` while snapping to the target when position error is at most `0.001` and velocity is at most `0.01`.
+`theme::animate_spring`, `theme::animate_spring_with_initial`, and `theme::spring_value` keep spring state in egui temp data, and `ui_components::animate_state` plus `wavy_progress` use only these official tokens.
 Material state layers use the M3 opacities: hover 0.08, focus 0.12, and pressed 0.12, matching the `material-web` v0.192 slider and state tokens.
 Animate only the property that explains the state change: color, opacity, position, or size.
 Never pulse or loop decoration; indeterminate progress is the only repeating indicator.

@@ -1,6 +1,11 @@
 use eframe::egui::{Color32, Context, FontFamily, TextStyle, Vec2};
 
-use serapis_shell::theme::{self, DARK, LIGHT};
+use serapis_shell::theme::{
+    self, DARK, LIGHT, MOTION_EFFECTS_DEFAULT, MOTION_EFFECTS_FAST, MOTION_EFFECTS_SLOW,
+    MOTION_SPATIAL_DEFAULT, MOTION_SPATIAL_FAST, MOTION_SPATIAL_SLOW, MotionSpring, SpringState,
+    spring_step,
+};
+use serapis_shell::ui_components;
 
 fn assert_pairs(name: &str, pairs: &[(&str, Color32, Color32)]) {
     for (pair, foreground, background) in pairs {
@@ -368,6 +373,135 @@ fn visuals_expose_readable_roles_focus_strokes_and_corners() {
 }
 
 #[test]
+fn expressive_motion_spring_tokens_match_material_3() {
+    assert_eq!(
+        MOTION_SPATIAL_FAST,
+        MotionSpring {
+            stiffness: 800.0,
+            damping_ratio: 0.6,
+        }
+    );
+    assert_eq!(
+        MOTION_SPATIAL_DEFAULT,
+        MotionSpring {
+            stiffness: 380.0,
+            damping_ratio: 0.8,
+        }
+    );
+    assert_eq!(
+        MOTION_SPATIAL_SLOW,
+        MotionSpring {
+            stiffness: 200.0,
+            damping_ratio: 0.8,
+        }
+    );
+    assert_eq!(
+        MOTION_EFFECTS_FAST,
+        MotionSpring {
+            stiffness: 3800.0,
+            damping_ratio: 1.0,
+        }
+    );
+    assert_eq!(
+        MOTION_EFFECTS_DEFAULT,
+        MotionSpring {
+            stiffness: 1600.0,
+            damping_ratio: 1.0,
+        }
+    );
+    assert_eq!(
+        MOTION_EFFECTS_SLOW,
+        MotionSpring {
+            stiffness: 800.0,
+            damping_ratio: 1.0,
+        }
+    );
+}
+
+#[test]
+fn damped_spring_steps_stay_finite_bounded_and_converge() {
+    for spring in [
+        MOTION_SPATIAL_FAST,
+        MOTION_SPATIAL_DEFAULT,
+        MOTION_SPATIAL_SLOW,
+        MOTION_EFFECTS_FAST,
+        MOTION_EFFECTS_DEFAULT,
+        MOTION_EFFECTS_SLOW,
+    ] {
+        let mut state = SpringState::new(0.0);
+        for _ in 0..600 {
+            let value = spring_step(&mut state, 1.0, spring, 1.0 / 60.0);
+            assert!(value.is_finite(), "{spring:?}: {value}");
+            assert!(
+                (theme::MOTION_VALUE_MIN..=theme::MOTION_VALUE_MAX).contains(&value),
+                "{spring:?}: {value}"
+            );
+        }
+        assert!(
+            (state.value - 1.0).abs() < 0.002,
+            "{spring:?} did not converge: {state:?}"
+        );
+        assert!(
+            state.velocity.abs() < 0.02,
+            "{spring:?} kept velocity: {state:?}"
+        );
+        assert!(state.is_settled(1.0), "{spring:?}: {state:?}");
+    }
+}
+
+#[test]
+fn critically_damped_effects_springs_do_not_overshoot() {
+    for spring in [
+        MOTION_EFFECTS_FAST,
+        MOTION_EFFECTS_DEFAULT,
+        MOTION_EFFECTS_SLOW,
+    ] {
+        let mut state = SpringState::new(0.0);
+        for _ in 0..300 {
+            let value = spring_step(&mut state, 1.0, spring, 1.0 / 120.0);
+            assert!(value <= 1.0 + 0.0001, "{spring:?} overshot to {value}");
+            assert!(value >= 0.0, "{spring:?} undershot to {value}");
+        }
+    }
+}
+
+#[test]
+fn spring_step_clamps_large_and_invalid_dt() {
+    let mut state = SpringState::new(0.0);
+    let large = spring_step(&mut state, 1.0, MOTION_SPATIAL_DEFAULT, 10.0);
+    assert!(large.is_finite());
+    assert!((0.0..=theme::MOTION_VALUE_MAX).contains(&large));
+
+    let mut state = SpringState::new(0.0);
+    assert_eq!(
+        spring_step(&mut state, 1.0, MOTION_SPATIAL_FAST, f32::NAN),
+        0.0
+    );
+    let mut state = SpringState::new(0.0);
+    for _ in 0..40 {
+        let value = spring_step(&mut state, 1.0, MOTION_EFFECTS_FAST, 10.0);
+        assert!(value.is_finite());
+    }
+    assert!(state.is_settled(1.0), "{state:?}");
+}
+
+#[test]
+fn motion_spring_effective_duration_is_bounded() {
+    for spring in [
+        MOTION_SPATIAL_FAST,
+        MOTION_SPATIAL_DEFAULT,
+        MOTION_SPATIAL_SLOW,
+        MOTION_EFFECTS_FAST,
+        MOTION_EFFECTS_DEFAULT,
+        MOTION_EFFECTS_SLOW,
+    ] {
+        let duration = theme::spring_effective_duration(spring);
+        assert!(duration.is_finite(), "{spring:?}");
+        assert!((0.02..=0.5).contains(&duration), "{spring:?}: {duration}");
+    }
+}
+
+#[test]
 fn apply_installs_theme_and_preserves_monospace() {
     let ctx = Context::default();
     assert!(
@@ -389,6 +523,23 @@ fn apply_installs_theme_and_preserves_monospace() {
         ctx.style().text_styles.contains_key(&TextStyle::Monospace),
         "the theme must not drop the default monospace style"
     );
+}
+
+#[test]
+fn loading_indicator_renders_animating_shapes_in_both_themes() {
+    for (scheme, dark) in [(&LIGHT, false), (&DARK, true)] {
+        let ctx = Context::default();
+        theme::install_fonts(&ctx);
+        theme::apply(&ctx, dark);
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                let rect = ui_components::loading_indicator(ui, scheme);
+                assert!(rect.width() > 100.0, "{rect:?}");
+                assert!(rect.height() > 0.0, "{rect:?}");
+            });
+        });
+        assert!(!output.shapes.is_empty());
+    }
 }
 
 #[test]

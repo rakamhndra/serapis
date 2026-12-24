@@ -76,7 +76,6 @@ Closing `serapis-shell.exe` leaves the guest session running; use **Stop** in th
 
 To open the shell directly, run `.\serapis-shell.exe --data-dir .\data` (optionally with `--launch com.android.settings`).
 The guest's capped crosvm stderr log is `<data-dir>\crosvm.err.log` (8 MiB cap), with the previous run rotated to `<data-dir>\crosvm.err.log.1`.
-The manual package-name and Screenshot controls remain under the collapsed **Developer** section.
 
 ## 4. Use the apps
 

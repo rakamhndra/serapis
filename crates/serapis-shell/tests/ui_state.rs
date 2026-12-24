@@ -1,6 +1,9 @@
+use serapis_shell::adb_client::PhoneApp;
 use serapis_shell::brand;
 use serapis_shell::launcher_settings::LauncherMode;
-use serapis_shell::launcher_ui::{LauncherTab, LauncherView, UI_LABELS};
+use serapis_shell::launcher_ui::{
+    LauncherTab, LauncherView, UI_LABELS, app_matches_query, filter_aosp_apps, filter_phone_apps,
+};
 
 #[test]
 fn launcher_navigation_defaults_to_home() {
@@ -17,7 +20,7 @@ fn launcher_navigation_defaults_to_home() {
     assert!(!view.image_confirm);
     assert!(view.adb_status.is_none());
     assert!(view.scrcpy_status.is_none());
-    assert_eq!(view.active_windows, 0);
+    assert_eq!(view.active_phone_windows.len(), 0);
 }
 
 #[test]
@@ -65,9 +68,6 @@ fn launcher_registers_landscape_bento_labels() {
         "Wired",
         "Volume",
         "Volume failed",
-        "Developer",
-        "Package",
-        "Screenshot",
         "No active windows",
         "Setup Phone Tools",
         "Locate folder",
@@ -75,8 +75,6 @@ fn launcher_registers_landscape_bento_labels() {
         "Setup AOSP",
         "Import image",
         "Partial image",
-        "Channel URL needed",
-        "Channel manifest URL",
         "Downloading...",
         "Importing...",
         "Download cancelled",
@@ -87,9 +85,6 @@ fn launcher_registers_landscape_bento_labels() {
         "Phone tools ready",
         "Phone tools failed",
         "Image imported",
-        "URL saved",
-        "URL cleared",
-        "Invalid URL",
         "Unsafe archive",
         "Extract failed",
         "Verification failed",
@@ -109,6 +104,126 @@ fn launcher_registers_landscape_bento_labels() {
     ] {
         assert!(UI_LABELS.contains(&label), "missing {label}");
     }
+}
+
+#[test]
+fn removed_channel_url_and_appearance_chip_labels_are_gone() {
+    for removed in [
+        "M3 Expressive",
+        "Channel URL needed",
+        "Channel manifest URL",
+        "URL saved",
+        "URL cleared",
+        "Invalid URL",
+    ] {
+        assert!(
+            !UI_LABELS.contains(&removed),
+            "removed label is still registered: {removed}"
+        );
+    }
+}
+
+#[test]
+fn launcher_labels_are_unique() {
+    let mut sorted = UI_LABELS.to_vec();
+    sorted.sort_unstable();
+    let original = sorted.len();
+    sorted.dedup();
+    assert_eq!(sorted.len(), original, "UI_LABELS contains duplicates");
+}
+
+#[test]
+fn error_dialog_opens_copies_dismisses_and_closes_on_escape() {
+    let mut view = LauncherView::default();
+    assert!(view.error_dialog_copy_text().is_none());
+
+    view.open_error_dialog(
+        "Action failed",
+        "no session config at <data-dir>. Run serapis init first.",
+    );
+    assert_eq!(
+        view.error_dialog
+            .as_ref()
+            .map(|dialog| dialog.title.as_str()),
+        Some("Action failed")
+    );
+    assert_eq!(
+        view.error_dialog_copy_text().as_deref(),
+        Some("no session config at <data-dir>. Run serapis init first.")
+    );
+
+    assert!(!view.handle_error_dialog_escape(false));
+    assert!(view.error_dialog.is_some());
+    assert!(view.handle_error_dialog_escape(true));
+    assert!(view.error_dialog.is_none());
+    assert!(!view.handle_error_dialog_escape(true));
+
+    view.open_error_dialog("Session missing", "body text");
+    view.dismiss_error_dialog();
+    assert!(view.error_dialog.is_none());
+    assert!(view.error_dialog_copy_text().is_none());
+}
+
+#[test]
+fn queued_error_dialogs_are_preserved_and_deduplicated() {
+    let mut view = LauncherView::default();
+    view.open_error_dialog("Action failed", "first");
+    view.open_error_dialog("Action failed", "second");
+    view.open_error_dialog("Action failed", "first");
+    assert_eq!(view.error_dialog_copy_text().as_deref(), Some("first"));
+    view.dismiss_error_dialog();
+    assert_eq!(view.error_dialog_copy_text().as_deref(), Some("second"));
+    view.dismiss_error_dialog();
+    assert!(view.error_dialog.is_none());
+}
+
+#[test]
+fn app_search_matches_label_and_package_case_insensitively() {
+    assert!(app_matches_query("Settings", "com.android.settings", ""));
+    assert!(app_matches_query("Settings", "com.android.settings", "  "));
+    assert!(app_matches_query("Settings", "com.android.settings", "SET"));
+    assert!(app_matches_query(
+        "Settings",
+        "com.android.settings",
+        "android.set"
+    ));
+    assert!(!app_matches_query(
+        "Settings",
+        "com.android.settings",
+        "termux"
+    ));
+
+    let apps = vec!["com.android.settings".to_owned(), "org.termux".to_owned()];
+    assert_eq!(
+        filter_aosp_apps(&apps, "   "),
+        vec!["com.android.settings", "org.termux"],
+        "an empty query returns every installed app"
+    );
+    assert_eq!(filter_aosp_apps(&apps, "TERM"), vec!["org.termux"]);
+    assert_eq!(
+        filter_aosp_apps(&apps, "Android"),
+        vec!["com.android.settings"]
+    );
+    assert!(filter_aosp_apps(&apps, "missing").is_empty());
+
+    let phone = vec![
+        PhoneApp {
+            package: "com.example.notes".to_owned(),
+            label: "Notes".to_owned(),
+        },
+        PhoneApp {
+            package: "org.termux".to_owned(),
+            label: "Termux".to_owned(),
+        },
+    ];
+    assert_eq!(filter_phone_apps(&phone, "").len(), 2);
+    assert_eq!(
+        filter_phone_apps(&phone, "note")[0].package,
+        "com.example.notes"
+    );
+    assert_eq!(filter_phone_apps(&phone, "TERMUX")[0].package, "org.termux");
+    assert_eq!(filter_phone_apps(&phone, "example")[0].label, "Notes");
+    assert!(filter_phone_apps(&phone, "missing").is_empty());
 }
 
 #[test]

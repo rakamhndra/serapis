@@ -7,6 +7,7 @@ mod phone_tools_ui;
 mod settings;
 mod setup;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use crate::launcher::{LauncherBusy, LauncherPhase, PreflightSummary, action_avai
 use crate::launcher_settings::LauncherMode;
 use crate::phone_setup::{PhoneToolsProgress, progress_percent};
 use crate::phone_tools::ToolStatus;
+use crate::scrcpy_runner::ScrcpyWindowInfo;
 use crate::theme;
 use crate::ui_components::{self, ActionButton};
 
@@ -40,19 +42,16 @@ pub const UI_LABELS: &[&str] = &[
     "Booting",
     "Ready",
     "Error",
-    "No session",
-    "PID",
     "Profile",
     "Installed apps",
     "Refresh apps",
+    "Search apps",
+    "Search phone apps",
+    "No matches",
     "Start session",
     "Loading...",
     "No apps",
     "Launch",
-    "Screenshot",
-    "Package",
-    "Package name",
-    "Developer",
     "Not loaded",
     "Not available",
     "Preflight",
@@ -73,8 +72,15 @@ pub const UI_LABELS: &[&str] = &[
     "Audio",
     "Volume",
     "Volume failed",
+    "Active windows",
+    "No active windows",
+    "Close",
+    "Window launched",
+    "Window closed",
     "APK",
     "APK path",
+    "Browse",
+    "APK selected",
     "Install APK",
     "Session required",
     "Session ready",
@@ -83,7 +89,6 @@ pub const UI_LABELS: &[&str] = &[
     "APK queued",
     "Device mode",
     "Appearance",
-    "M3 Expressive",
     "Dark theme",
     "Light theme",
     "Show logs",
@@ -115,8 +120,6 @@ pub const UI_LABELS: &[&str] = &[
     "Apps pending",
     "Pairing pending",
     "APK install pending",
-    "Active windows",
-    "No active windows",
     "ADB",
     "ADB connection",
     "Wireless IP:port",
@@ -181,6 +184,9 @@ pub const UI_LABELS: &[&str] = &[
     "Hide",
     "Copy",
     "Clear",
+    "OK",
+    "Action failed",
+    "Session missing",
     "No logs yet",
     "Toggle theme",
     "Setup Phone Tools",
@@ -195,8 +201,6 @@ pub const UI_LABELS: &[&str] = &[
     "Phone tools failed",
     "Setup AOSP",
     "Import image",
-    "Channel URL needed",
-    "Channel manifest URL",
     "Downloading...",
     "Importing...",
     "Download cancelled",
@@ -206,9 +210,6 @@ pub const UI_LABELS: &[&str] = &[
     "SHA-256 mismatch",
     "Phone tools ready",
     "Image imported",
-    "URL saved",
-    "URL cleared",
-    "Invalid URL",
     "Unsafe archive",
     "Extract failed",
     "Verification failed",
@@ -305,18 +306,27 @@ pub enum LauncherIntent {
     CollectDiagnostics,
     OpenDataFolder,
     RecheckPreflight,
-    RefreshStatus,
     RefreshApps,
     RefreshPhoneApps,
     RefreshAdbDevices,
     ConnectPhone(String),
-    PairPhone { host_port: String, code: String },
+    PairPhone {
+        host_port: String,
+        code: String,
+    },
     DisconnectPhone(String),
     SelectAdbDevice(String),
     SetAdbConnectionMode(AdbConnectionMode),
     SetAudioVolume(u8),
     InstallApk(PathBuf),
     LaunchApp(String),
+    LaunchPhoneApp {
+        serial: String,
+        package: String,
+        label: String,
+    },
+    ClosePhoneWindow(u64),
+    BrowseApk,
     ToggleTheme,
     CopyLogs,
     ClearLogs,
@@ -332,7 +342,94 @@ pub enum LauncherIntent {
     SetupAospImage,
     CancelImageTransfer,
     ImportImage,
-    SetChannelManifestUrl(String),
+}
+
+const ERROR_DIALOG_QUEUE_LIMIT: usize = 8;
+
+/// One dismissible Material 3 AlertDialog error message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorDialog {
+    pub title: String,
+    pub message: String,
+}
+
+impl ErrorDialog {
+    /// Build an error dialog with a concise title and selectable body text.
+    pub fn new(title: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            message: message.into(),
+        }
+    }
+
+    /// Text placed on the clipboard by the dialog Copy action.
+    pub fn copy_text(&self) -> String {
+        self.message.clone()
+    }
+}
+
+/// Outcome of one frame of the Material 3 error dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorDialogAction {
+    Copy(String),
+    Dismiss,
+}
+
+/// Case-insensitive live app search across display label and package name.
+///
+/// An empty or whitespace-only query matches every app.
+pub fn app_matches_query(label: &str, package: &str, query: &str) -> bool {
+    let needle = query.trim().to_lowercase();
+    matches_needle(label, package, &needle)
+}
+
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let haystack_bytes = haystack.as_bytes();
+        let needle = needle_lower.as_bytes();
+        if needle.len() > haystack_bytes.len() {
+            return false;
+        }
+        return haystack_bytes.windows(needle.len()).any(|window| {
+            window
+                .iter()
+                .zip(needle)
+                .all(|(left, right)| left.to_ascii_lowercase() == *right)
+        });
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+fn matches_needle(label: &str, package: &str, needle_lower: &str) -> bool {
+    needle_lower.is_empty()
+        || contains_ignore_case(label, needle_lower)
+        || contains_ignore_case(package, needle_lower)
+}
+
+/// Filter installed AOSP packages by their display label or package name.
+pub fn filter_aosp_apps<'a>(apps: &'a [String], query: &str) -> Vec<&'a str> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return apps.iter().map(String::as_str).collect();
+    }
+    apps.iter()
+        .map(String::as_str)
+        .filter(|package| matches_needle(&display_app_label(package), package, &needle))
+        .collect()
+}
+
+/// Filter phone apps by their display label or package name.
+pub fn filter_phone_apps<'a>(apps: &'a [PhoneApp], query: &str) -> Vec<&'a PhoneApp> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return apps.iter().collect();
+    }
+    apps.iter()
+        .filter(|app| matches_needle(&app.label, &app.package, &needle))
+        .collect()
 }
 
 /// Everything the launcher panel draws, owned by the shell app.
@@ -362,7 +459,7 @@ pub struct LauncherView {
     pub data_dir_label: String,
     pub adb_status: Option<ToolStatus>,
     pub scrcpy_status: Option<ToolStatus>,
-    pub active_windows: usize,
+    pub active_phone_windows: Vec<ScrcpyWindowInfo>,
     pub adb_host_port_input: String,
     pub adb_pairing_code_input: String,
     pub adb_devices: Vec<AdbDevice>,
@@ -381,9 +478,12 @@ pub struct LauncherView {
     pub phone_tools_progress: Option<PhoneToolsProgress>,
     pub phone_tools_error: Option<String>,
     pub image_transfer: Option<ImageTransferProgress>,
-    pub channel_manifest_url_input: String,
     pub channel_error: Option<String>,
     pub image_import_error: Option<String>,
+    pub error_dialog: Option<ErrorDialog>,
+    error_dialog_queue: VecDeque<ErrorDialog>,
+    pub app_search_input: String,
+    pub phone_app_search_input: String,
     logs_generation: u64,
     logs_text: String,
     logs_rich: Option<Arc<RichText>>,
@@ -417,7 +517,7 @@ impl Default for LauncherView {
             data_dir_label: String::new(),
             adb_status: None,
             scrcpy_status: None,
-            active_windows: 0,
+            active_phone_windows: Vec::new(),
             adb_host_port_input: String::new(),
             adb_pairing_code_input: String::new(),
             adb_devices: Vec::new(),
@@ -436,9 +536,12 @@ impl Default for LauncherView {
             phone_tools_progress: None,
             phone_tools_error: None,
             image_transfer: None,
-            channel_manifest_url_input: String::new(),
             channel_error: None,
             image_import_error: None,
+            error_dialog: None,
+            error_dialog_queue: VecDeque::new(),
+            app_search_input: String::new(),
+            phone_app_search_input: String::new(),
             logs_generation: 0,
             logs_text: String::new(),
             logs_rich: None,
@@ -466,6 +569,142 @@ impl LauncherView {
         self.selected_adb_device()
             .filter(|device| device.is_connected())
     }
+
+    /// Whether the cached scrcpy probe is ready to spawn virtual-display windows.
+    pub fn scrcpy_ready(&self) -> bool {
+        matches!(self.scrcpy_status.as_ref(), Some(ToolStatus::Ready { .. }))
+    }
+
+    /// Open a dismissible Material 3 error dialog for an action failure.
+    pub fn open_error_dialog(&mut self, title: impl Into<String>, message: impl Into<String>) {
+        let dialog = ErrorDialog::new(title, message);
+        if self.error_dialog.as_ref() == Some(&dialog) || self.error_dialog_queue.contains(&dialog)
+        {
+            return;
+        }
+        if self.error_dialog.is_some() {
+            if self.error_dialog_queue.len() >= ERROR_DIALOG_QUEUE_LIMIT
+                && let Some(dropped) = self.error_dialog_queue.pop_front()
+            {
+                crate::shell_log!("error dialog queue full; dropped older {}", dropped.title);
+            }
+            self.error_dialog_queue.push_back(dialog);
+        } else {
+            self.error_dialog = Some(dialog);
+        }
+    }
+
+    /// Copyable body text for the open error dialog.
+    pub fn error_dialog_copy_text(&self) -> Option<String> {
+        self.error_dialog.as_ref().map(ErrorDialog::copy_text)
+    }
+
+    /// Dismiss the open error dialog and show the next queued failure, if any.
+    pub fn dismiss_error_dialog(&mut self) {
+        self.error_dialog = self.error_dialog_queue.pop_front();
+    }
+
+    /// Dismiss the error dialog when Escape is pressed; returns whether it closed.
+    pub fn handle_error_dialog_escape(&mut self, escape_pressed: bool) -> bool {
+        if escape_pressed && self.error_dialog.is_some() {
+            self.dismiss_error_dialog();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Draw the centered Material 3 AlertDialog over a subtle scrim and return any action.
+pub fn error_dialog(ctx: &egui::Context, view: &mut LauncherView) -> Option<ErrorDialogAction> {
+    view.error_dialog.as_ref()?;
+    let spring_id = egui::Id::new("serapis_error_dialog_spring");
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        theme::forget_spring(ctx, spring_id);
+        return Some(ErrorDialogAction::Dismiss);
+    }
+    let dialog = view.error_dialog.as_ref()?;
+    let dark = view.dark;
+    let roles = theme::roles(dark);
+    let screen = ctx.screen_rect();
+    let open_t = theme::animate_spring_with_initial(
+        ctx,
+        spring_id,
+        true,
+        theme::MOTION_SPATIAL_DEFAULT,
+        0.0,
+    )
+    .clamp(0.0, 1.0);
+    let alpha = (0.45 * open_t * 255.0).round().clamp(0.0, 255.0) as u8;
+    egui::Area::new(egui::Id::new("serapis_error_dialog_scrim"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter().rect_filled(
+                rect,
+                egui::CornerRadius::ZERO,
+                egui::Color32::from_rgba_unmultiplied(0, 0, 0, alpha),
+            );
+        });
+    let width = (screen.width() * 0.9).clamp(280.0, 480.0);
+    let offset = egui::Vec2::new(0.0, (1.0 - open_t) * 12.0);
+    let mut action = None;
+    egui::Area::new(egui::Id::new("serapis_error_dialog"))
+        .order(egui::Order::Tooltip)
+        .anchor(egui::Align2::CENTER_CENTER, offset)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(roles.surface_container_high)
+                .corner_radius(theme::corner(theme::CORNER_EXTRA_LARGE))
+                .stroke(egui::Stroke::new(1.0_f32, roles.outline_variant))
+                .inner_margin(egui::Margin::same(24))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.label(
+                        RichText::new(&dialog.title)
+                            .font(theme::font_title_lg())
+                            .color(roles.on_surface),
+                    );
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&dialog.message)
+                                        .font(theme::font_body_md())
+                                        .color(roles.on_surface_variant),
+                                )
+                                .selectable(true)
+                                .wrap(),
+                            );
+                        });
+                    ui.add_space(8.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if ui_components::ActionButton::primary("OK")
+                            .height(34.0)
+                            .padding_x(16.0)
+                            .show(ui, true, dark, roles)
+                        {
+                            action = Some(ErrorDialogAction::Dismiss);
+                        }
+                        if ui_components::ActionButton::tonal("Copy")
+                            .height(34.0)
+                            .padding_x(14.0)
+                            .show(ui, true, dark, roles)
+                        {
+                            action = Some(ErrorDialogAction::Copy(dialog.copy_text()));
+                        }
+                    });
+                });
+        });
+    if matches!(action, Some(ErrorDialogAction::Dismiss)) {
+        theme::forget_spring(ctx, spring_id);
+    }
+    action
 }
 
 /// Draw the top navigation bar: pill tabs plus theme button, or the setup version chip.
@@ -506,23 +745,14 @@ pub fn top_navigation(ui: &mut Ui, view: &mut LauncherView) -> Vec<LauncherInten
 }
 
 /// Draw the launcher panel and return the requested actions without performing I/O.
-pub fn show(ui: &mut Ui, view: &mut LauncherView, message: &str) -> Vec<LauncherIntent> {
+pub fn show(ui: &mut Ui, view: &mut LauncherView) -> Vec<LauncherIntent> {
     let roles = theme::roles(view.dark);
     let availability = action_availability(view.phase, view.pid.is_some(), &view.busy);
     let mut intents = Vec::new();
 
     if view.setup_active {
-        setup::setup_view(ui, view, message, roles, &mut intents);
+        setup::setup_view(ui, view, roles, &mut intents);
         return intents;
-    }
-
-    if !message.is_empty() {
-        ui.label(
-            RichText::new(message)
-                .font(theme::font_body_md())
-                .color(roles.on_surface_variant),
-        );
-        ui.add_space(theme::SPACE[2]);
     }
 
     match view.tab {
@@ -553,7 +783,7 @@ pub(super) fn split_widths(ui: &Ui, left_fraction: f32) -> (f32, f32, f32) {
     (left, gap, right)
 }
 
-pub(super) fn display_app_label(package: &str) -> String {
+pub fn display_app_label(package: &str) -> String {
     let tail = package.rsplit('.').next().unwrap_or(package);
     let mut chars = tail.chars();
     match chars.next() {

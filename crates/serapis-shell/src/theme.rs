@@ -125,30 +125,270 @@ pub const DARK: Roles = Roles {
     on_error_container: rgb(0xFFDAD6),
 };
 
-/// Material 3 motion duration short3 (150 ms) for compact state changes.
-pub const MOTION_SHORT3: f32 = 0.15;
-/// Material 3 motion duration short4 (200 ms) for selection and container changes.
-pub const MOTION_SHORT4: f32 = 0.2;
-
-fn bezier_component(t: f32, p1: f32, p2: f32) -> f32 {
-    let inverse = 1.0 - t;
-    3.0 * inverse * inverse * t * p1 + 3.0 * inverse * t * t * p2 + t * t * t
+/// Official Material 3 Expressive spring descriptor.
+///
+/// The stiffness and damping ratio values come verbatim from the Material 3 Expressive motion
+/// scheme tokens (`https://m3.material.io/styles/motion/overview/how-it-works`) as generated in
+/// `androidx.compose.material3.tokens.ExpressiveMotionTokens`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionSpring {
+    pub stiffness: f32,
+    pub damping_ratio: f32,
 }
 
-/// Material 3 emphasized easing, `cubic-bezier(0.2, 0, 0, 1)`.
-pub fn emphasized_ease(input: f32) -> f32 {
-    let x = input.clamp(0.0, 1.0);
-    let mut low = 0.0_f32;
-    let mut high = 1.0_f32;
-    for _ in 0..24 {
-        let mid = (low + high) * 0.5;
-        if bezier_component(mid, 0.2, 0.0) < x {
-            low = mid;
-        } else {
-            high = mid;
+/// Expressive fast spatial spring: stiffness 800, damping ratio 0.6.
+pub const MOTION_SPATIAL_FAST: MotionSpring = MotionSpring {
+    stiffness: 800.0,
+    damping_ratio: 0.6,
+};
+/// Expressive default spatial spring: stiffness 380, damping ratio 0.8.
+pub const MOTION_SPATIAL_DEFAULT: MotionSpring = MotionSpring {
+    stiffness: 380.0,
+    damping_ratio: 0.8,
+};
+/// Expressive slow spatial spring: stiffness 200, damping ratio 0.8.
+pub const MOTION_SPATIAL_SLOW: MotionSpring = MotionSpring {
+    stiffness: 200.0,
+    damping_ratio: 0.8,
+};
+/// Expressive fast effects spring: stiffness 3800, damping ratio 1.0.
+pub const MOTION_EFFECTS_FAST: MotionSpring = MotionSpring {
+    stiffness: 3800.0,
+    damping_ratio: 1.0,
+};
+/// Expressive default effects spring: stiffness 1600, damping ratio 1.0.
+pub const MOTION_EFFECTS_DEFAULT: MotionSpring = MotionSpring {
+    stiffness: 1600.0,
+    damping_ratio: 1.0,
+};
+/// Expressive slow effects spring: stiffness 800, damping ratio 1.0.
+pub const MOTION_EFFECTS_SLOW: MotionSpring = MotionSpring {
+    stiffness: 800.0,
+    damping_ratio: 1.0,
+};
+
+/// Largest integration step the spring interpolator accepts, in seconds.
+pub const MOTION_DT_MAX: f32 = 0.05;
+/// Position error at which a spring snaps to its target.
+pub const MOTION_POSITION_EPSILON: f32 = 0.001;
+/// Velocity magnitude at which a spring snaps to its target.
+pub const MOTION_VELOCITY_EPSILON: f32 = 0.01;
+/// Lower safety bound for a normalized spring value (allows expressive overshoot).
+pub const MOTION_VALUE_MIN: f32 = -0.5;
+/// Upper safety bound for a normalized spring value (allows expressive overshoot).
+pub const MOTION_VALUE_MAX: f32 = 1.5;
+
+/// Current position and velocity of one damped-spring interpolation.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SpringState {
+    pub value: f32,
+    pub velocity: f32,
+}
+
+impl SpringState {
+    /// A spring state starting at `value` with zero velocity.
+    pub const fn new(value: f32) -> Self {
+        Self {
+            value,
+            velocity: 0.0,
         }
     }
-    bezier_component((low + high) * 0.5, 0.0, 1.0).clamp(0.0, 1.0)
+
+    /// Whether the state is close enough to `target` to snap and stop animating.
+    pub fn is_settled(&self, target: f32) -> bool {
+        (self.value - target).abs() <= MOTION_POSITION_EPSILON
+            && self.velocity.abs() <= MOTION_VELOCITY_EPSILON
+    }
+}
+
+fn spring_step_underdamped(
+    state: &mut SpringState,
+    target: f32,
+    omega: f32,
+    damping: f32,
+    dt: f32,
+) {
+    let zeta_omega = damping * omega;
+    let omega_d = omega * (1.0 - damping * damping).max(0.0).sqrt();
+    let decay = (-zeta_omega * dt).exp();
+    let cos = (omega_d * dt).cos();
+    let sin = (omega_d * dt).sin();
+    let x = state.value - target;
+    let v = state.velocity;
+    let next_x = decay * (x * cos + ((v + zeta_omega * x) / omega_d) * sin);
+    let next_v = decay * (v * cos - ((omega * omega * x + zeta_omega * v) / omega_d) * sin);
+    state.value = (target + next_x).clamp(MOTION_VALUE_MIN, MOTION_VALUE_MAX);
+    state.velocity = next_v;
+}
+
+fn spring_step_critical(state: &mut SpringState, target: f32, omega: f32, dt: f32) {
+    let decay = (-omega * dt).exp();
+    let x = state.value - target;
+    let v = state.velocity;
+    let c = v + omega * x;
+    let next_x = decay * (x + c * dt);
+    let next_v = decay * (v - omega * c * dt);
+    state.value = (target + next_x).clamp(MOTION_VALUE_MIN, MOTION_VALUE_MAX);
+    state.velocity = next_v;
+}
+
+fn spring_step_overdamped(state: &mut SpringState, target: f32, omega: f32, damping: f32, dt: f32) {
+    let root = (damping * damping - 1.0).max(0.0).sqrt();
+    let r1 = -damping * omega + omega * root;
+    let r2 = -damping * omega - omega * root;
+    let denominator = r1 - r2;
+    let x = state.value - target;
+    let v = state.velocity;
+    let c1 = (v - r2 * x) / denominator;
+    let c2 = (r1 * x - v) / denominator;
+    let e1 = (r1 * dt).exp();
+    let e2 = (r2 * dt).exp();
+    state.value = (target + c1 * e1 + c2 * e2).clamp(MOTION_VALUE_MIN, MOTION_VALUE_MAX);
+    state.velocity = c1 * r1 * e1 + c2 * r2 * e2;
+}
+
+/// Advance one damped spring by a clamped `dt` with an exact analytical solution.
+///
+/// `dt` is clamped to `0.0..=MOTION_DT_MAX`, non-finite inputs are ignored safely, and the
+/// normalized value stays within `MOTION_VALUE_MIN..=MOTION_VALUE_MAX`.
+pub fn spring_step(state: &mut SpringState, target: f32, spring: MotionSpring, dt: f32) -> f32 {
+    let target = if target.is_finite() { target } else { 0.0 };
+    let stiffness = if spring.stiffness.is_finite() && spring.stiffness > 0.0 {
+        spring.stiffness
+    } else {
+        state.value = target;
+        state.velocity = 0.0;
+        return target;
+    };
+    let damping = if spring.damping_ratio.is_finite() {
+        spring.damping_ratio.max(0.0)
+    } else {
+        1.0
+    };
+    let dt = if dt.is_finite() {
+        dt.clamp(0.0, MOTION_DT_MAX)
+    } else {
+        0.0
+    };
+    if dt <= 0.0 {
+        return state.value;
+    }
+    let omega = stiffness.sqrt();
+    let critical_tolerance = 1.0e-4_f32;
+    if (damping - 1.0).abs() <= critical_tolerance {
+        spring_step_critical(state, target, omega, dt);
+    } else if damping < 1.0 {
+        let omega_d = omega * (1.0 - damping * damping).max(0.0).sqrt();
+        if omega_d <= f32::EPSILON {
+            spring_step_critical(state, target, omega, dt);
+        } else {
+            spring_step_underdamped(state, target, omega, damping, dt);
+        }
+    } else {
+        let root = (damping * damping - 1.0).max(0.0).sqrt();
+        let denominator = 2.0 * omega * root;
+        if !denominator.is_finite() || denominator <= f32::EPSILON {
+            spring_step_critical(state, target, omega, dt);
+        } else {
+            spring_step_overdamped(state, target, omega, damping, dt);
+        }
+    }
+    if state.is_settled(target) {
+        state.value = target;
+        state.velocity = 0.0;
+    }
+    if !state.value.is_finite() || !state.velocity.is_finite() {
+        state.value = target;
+        state.velocity = 0.0;
+    }
+    state.value
+}
+
+/// Approximate 2 percent settling time of one official spring, used for built-in egui timing.
+pub fn spring_effective_duration(spring: MotionSpring) -> f32 {
+    let stiffness = if spring.stiffness.is_finite() && spring.stiffness > 0.0 {
+        spring.stiffness
+    } else {
+        1.0
+    };
+    let damping = if spring.damping_ratio.is_finite() {
+        spring.damping_ratio.max(0.1)
+    } else {
+        1.0
+    };
+    (4.0 / (damping * stiffness.sqrt())).clamp(0.02, 0.5)
+}
+
+/// Animate a normalized `0..=1` value using one official spring, snapping cleanly at rest.
+pub fn spring_value_with_initial(
+    ctx: &Context,
+    id: eframe::egui::Id,
+    target: f32,
+    spring: MotionSpring,
+    initial: f32,
+) -> f32 {
+    let target = if target.is_finite() {
+        target.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let initial = if initial.is_finite() {
+        initial.clamp(0.0, 1.0)
+    } else {
+        target
+    };
+    let dt = ctx.input(|input| input.stable_dt);
+    let (value, settled) = ctx.data_mut(|data| {
+        let mut state = *data.get_temp_mut_or_insert_with(id, || SpringState::new(initial));
+        let value = spring_step(&mut state, target, spring, dt);
+        let settled = state.is_settled(target);
+        data.insert_temp(id, state);
+        (value, settled)
+    });
+    if !settled {
+        ctx.request_repaint();
+    }
+    value
+}
+
+/// Animate a normalized `0..=1` value from its current state to `target` using one official spring.
+pub fn spring_value(ctx: &Context, id: eframe::egui::Id, target: f32, spring: MotionSpring) -> f32 {
+    let target = if target.is_finite() {
+        target.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    spring_value_with_initial(ctx, id, target, spring, target)
+}
+
+/// Animate a boolean state with one official M3 Expressive spring.
+pub fn animate_spring(
+    ctx: &Context,
+    id: eframe::egui::Id,
+    target: bool,
+    spring: MotionSpring,
+) -> f32 {
+    let target_value = if target { 1.0 } else { 0.0 };
+    spring_value_with_initial(ctx, id, target_value, spring, target_value)
+}
+
+/// Animate a boolean state starting from `initial` on its first frame.
+pub fn animate_spring_with_initial(
+    ctx: &Context,
+    id: eframe::egui::Id,
+    target: bool,
+    spring: MotionSpring,
+    initial: f32,
+) -> f32 {
+    let target_value = if target { 1.0 } else { 0.0 };
+    spring_value_with_initial(ctx, id, target_value, spring, initial)
+}
+
+/// Forget one stored spring so the next entering animation starts from its initial value.
+pub fn forget_spring(ctx: &Context, id: eframe::egui::Id) {
+    ctx.data_mut(|data| {
+        data.remove_temp::<SpringState>(id);
+    });
 }
 
 /// The 4 px spacing grid.
@@ -558,8 +798,9 @@ pub fn apply(ctx: &Context, dark: bool) {
     style.spacing.item_spacing = Vec2::new(SPACE[1], SPACE[1]);
     style.spacing.button_padding = Vec2::new(SPACE[2], SPACE[1]);
     style.spacing.window_margin = Margin::same(SPACE[2] as i8);
-    // Material 3 Expressive motion: short4 (200 ms) with emphasized easing; no spring engine.
-    style.animation_time = MOTION_SHORT4;
+    // Built-in egui timing uses the default effects spring's derived settling time; Serapis
+    // controls drive their own state transitions with the official M3 Expressive springs.
+    style.animation_time = spring_effective_duration(MOTION_EFFECTS_DEFAULT);
     ctx.set_style(style);
 }
 
@@ -597,17 +838,13 @@ mod tests {
     }
 
     #[test]
-    fn emphasized_easing_matches_material_motion_endpoints_and_midpoint_shape() {
-        assert!(emphasized_ease(0.0).abs() < 1e-5);
-        assert!((emphasized_ease(1.0) - 1.0).abs() < 1e-5);
-        assert!(emphasized_ease(0.5) > 0.5);
-        assert!(emphasized_ease(0.25) > 0.25);
-        let mut previous = 0.0;
-        for step in 0..=20 {
-            let value = emphasized_ease(step as f32 / 20.0);
-            assert!(value >= previous, "easing must be monotonic");
-            previous = value;
+    fn spring_steps_converge_from_one_to_zero() {
+        let mut state = SpringState::new(1.0);
+        for _ in 0..600 {
+            let value = spring_step(&mut state, 0.0, MOTION_SPATIAL_FAST, 1.0 / 60.0);
+            assert!(value.is_finite());
         }
+        assert!(state.is_settled(0.0), "{state:?}");
     }
 
     #[test]

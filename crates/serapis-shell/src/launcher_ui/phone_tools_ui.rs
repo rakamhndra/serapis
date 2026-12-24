@@ -47,6 +47,13 @@ pub(super) fn phone_tools_controls(
                 .color(roles.error),
         );
     }
+    let probing = !show_status
+        && view.phone_tools_progress.is_none()
+        && (view.adb_status.is_none() || view.scrcpy_status.is_none());
+    if probing {
+        ui.add_space(4.0);
+        ui_components::loading_indicator(ui, roles);
+    }
     if show_status && (view.adb_status.is_some() || view.scrcpy_status.is_some()) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;

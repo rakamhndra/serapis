@@ -643,38 +643,71 @@ fn cleanup_temp(temp: &Path, primary: ImageImportError) -> ImageImportError {
     }
 }
 
+#[cfg(any(windows, test))]
+const IMAGE_PICKER_FILTER: &str =
+    "Image files|kernel.bin;initramfs.img;bootconfig.txt;super.raw;gpt.raw;*.zip|All files|*.*";
+#[cfg(any(windows, test))]
+const APK_PICKER_FILTER: &str = "APK files|*.apk";
+
+/// Reject only characters that could break the PowerShell single-quoted filter literal.
+#[cfg(any(windows, test))]
+fn picker_filter_is_safe(filter: &str) -> bool {
+    !filter.contains(['\'', '"', '`', '\0', '\r', '\n'])
+}
+
 /// Open the native file picker for a local image file.
 pub fn pick_image_file() -> Result<Option<PathBuf>, String> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let Some(powershell) = crate::phone_tools::resolve_windows_system_tool("powershell.exe")
-        else {
-            return Err("Picker failed".to_owned());
-        };
-        const SCRIPT: &str = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Image files|kernel.bin;initramfs.img;bootconfig.txt;super.raw;gpt.raw;*.zip|All files|*.*'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.FileName) }";
-        let mut command = std::process::Command::new(powershell);
-        command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", SCRIPT]);
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-        let output = command
-            .output()
-            .map_err(|error| format!("cannot run file picker: {error}"))?;
-        if !output.status.success() {
-            return Err("Picker failed".to_owned());
-        }
-        let selected = String::from_utf8_lossy(&output.stdout)
-            .trim_end_matches(['\r', '\n'])
-            .to_owned();
-        if selected.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(PathBuf::from(selected)))
+        pick_windows_file(IMAGE_PICKER_FILTER)
     }
     #[cfg(not(windows))]
     {
         Err("Picker unavailable".to_owned())
     }
+}
+
+/// Open the native file picker filtered to Android APK files.
+pub fn pick_apk_file() -> Result<Option<PathBuf>, String> {
+    #[cfg(windows)]
+    {
+        pick_windows_file(APK_PICKER_FILTER)
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Picker unavailable".to_owned())
+    }
+}
+
+#[cfg(windows)]
+fn pick_windows_file(filter: &str) -> Result<Option<PathBuf>, String> {
+    use std::os::windows::process::CommandExt;
+    let Some(powershell) = crate::phone_tools::resolve_windows_system_tool("powershell.exe") else {
+        return Err("Picker failed".to_owned());
+    };
+    if !picker_filter_is_safe(filter) {
+        return Err("Picker failed".to_owned());
+    }
+    let script = format!(
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = '{filter}'; $d.CheckFileExists = $true; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.FileName) }}"
+    );
+    let mut command = std::process::Command::new(powershell);
+    command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script]);
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+    let output = command
+        .output()
+        .map_err(|error| format!("cannot run file picker: {error}"))?;
+    if !output.status.success() {
+        return Err("Picker failed".to_owned());
+    }
+    let selected = String::from_utf8_lossy(&output.stdout)
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PathBuf::from(selected)))
 }
 
 /// Allowlisted root image paths under the data root.
@@ -683,4 +716,18 @@ pub fn image_paths(data_root: &Path) -> Vec<PathBuf> {
         .iter()
         .map(|name| data_root.join(name))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_in_picker_filters_are_safe_for_powershell() {
+        assert!(picker_filter_is_safe(IMAGE_PICKER_FILTER));
+        assert!(picker_filter_is_safe(APK_PICKER_FILTER));
+        assert!(APK_PICKER_FILTER.contains("*.apk"));
+        assert!(!picker_filter_is_safe("bad'filter"));
+        assert!(!picker_filter_is_safe("bad\nfilter"));
+    }
 }

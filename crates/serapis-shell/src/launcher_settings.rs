@@ -43,7 +43,7 @@ impl LauncherMode {
     }
 }
 
-/// Validate an HTTPS manifest URL for the optional Channel v2 source.
+/// Validate an HTTPS manifest URL for the built-in Channel v2 source.
 pub fn validate_channel_manifest_url(input: &str) -> Result<String, String> {
     if input.is_empty() {
         return Err("channel URL is required".to_owned());
@@ -120,7 +120,6 @@ fn valid_https_port(port: &str) -> bool {
 pub struct LauncherSettings {
     pub mode: LauncherMode,
     pub phone_tools_dir: Option<PathBuf>,
-    pub channel_manifest_url: Option<String>,
 }
 
 impl LauncherSettings {
@@ -147,14 +146,9 @@ impl LauncherSettings {
             .and_then(serde_json::Value::as_str)
             .filter(|path| !path.trim().is_empty())
             .map(PathBuf::from);
-        let channel_manifest_url = value
-            .get("channel_manifest_url")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|url| validate_channel_manifest_url(url).ok());
         Self {
             mode,
             phone_tools_dir,
-            channel_manifest_url,
         }
     }
 
@@ -171,9 +165,6 @@ impl LauncherSettings {
                 return Err("phone tools folder is not valid Unicode".to_owned());
             };
             value["phone_tools_dir"] = serde_json::json!(dir_text);
-        }
-        if let Some(url) = &self.channel_manifest_url {
-            value["channel_manifest_url"] = serde_json::json!(url);
         }
         let bytes = serde_json::to_vec_pretty(&value)
             .map_err(|error| format!("cannot encode settings: {error}"))?;
