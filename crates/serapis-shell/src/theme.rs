@@ -2,7 +2,8 @@
 //!
 //! Tokens are defined in [`DESIGN.md`](../../../DESIGN.md): fixed emerald/mint
 //! light and dark colour roles, the shape scale, spacing steps, the scalloped
-//! badge and wavy progress painter geometry, and static Roboto typography.
+//! badge and wavy progress painter geometry, static Roboto typography, and
+//! official Material Symbols Rounded icons.
 //! The UI framework is `egui`, so tokens are applied through a custom theme.
 
 use std::collections::BTreeMap;
@@ -19,6 +20,9 @@ pub const ROBOTO_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Roboto-R
 pub const ROBOTO_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/Roboto-Medium.ttf");
 /// Roboto Bold (Apache-2.0, static TrueType, weight 700).
 pub const ROBOTO_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Roboto-Bold.ttf");
+/// Material Symbols Rounded (Apache-2.0, static subset of the official variable font).
+pub const MATERIAL_SYMBOLS: &[u8] =
+    include_bytes!("../../../assets/fonts/MaterialSymbolsRounded.ttf");
 
 /// Key and primary family name for Roboto Regular.
 pub const FONT_REGULAR: &str = "Roboto Regular";
@@ -26,6 +30,10 @@ pub const FONT_REGULAR: &str = "Roboto Regular";
 pub const FONT_MEDIUM: &str = "Roboto Medium";
 /// Key for Roboto Bold.
 pub const FONT_BOLD: &str = "Roboto Bold";
+/// Key and family name for the Material Symbols Rounded icon font.
+pub const FONT_ICONS: &str = "Material Symbols Rounded";
+/// Named family for Material Symbols Rounded glyphs.
+pub const FAMILY_ICONS: &str = "Material Symbols Rounded";
 /// Named family for emphasized medium-weight roles.
 pub const FAMILY_MEDIUM: &str = "Roboto Medium";
 /// Named family for emphasized bold-weight roles.
@@ -116,6 +124,32 @@ pub const DARK: Roles = Roles {
     error_container: rgb(0x93000A),
     on_error_container: rgb(0xFFDAD6),
 };
+
+/// Material 3 motion duration short3 (150 ms) for compact state changes.
+pub const MOTION_SHORT3: f32 = 0.15;
+/// Material 3 motion duration short4 (200 ms) for selection and container changes.
+pub const MOTION_SHORT4: f32 = 0.2;
+
+fn bezier_component(t: f32, p1: f32, p2: f32) -> f32 {
+    let inverse = 1.0 - t;
+    3.0 * inverse * inverse * t * p1 + 3.0 * inverse * t * t * p2 + t * t * t
+}
+
+/// Material 3 emphasized easing, `cubic-bezier(0.2, 0, 0, 1)`.
+pub fn emphasized_ease(input: f32) -> f32 {
+    let x = input.clamp(0.0, 1.0);
+    let mut low = 0.0_f32;
+    let mut high = 1.0_f32;
+    for _ in 0..24 {
+        let mid = (low + high) * 0.5;
+        if bezier_component(mid, 0.2, 0.0) < x {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    bezier_component((low + high) * 0.5, 0.0, 1.0).clamp(0.0, 1.0)
+}
 
 /// The 4 px spacing grid.
 pub const SPACE: [f32; 6] = [4.0, 8.0, 12.0, 16.0, 24.0, 32.0];
@@ -373,7 +407,17 @@ pub fn font_family_bold() -> FontFamily {
     FontFamily::Name(FAMILY_BOLD.into())
 }
 
-/// Build the font definitions that register static Roboto weights.
+/// The Material Symbols Rounded icon family.
+pub fn font_family_icons() -> FontFamily {
+    FontFamily::Name(FAMILY_ICONS.into())
+}
+
+/// A Material Symbols Rounded glyph size.
+pub fn font_icon(size: f32) -> FontId {
+    FontId::new(size, font_family_icons())
+}
+
+/// Build the font definitions that register static Roboto weights and Material Symbols icons.
 pub fn font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
@@ -387,6 +431,10 @@ pub fn font_definitions() -> FontDefinitions {
     fonts.font_data.insert(
         FONT_BOLD.to_owned(),
         Arc::new(FontData::from_static(ROBOTO_BOLD)),
+    );
+    fonts.font_data.insert(
+        FONT_ICONS.to_owned(),
+        Arc::new(FontData::from_static(MATERIAL_SYMBOLS)),
     );
 
     let fallbacks: Vec<String> = fonts
@@ -412,6 +460,9 @@ pub fn font_definitions() -> FontDefinitions {
     fonts
         .families
         .insert(FontFamily::Name(FAMILY_BOLD.into()), family(FONT_BOLD));
+    fonts
+        .families
+        .insert(font_family_icons(), vec![FONT_ICONS.to_owned()]);
     fonts
 }
 
@@ -507,8 +558,8 @@ pub fn apply(ctx: &Context, dark: bool) {
     style.spacing.item_spacing = Vec2::new(SPACE[1], SPACE[1]);
     style.spacing.button_padding = Vec2::new(SPACE[2], SPACE[1]);
     style.spacing.window_margin = Margin::same(SPACE[2] as i8);
-    // Short time-based easing; DESIGN.md explicitly avoids a hand-rolled spring engine.
-    style.animation_time = 0.16;
+    // Material 3 Expressive motion: short4 (200 ms) with emphasized easing; no spring engine.
+    style.animation_time = MOTION_SHORT4;
     ctx.set_style(style);
 }
 
@@ -543,6 +594,20 @@ mod tests {
         assert_eq!(styles[&TextStyle::Button].size, 14.0);
         assert_eq!(styles[&TextStyle::Heading].size, 28.0);
         assert_eq!(styles[&TextStyle::Heading].family, font_family_bold());
+    }
+
+    #[test]
+    fn emphasized_easing_matches_material_motion_endpoints_and_midpoint_shape() {
+        assert!(emphasized_ease(0.0).abs() < 1e-5);
+        assert!((emphasized_ease(1.0) - 1.0).abs() < 1e-5);
+        assert!(emphasized_ease(0.5) > 0.5);
+        assert!(emphasized_ease(0.25) > 0.25);
+        let mut previous = 0.0;
+        for step in 0..=20 {
+            let value = emphasized_ease(step as f32 / 20.0);
+            assert!(value >= previous, "easing must be monotonic");
+            previous = value;
+        }
     }
 
     #[test]

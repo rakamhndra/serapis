@@ -165,6 +165,7 @@ The Stitch mockups express two M3 Expressive primitives with pure `egui::Painter
 
 Static Roboto is the interface family: Regular 400 for body, Medium 500 for emphasized labels and small titles, Bold 700 for headlines, primary actions, and selected states.
 The files live in `assets/fonts/` and are embedded through `include_bytes!`; no font crate is added.
+Interface icons use the official Material Symbols Rounded family as a static subset in `assets/fonts/MaterialSymbolsRounded.ttf`, registered once at startup and rendered as glyphs rather than hand-drawn polygons.
 
 | Role | Baseline | Emphasized | Primary use |
 |---|---|---|---|
@@ -192,11 +193,10 @@ Line height is documented for layout intent; `egui` draws font metrics and must 
 
 ## Motion
 
-Motion is short, time-based, and purposeful in `egui`; do not add a hand-rolled spring physics engine.
-Use `egui`'s time-based animation with a 0.16 s default for hover, selection, and focus feedback.
-Reserve slightly longer transitions for mode changes or expanding primary content.
+Motion follows Material 3 Expressive motion tokens: `short3` 150 ms for compact hover and press feedback, and `short4` 200 ms for selection, focus, switch, and slider state changes, both using emphasized easing `cubic-bezier(0.2, 0, 0, 1)` as a time-based curve in `theme.rs`; do not add a hand-rolled spring physics engine.
+Material state layers use the M3 opacities: hover 0.08, focus 0.12, and pressed 0.12, matching the `material-web` v0.192 slider and state tokens.
 Animate only the property that explains the state change: color, opacity, position, or size.
-Never pulse or loop decoration, and stop non-essential transitions when reduced motion is requested.
+Never pulse or loop decoration; indeterminate progress is the only repeating indicator.
 
 ## Minimal Copy Rule
 

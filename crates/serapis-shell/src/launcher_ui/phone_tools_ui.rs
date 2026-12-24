@@ -6,7 +6,7 @@ use eframe::egui::{self, RichText, Ui};
 
 use crate::icons::Icon;
 use crate::image_store::format_freed_bytes;
-use crate::phone_setup::{PhoneToolsProgress, SCRCPY_SOURCE_LABEL};
+use crate::phone_setup::PhoneToolsProgress;
 use crate::phone_tools::{ToolKind, ToolStatus};
 use crate::theme::{self, Roles};
 use crate::ui_components::{
@@ -79,12 +79,6 @@ pub(super) fn phone_tools_controls(
         phone_progress_panel(ui, progress, dark, roles, elevated, intents);
         return;
     }
-    ui.label(
-        RichText::new(SCRCPY_SOURCE_LABEL)
-            .font(theme::font_mono_sm())
-            .color(roles.on_surface_variant),
-    );
-    ui.add_space(theme::SPACE[0]);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if ActionButton::secondary("Setup Phone Tools")

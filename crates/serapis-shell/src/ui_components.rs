@@ -55,7 +55,12 @@ pub fn connected_right(inner: u8) -> CornerRadius {
     }
 }
 
-/// Blend two opaque colours in sRGB space.
+/// Animate one interaction state with Material 3 Expressive emphasized easing.
+pub fn animate_state(ctx: &egui::Context, id: egui::Id, value: bool, duration: f32) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, value, duration, theme::emphasized_ease)
+}
+
+/// Blend two colours in sRGB space, including alpha.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let channel = |from: u8, to: u8| -> u8 {
@@ -69,10 +74,11 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
             rounded as u8
         }
     };
-    Color32::from_rgb(
+    Color32::from_rgba_unmultiplied(
         channel(a.r(), b.r()),
         channel(a.g(), b.g()),
         channel(a.b(), b.b()),
+        channel(a.a(), b.a()),
     )
 }
 
@@ -368,7 +374,38 @@ impl<'a> ActionButton<'a> {
         };
         let hovered = enabled && response.hovered();
         let pressed = enabled && response.is_pointer_button_down_on();
-        let (fill, foreground, stroke) = self.colors(enabled, hovered, pressed, dark, roles);
+        let hover_t = animate_state(
+            ui.ctx(),
+            response.id.with("hover"),
+            hovered,
+            theme::MOTION_SHORT3,
+        );
+        let press_t = animate_state(
+            ui.ctx(),
+            response.id.with("press"),
+            pressed,
+            theme::MOTION_SHORT3,
+        );
+        let (base_fill, base_foreground, _) = self.colors(enabled, false, false, dark, roles);
+        let (hover_fill, hover_foreground, hover_stroke) =
+            self.colors(enabled, true, false, dark, roles);
+        let (press_fill, press_foreground, press_stroke) =
+            self.colors(enabled, true, true, dark, roles);
+        let hover_fill = mix(base_fill, hover_fill, hover_t);
+        let hover_foreground = mix(base_foreground, hover_foreground, hover_t);
+        let fill = mix(hover_fill, press_fill, press_t);
+        let foreground = mix(hover_foreground, press_foreground, press_t);
+        let stroke_source = if press_t >= hover_t {
+            press_stroke
+        } else {
+            hover_stroke
+        };
+        let stroke_t = hover_t.max(press_t);
+        let stroke = if stroke_source.width > 0.0 && stroke_t > 0.001 {
+            Stroke::new(stroke_source.width * stroke_t, stroke_source.color)
+        } else {
+            Stroke::NONE
+        };
         let painter = ui.painter();
         if response.has_focus() {
             painter.rect_stroke(
@@ -454,18 +491,19 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, dark: bool, roles: &Rol
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     let hovered = response.hovered();
-    let fill = if hovered {
-        roles.primary_container
-    } else if dark {
+    let hover_t = animate_state(
+        ui.ctx(),
+        response.id.with("hover"),
+        hovered,
+        theme::MOTION_SHORT3,
+    );
+    let base_fill = if dark {
         roles.surface_container
     } else {
         roles.surface_container_high
     };
-    let color = if hovered {
-        roles.on_primary_container
-    } else {
-        roles.on_surface
-    };
+    let fill = mix(base_fill, roles.primary_container, hover_t);
+    let color = mix(roles.on_surface, roles.on_primary_container, hover_t);
     let painter = ui.painter();
     if response.has_focus() {
         painter.rect_stroke(
@@ -512,20 +550,22 @@ pub fn pill_tabs(
                 });
                 let response = response.on_hover_cursor(CursorIcon::PointingHand);
                 let hovered = response.hovered();
-                let fill = if is_selected {
-                    roles.primary
-                } else if hovered {
-                    roles.surface_container_high
-                } else {
-                    Color32::TRANSPARENT
-                };
-                let color = if is_selected {
-                    roles.on_primary
-                } else if hovered {
-                    roles.on_surface
-                } else {
-                    roles.on_surface_variant
-                };
+                let hover_t = animate_state(
+                    ui.ctx(),
+                    response.id.with("hover"),
+                    hovered && !is_selected,
+                    theme::MOTION_SHORT3,
+                );
+                let selected_t = animate_state(
+                    ui.ctx(),
+                    response.id.with("selected"),
+                    is_selected,
+                    theme::MOTION_SHORT4,
+                );
+                let hover_fill = mix(Color32::TRANSPARENT, roles.surface_container_high, hover_t);
+                let fill = mix(hover_fill, roles.primary, selected_t);
+                let hover_color = mix(roles.on_surface_variant, roles.on_surface, hover_t);
+                let color = mix(hover_color, roles.on_primary, selected_t);
                 let painter = ui.painter();
                 if response.has_focus() {
                     painter.rect_stroke(
@@ -535,7 +575,7 @@ pub fn pill_tabs(
                         StrokeKind::Outside,
                     );
                 }
-                if fill != Color32::TRANSPARENT {
+                if fill.a() > 0 {
                     painter.rect_filled(rect, pill(), fill);
                 }
                 let galley = painter.layout_no_wrap((*label).to_owned(), font.clone(), color);
@@ -567,9 +607,12 @@ pub fn switch(ui: &mut Ui, value: &mut bool, label: &str, _dark: bool, roles: &R
         *value = !*value;
         changed = true;
     }
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("track"), *value, 0.16);
+    let t = animate_state(
+        ui.ctx(),
+        response.id.with("track"),
+        *value,
+        theme::MOTION_SHORT4,
+    );
     let off_track = roles.surface_container_highest;
     let track_fill = mix(off_track, roles.primary, t);
     let handle_fill = mix(roles.outline, roles.on_primary, t);
@@ -613,11 +656,11 @@ pub fn text_field(
 ) -> Response {
     let id = ui.make_persistent_id(("text_field", id_salt));
     let focused = ui.memory(|memory| memory.has_focus(id));
-    let stroke = if focused {
-        Stroke::new(1.0_f32, roles.primary)
-    } else {
-        Stroke::new(1.0_f32, roles.outline_variant)
-    };
+    let focus_t = animate_state(ui.ctx(), id.with("focus"), focused, theme::MOTION_SHORT4);
+    let stroke = Stroke::new(
+        1.0_f32 + focus_t,
+        mix(roles.outline_variant, roles.primary, focus_t),
+    );
     let frame = egui::Frame::NONE
         .fill(roles.surface_container_lowest)
         .corner_radius(theme::corner(theme::CORNER_INPUT))
@@ -638,6 +681,142 @@ pub fn text_field(
             )
         })
         .inner
+}
+
+/// Material 3 slider for a 0 to 100 percentage using the official M3 component tokens.
+///
+/// Active track: 4 px primary; inactive track: 4 px surface-container-highest; handle: 20 px
+/// primary circle; state layer: 40 px with hover 0.08, focus 0.12, and pressed 0.12.
+pub fn m3_slider(ui: &mut Ui, value: &mut u8, width: f32, label: &str, roles: &Roles) -> Response {
+    let height = 32.0_f32;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
+    response.widget_info(|| WidgetInfo::slider(true, f64::from(*value), label));
+    let mut response = response.on_hover_cursor(CursorIcon::PointingHand);
+
+    let handle_radius = 10.0_f32;
+    let track_height = 4.0_f32;
+    let center_y = rect.center().y;
+    let track_left = rect.left() + handle_radius;
+    let track_right = rect.right() - handle_radius;
+    let track_width = (track_right - track_left).max(1.0);
+    let mut changed = false;
+
+    if let Some(pointer) = response.interact_pointer_pos() {
+        let normalized = ((pointer.x - track_left) / track_width).clamp(0.0, 1.0);
+        let next = (normalized * 100.0).round().clamp(0.0, 100.0) as u8;
+        if next != *value {
+            *value = next;
+            changed = true;
+        }
+    }
+    if response.has_focus() {
+        ui.ctx().memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        let (decrement, increment) = ui.input(|input| {
+            let increment =
+                input.num_presses(egui::Key::ArrowRight) + input.num_presses(egui::Key::ArrowUp);
+            let decrement =
+                input.num_presses(egui::Key::ArrowLeft) + input.num_presses(egui::Key::ArrowDown);
+            (decrement, increment)
+        });
+        let mut next = *value;
+        if increment > 0 {
+            next = next.saturating_add(5).min(100);
+        }
+        if decrement > 0 {
+            next = next.saturating_sub(5);
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::Home)) {
+            next = 0;
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::End)) {
+            next = 100;
+        }
+        if next != *value {
+            *value = next;
+            changed = true;
+        }
+    }
+    if changed {
+        response.mark_changed();
+    }
+
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let hover_t = animate_state(
+        ui.ctx(),
+        response.id.with("hover"),
+        hovered,
+        theme::MOTION_SHORT3,
+    );
+    let press_t = animate_state(
+        ui.ctx(),
+        response.id.with("press"),
+        pressed,
+        theme::MOTION_SHORT3,
+    );
+    let focus_t = animate_state(
+        ui.ctx(),
+        response.id.with("focus"),
+        response.has_focus(),
+        theme::MOTION_SHORT4,
+    );
+    let state_opacity = (0.08 * hover_t).max(0.12 * press_t).max(0.12 * focus_t);
+
+    let painter = ui.painter();
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.shrink(2.0),
+            pill(),
+            Stroke::new(2.0_f32, theme::with_alpha(roles.primary, focus_t)),
+            StrokeKind::Inside,
+        );
+    }
+    let normalized = f32::from(*value) / 100.0;
+    let handle_x = track_left + track_width * normalized;
+    let stop = handle_radius + 6.0;
+    let active_end = (handle_x - stop).max(track_left);
+    let inactive_start = (handle_x + stop).min(track_right);
+    let track_rect = |left: f32, right: f32| {
+        Rect::from_min_max(
+            Pos2::new(left, center_y - track_height * 0.5),
+            Pos2::new(right, center_y + track_height * 0.5),
+        )
+    };
+    if active_end > track_left {
+        painter.rect_filled(track_rect(track_left, active_end), pill(), roles.primary);
+    }
+    if track_right > inactive_start {
+        painter.rect_filled(
+            track_rect(inactive_start, track_right),
+            pill(),
+            roles.surface_container_highest,
+        );
+    }
+    let handle_center = Pos2::new(handle_x, center_y);
+    painter.circle_filled(
+        handle_center + Vec2::new(0.0, 1.0),
+        handle_radius,
+        Color32::from_rgba_unmultiplied(0, 0, 0, 32),
+    );
+    if state_opacity > 0.001 {
+        painter.circle_filled(
+            handle_center,
+            20.0,
+            theme::with_alpha(roles.primary, state_opacity),
+        );
+    }
+    painter.circle_filled(handle_center, handle_radius, roles.primary);
+    response
 }
 
 /// Draw the eight-sided M3 Expressive cookie badge with an optional glyph.

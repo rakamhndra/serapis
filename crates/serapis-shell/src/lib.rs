@@ -1,6 +1,8 @@
 //! The Serapis shell: one host window that shows the guest surface.
 
+pub mod adb_client;
 pub mod apk_dedup;
+pub mod audio_volume;
 pub mod backend;
 pub mod brand;
 pub mod clipboard;

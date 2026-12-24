@@ -45,6 +45,8 @@ Serapis logo must not be read as a sign that Serapis is an official Android prod
 
 ## Fonts
 
+### Roboto
+
 Serapis bundles static Roboto Regular, Medium, and Bold from the official `googlefonts/roboto-2` repository under the Apache License 2.0.
 
 | | |
@@ -53,6 +55,18 @@ Serapis bundles static Roboto Regular, Medium, and Bold from the official `googl
 | **Source files** | <https://github.com/googlefonts/roboto-2/tree/ab4876f650a4aeb9b661c83fee47f908c739bb70/src/hinted> |
 | **License** | Apache License 2.0, [`assets/fonts/LICENSE.txt`](assets/fonts/LICENSE.txt) |
 | **Used in** | [`assets/fonts/Roboto-Regular.ttf`](assets/fonts/Roboto-Regular.ttf), [`assets/fonts/Roboto-Medium.ttf`](assets/fonts/Roboto-Medium.ttf), [`assets/fonts/Roboto-Bold.ttf`](assets/fonts/Roboto-Bold.ttf) |
+
+### Material Symbols Rounded
+
+Serapis bundles a static, subsetted derivative of Material Symbols Rounded from the official `google/material-design-icons` repository under the Apache License 2.0.
+
+| | |
+|---|---|
+| **Source** | `google/material-design-icons`, commit `10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7` (no Material Symbols release tag) |
+| **Source URL** | <https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/variablefont/MaterialSymbolsRounded%5BFILL%2CGRAD%2Copsz%2Cwght%5D.ttf> |
+| **Changes** | instantiated as a static font at `FILL=0`, `GRAD=0`, `opsz=24`, `wght=400` and subsetted to 36 codepoints used by `crates/serapis-shell/src/icons.rs` |
+| **License** | Apache License 2.0, [`assets/fonts/LICENSE.txt`](assets/fonts/LICENSE.txt) |
+| **Used in** | [`assets/fonts/MaterialSymbolsRounded.ttf`](assets/fonts/MaterialSymbolsRounded.ttf) |
 
 SHA-256 checksums for the bundled font files are recorded in [`assets/fonts/README.md`](assets/fonts/README.md).
 

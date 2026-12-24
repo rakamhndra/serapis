@@ -2,25 +2,24 @@
 
 use eframe::egui::{self, RichText, Ui, Vec2};
 
-use crate::backend::{self, AppItem, BackendKind, SetupReadiness};
-use crate::icons::Icon;
+use crate::adb_client::{AdbDevice, AdbDeviceState, AdbTransport, PhoneApp};
+use crate::backend::AppItem;
+use crate::icons::{Icon, paint_icon};
 use crate::image_store::format_freed_bytes;
-use crate::launcher::{ActionAvailability, LauncherPhase, PreflightLevel};
-use crate::phone_tools::{MIN_ADB_VERSION, MIN_SCRCPY_VERSION, ToolKind, ToolStatus};
+use crate::launcher::{ActionAvailability, LauncherPhase};
+use crate::phone_tools::{
+    MIN_ADB_VERSION, MIN_SCRCPY_VERSION, ToolKind, ToolStatus, parse_host_port,
+    validate_pairing_code,
+};
 use crate::theme::{self, Roles};
 use crate::ui_components::{
     self, ActionButton, HERO_ACTION_HEIGHT, Tone, connected_left, connected_right, text_field,
 };
 
-use super::{LauncherIntent, LauncherView, display_app_label, phone_tools_ui, split_widths};
-
-fn section_label(ui: &mut Ui, label: &str, roles: &Roles) {
-    ui.label(
-        RichText::new(label)
-            .font(theme::font_label_lg())
-            .color(roles.on_surface_variant),
-    );
-}
+use super::{
+    AdbConnectionMode, LauncherIntent, LauncherView, display_app_label, phone_tools_ui,
+    split_widths,
+};
 
 fn card_heading(ui: &mut Ui, label: &str, roles: &Roles) {
     ui.label(
@@ -51,6 +50,39 @@ pub(super) fn aosp_home_view(
     intents: &mut Vec<LauncherIntent>,
 ) {
     let dark = view.dark;
+    let (status, status_color) = aosp_install_status(view, roles);
+    let install_status = InstallStatus {
+        text: status,
+        color: status_color,
+    };
+    if ui.available_width() < super::STACK_BREAKPOINT {
+        ui.vertical(|ui| {
+            aosp_hero(ui, view, dark, roles, availability, intents);
+            ui.add_space(theme::SPACE[2]);
+            apps_card(
+                ui,
+                view,
+                dark,
+                roles,
+                availability.list_apps,
+                availability.launch_app,
+                intents,
+            );
+            ui.add_space(theme::SPACE[2]);
+            aosp_metrics(ui, view, roles, intents);
+            ui.add_space(theme::SPACE[2]);
+            install_card(
+                ui,
+                view,
+                dark,
+                roles,
+                availability.install_apk,
+                install_status,
+                intents,
+            );
+        });
+        return;
+    }
     let (left_width, gap, right_width) = split_widths(ui, 0.58);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -71,11 +103,17 @@ pub(super) fn aosp_home_view(
         ui.add_space(gap);
         ui.vertical(|ui| {
             ui.set_width(right_width);
-            aosp_metrics(ui, view, roles);
+            aosp_metrics(ui, view, roles, intents);
             ui.add_space(gap);
-            install_card(ui, view, dark, roles, availability.install_apk, intents);
-            ui.add_space(gap);
-            preflight_card(ui, view, dark, roles, intents);
+            install_card(
+                ui,
+                view,
+                dark,
+                roles,
+                availability.install_apk,
+                install_status,
+                intents,
+            );
         });
     });
 }
@@ -94,29 +132,7 @@ fn aosp_hero(
         theme::CORNER_HERO_SETUP,
         16,
         |ui| {
-            ui.set_min_height(176.0);
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                section_label(ui, "Session", roles);
-                ui_components::chip(
-                    ui,
-                    "AOSP · LocalVm",
-                    roles.primary_container,
-                    roles.on_primary_container,
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ActionButton::surface("Refresh")
-                        .icon(Icon::Refresh)
-                        .height(32.0)
-                        .padding_x(12.0)
-                        .show(ui, true, dark, roles)
-                    {
-                        intents.push(LauncherIntent::RefreshStatus);
-                    }
-                });
-            });
-            ui.add_space(10.0);
             let compact = ui.available_width() < 480.0;
             let actions = |ui: &mut Ui, intents: &mut Vec<LauncherIntent>| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -208,13 +224,44 @@ fn aosp_hero(
                     {
                         intents.push(LauncherIntent::Stop);
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ActionButton::surface("Refresh")
+                            .icon(Icon::Refresh)
+                            .height(32.0)
+                            .padding_x(12.0)
+                            .show(ui, true, dark, roles)
+                        {
+                            intents.push(LauncherIntent::RefreshStatus);
+                        }
+                    });
                 });
             } else {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     phase(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        actions(ui, intents);
+                        let width = ui.available_width().max(0.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(width, 84.0),
+                            egui::Layout::top_down(egui::Align::RIGHT),
+                            |ui| {
+                                if ActionButton::surface("Refresh")
+                                    .icon(Icon::Refresh)
+                                    .height(32.0)
+                                    .padding_x(12.0)
+                                    .show(ui, true, dark, roles)
+                                {
+                                    intents.push(LauncherIntent::RefreshStatus);
+                                }
+                                ui.add_space(theme::SPACE[1]);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        actions(ui, intents);
+                                    },
+                                );
+                            },
+                        );
                     });
                 });
             }
@@ -241,7 +288,7 @@ impl MetricTile<'_> {
             12,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.set_min_height(70.0);
+                ui.set_min_height(78.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.label(
@@ -278,7 +325,12 @@ impl MetricTile<'_> {
     }
 }
 
-fn aosp_metrics(ui: &mut Ui, view: &LauncherView, roles: &Roles) {
+fn aosp_metrics(
+    ui: &mut Ui,
+    view: &mut LauncherView,
+    roles: &Roles,
+    intents: &mut Vec<LauncherIntent>,
+) {
     let gap = theme::SPACE[1];
     let tile_width = ((ui.available_width() - gap) / 2.0).max(0.0);
     let apps_value = if view.phase != LauncherPhase::Ready {
@@ -323,14 +375,14 @@ fn aosp_metrics(ui: &mut Ui, view: &LauncherView, roles: &Roles) {
     } else if view.image_bytes == 0 {
         (
             "No image".to_owned(),
-            Some("Channel v2".to_owned()),
+            None,
             roles.on_surface,
             theme::font_title_lg(),
         )
     } else {
         (
             format_freed_bytes(view.image_bytes),
-            Some("Channel v2".to_owned()),
+            None,
             roles.on_surface,
             theme::font_headline_md(),
         )
@@ -345,7 +397,7 @@ fn aosp_metrics(ui: &mut Ui, view: &LauncherView, roles: &Roles) {
             MetricTile {
                 label: "Installed apps",
                 value: &apps_value,
-                sub: Some("Local VM"),
+                sub: None,
                 value_font: theme::font_headline_lg(),
                 value_color: if apps_value == "Error" {
                     roles.error
@@ -391,18 +443,91 @@ fn aosp_metrics(ui: &mut Ui, view: &LauncherView, roles: &Roles) {
         ui.add_space(gap);
         ui.vertical(|ui| {
             ui.set_width(tile_width);
-            MetricTile {
-                label: "Audio",
-                value: "Playback only",
-                sub: Some("48 kHz stereo"),
-                value_font: theme::font_title_lg(),
-                value_color: roles.on_surface,
-                icon: Icon::GraphicEq,
-                icon_color: roles.primary,
-            }
-            .show(ui, roles);
+            audio_volume_tile(ui, view, roles, intents);
         });
     });
+}
+
+fn audio_volume_tile(
+    ui: &mut Ui,
+    view: &mut LauncherView,
+    roles: &Roles,
+    intents: &mut Vec<LauncherIntent>,
+) {
+    ui_components::card(
+        ui,
+        roles.surface_container,
+        theme::CORNER_LARGE_INCREASED,
+        12,
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.set_min_height(78.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(
+                    RichText::new("Audio")
+                        .font(theme::font_label_md())
+                        .color(roles.on_surface_variant),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui_components::icon_tile(
+                        ui,
+                        18.0,
+                        0,
+                        egui::Color32::TRANSPARENT,
+                        Icon::GraphicEq,
+                        roles.primary,
+                        18.0,
+                    );
+                });
+            });
+            if view.audio_volume_ready {
+                ui.add_space(4.0);
+                let mut volume = view.audio_volume;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let percent_text = format!("{volume}%");
+                    let percent_width =
+                        ui_components::text_width(ui, &percent_text, theme::font_label_md());
+                    let slider_width = (ui.available_width() - percent_width - 8.0).max(60.0);
+                    let response =
+                        ui_components::m3_slider(ui, &mut volume, slider_width, "Volume", roles);
+                    if response.changed() {
+                        view.audio_volume = volume;
+                    }
+                    if response.drag_stopped() || (response.changed() && !response.dragged()) {
+                        intents.push(LauncherIntent::SetAudioVolume(view.audio_volume));
+                    }
+                    ui.label(
+                        RichText::new(format!("{}%", view.audio_volume))
+                            .font(theme::font_label_md())
+                            .color(roles.on_surface_variant),
+                    );
+                });
+                if let Some(error) = &view.audio_volume_error {
+                    ui.label(
+                        RichText::new(error)
+                            .font(theme::font_label_md())
+                            .color(roles.error),
+                    );
+                }
+            } else if let Some(error) = &view.audio_volume_error {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(error)
+                        .font(theme::font_title_md())
+                        .color(roles.error),
+                );
+            } else {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Checking...")
+                        .font(theme::font_title_md())
+                        .color(roles.on_surface),
+                );
+            }
+        },
+    );
 }
 
 fn apps_card(
@@ -570,14 +695,22 @@ fn app_tile(
     );
 }
 
-pub(super) fn install_card(
+struct InstallStatus {
+    text: &'static str,
+    color: egui::Color32,
+}
+
+fn install_card(
     ui: &mut Ui,
     view: &mut LauncherView,
     dark: bool,
     roles: &Roles,
     install_enabled: bool,
+    status: InstallStatus,
     intents: &mut Vec<LauncherIntent>,
 ) {
+    let status_text = status.text;
+    let status_color = status.color;
     ui_components::card(
         ui,
         roles.surface_container,
@@ -588,17 +721,10 @@ pub(super) fn install_card(
             ui.horizontal(|ui| {
                 card_heading(ui, "Install APK", roles);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (text, color) = if view.busy.install {
-                        ("Installing...", roles.primary)
-                    } else if view.phase == LauncherPhase::Ready {
-                        ("Session ready", roles.primary)
-                    } else {
-                        ("Session required", roles.on_surface_variant)
-                    };
                     ui.label(
-                        RichText::new(text)
+                        RichText::new(status_text)
                             .font(theme::font_label_md())
-                            .color(color),
+                            .color(status_color),
                     );
                 });
             });
@@ -633,85 +759,6 @@ pub(super) fn install_card(
     );
 }
 
-fn preflight_card(
-    ui: &mut Ui,
-    view: &LauncherView,
-    dark: bool,
-    roles: &Roles,
-    intents: &mut Vec<LauncherIntent>,
-) {
-    ui_components::card(
-        ui,
-        roles.surface_container,
-        theme::CORNER_LARGE_INCREASED,
-        16,
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.horizontal(|ui| {
-                card_heading(ui, "Preflight", roles);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ActionButton::tonal("Recheck")
-                        .height(32.0)
-                        .padding_x(12.0)
-                        .show(
-                            ui,
-                            !view.preflight_running && !view.busy.preflight,
-                            dark,
-                            roles,
-                        )
-                    {
-                        intents.push(LauncherIntent::RecheckPreflight);
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            if view.preflight_running {
-                ui.label(
-                    RichText::new("Checking...")
-                        .font(theme::font_body_md())
-                        .color(roles.on_surface_variant),
-                );
-                return;
-            }
-            let Some(summary) = &view.preflight else {
-                ui.label(
-                    RichText::new("Not checked")
-                        .font(theme::font_body_md())
-                        .color(roles.on_surface_variant),
-                );
-                return;
-            };
-            if !summary.available {
-                ui.label(
-                    RichText::new("Not available")
-                        .font(theme::font_body_md())
-                        .color(roles.on_surface_variant),
-                );
-                return;
-            }
-            for check in summary.checks.iter().take(3) {
-                let (tag, color) = match check.level {
-                    PreflightLevel::Pass => ("PASS", roles.primary),
-                    PreflightLevel::Warn => ("WARN", roles.secondary),
-                    PreflightLevel::Fail => ("FAIL", roles.error),
-                };
-                let line = format!("{tag} {}: {}", check.name, check.detail);
-                ui.add(
-                    egui::Label::new(RichText::new(line).font(theme::font_mono_sm()).color(color))
-                        .truncate(),
-                );
-            }
-            if summary.checks.len() > 3 {
-                ui.label(
-                    RichText::new(format!("+{} checks", summary.checks.len() - 3))
-                        .font(theme::font_mono_sm())
-                        .color(roles.on_surface_variant),
-                );
-            }
-        },
-    );
-}
-
 fn tool_status(
     status: Option<&ToolStatus>,
     kind: ToolKind,
@@ -734,10 +781,41 @@ pub(super) fn phone_home_view(
     ui: &mut Ui,
     view: &mut LauncherView,
     roles: &Roles,
-    availability: ActionAvailability,
+    _availability: ActionAvailability,
     intents: &mut Vec<LauncherIntent>,
 ) {
     let dark = view.dark;
+    let (status, status_color) = phone_install_status(view, roles);
+    let install_status = InstallStatus {
+        text: status,
+        color: status_color,
+    };
+    let install_enabled =
+        view.adb_ready() && view.selected_connected_device().is_some() && !view.busy.install;
+    if ui.available_width() < super::STACK_BREAKPOINT {
+        ui.vertical(|ui| {
+            phone_hero(ui, view, dark, roles, intents);
+            ui.add_space(theme::SPACE[2]);
+            phone_apps_card(ui, view, dark, roles, intents);
+            ui.add_space(theme::SPACE[2]);
+            phone_tools_card(ui, view, dark, roles, intents);
+            ui.add_space(theme::SPACE[2]);
+            adb_connection_card(ui, view, dark, roles, intents);
+            ui.add_space(theme::SPACE[2]);
+            active_windows_card(ui, view, roles);
+            ui.add_space(theme::SPACE[2]);
+            install_card(
+                ui,
+                view,
+                dark,
+                roles,
+                install_enabled,
+                install_status,
+                intents,
+            );
+        });
+        return;
+    }
     let (left_width, gap, right_width) = split_widths(ui, 0.58);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -745,18 +823,26 @@ pub(super) fn phone_home_view(
             ui.set_width(left_width);
             phone_hero(ui, view, dark, roles, intents);
             ui.add_space(gap);
-            phone_apps_card(ui, roles);
+            phone_apps_card(ui, view, dark, roles, intents);
             ui.add_space(gap);
             phone_tools_card(ui, view, dark, roles, intents);
         });
         ui.add_space(gap);
         ui.vertical(|ui| {
             ui.set_width(right_width);
-            adb_connection_card(ui, view, dark, roles);
+            adb_connection_card(ui, view, dark, roles, intents);
             ui.add_space(gap);
             active_windows_card(ui, view, roles);
             ui.add_space(gap);
-            install_card(ui, view, dark, roles, availability.install_apk, intents);
+            install_card(
+                ui,
+                view,
+                dark,
+                roles,
+                install_enabled,
+                install_status,
+                intents,
+            );
         });
     });
 }
@@ -768,34 +854,13 @@ fn phone_hero(
     roles: &Roles,
     intents: &mut Vec<LauncherIntent>,
 ) {
+    let headline = phone_hero_headline(view);
     ui_components::card(
         ui,
         roles.surface_container_high,
         theme::CORNER_HERO_SETUP,
         16,
         |ui| {
-            ui.set_min_height(180.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                section_label(ui, "Phone mode", roles);
-                ui_components::chip(
-                    ui,
-                    "AdbPhone",
-                    roles.primary_container,
-                    roles.on_primary_container,
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ActionButton::surface("Refresh tools")
-                        .icon(Icon::Refresh)
-                        .height(32.0)
-                        .padding_x(12.0)
-                        .show(ui, true, dark, roles)
-                    {
-                        intents.push(LauncherIntent::RefreshPhoneTools);
-                    }
-                });
-            });
-            ui.add_space(theme::SPACE[2]);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui_components::status_badge(
@@ -808,7 +873,7 @@ fn phone_hero(
                 ui.add_space(16.0);
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new(SetupReadiness::PairingPending.label())
+                        RichText::new(headline)
                             .font(theme::font_headline_lg())
                             .color(roles.on_surface),
                     );
@@ -831,27 +896,163 @@ fn phone_hero(
                     });
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(170.0, 78.0),
-                        egui::Layout::top_down(egui::Align::RIGHT),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(
-                                RichText::new(view.active_windows.to_string())
-                                    .font(theme::font_headline_lg())
-                                    .color(roles.secondary),
-                            );
-                            ui.label(
-                                RichText::new("Active windows")
-                                    .font(theme::font_label_md())
-                                    .color(roles.on_surface_variant),
-                            );
-                            ui.label(
-                                RichText::new("1 audio/clipboard owner")
-                                    .font(theme::font_label_md())
-                                    .color(roles.on_surface_variant),
-                            );
-                        },
+                    if ActionButton::surface("Refresh tools")
+                        .icon(Icon::Refresh)
+                        .height(32.0)
+                        .padding_x(12.0)
+                        .show(ui, true, dark, roles)
+                    {
+                        intents.push(LauncherIntent::RefreshPhoneTools);
+                    }
+                });
+            });
+        },
+    );
+}
+
+fn phone_apps_card(
+    ui: &mut Ui,
+    view: &LauncherView,
+    dark: bool,
+    roles: &Roles,
+    intents: &mut Vec<LauncherIntent>,
+) {
+    let can_refresh =
+        view.adb_ready() && view.selected_connected_device().is_some() && !view.phone_apps_loading;
+    let unavailable = if view.selected_connected_device().is_some() {
+        None
+    } else {
+        Some(
+            match view.selected_adb_device().map(|device| device.state) {
+                Some(AdbDeviceState::Unauthorized) => "Unauthorized",
+                Some(AdbDeviceState::Offline) => "Offline",
+                Some(AdbDeviceState::Unknown) => "Unknown",
+                Some(AdbDeviceState::Device) | None => "No device",
+            },
+        )
+    };
+    ui_components::card(
+        ui,
+        roles.surface_container,
+        theme::CORNER_LARGE_INCREASED,
+        16,
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                card_heading(ui, "Phone apps", roles);
+                if !view.phone_apps.is_empty() {
+                    ui_components::chip(
+                        ui,
+                        &format!("{} apps", view.phone_apps.len()),
+                        roles.primary_container,
+                        roles.on_primary_container,
+                    );
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ActionButton::tonal("Refresh apps")
+                        .icon(Icon::Sync)
+                        .height(32.0)
+                        .padding_x(12.0)
+                        .show(ui, can_refresh, dark, roles)
+                    {
+                        intents.push(LauncherIntent::RefreshPhoneApps);
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            if let Some(message) = unavailable {
+                ui.label(
+                    RichText::new(message)
+                        .font(theme::font_body_md())
+                        .color(roles.on_surface_variant),
+                );
+                return;
+            }
+            if view.phone_apps_loading {
+                ui.label(
+                    RichText::new("Loading...")
+                        .font(theme::font_body_md())
+                        .color(roles.on_surface_variant),
+                );
+                return;
+            }
+            if let Some(error) = &view.phone_apps_error {
+                ui.label(RichText::new(error).color(roles.error));
+                return;
+            }
+            if view.phone_apps.is_empty() {
+                ui.label(
+                    RichText::new("No apps")
+                        .font(theme::font_body_md())
+                        .color(roles.on_surface_variant),
+                );
+                return;
+            }
+            let gap = theme::SPACE[1];
+            let tile_width = ((ui.available_width() - gap) / 2.0).max(0.0);
+            egui::ScrollArea::vertical()
+                .max_height(212.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for row in view.phone_apps.chunks(2) {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            for (index, app) in row.iter().enumerate() {
+                                if index > 0 {
+                                    ui.add_space(gap);
+                                }
+                                ui.vertical(|ui| {
+                                    ui.set_width(tile_width);
+                                    phone_app_tile(ui, app, tile_width, roles);
+                                });
+                            }
+                        });
+                        ui.add_space(gap);
+                    }
+                });
+        },
+    );
+}
+
+fn phone_app_tile(ui: &mut Ui, app: &PhoneApp, tile_width: f32, roles: &Roles) {
+    ui_components::card(
+        ui,
+        roles.surface_container_high,
+        theme::CORNER_LARGE,
+        8,
+        |ui| {
+            ui.set_min_height(44.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui_components::icon_tile(
+                    ui,
+                    36.0,
+                    theme::CORNER_MEDIUM,
+                    roles.primary_container,
+                    app_icon(&app.package),
+                    roles.on_primary_container,
+                    18.0,
+                );
+                let text_width = (tile_width - 16.0 - 36.0 - 8.0).max(40.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.set_max_width(text_width);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&app.label)
+                                .font(theme::font_title_md())
+                                .color(roles.on_surface),
+                        )
+                        .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&app.package)
+                                .font(theme::font_mono_sm())
+                                .color(roles.on_surface_variant),
+                        )
+                        .truncate(),
                     );
                 });
             });
@@ -859,42 +1060,17 @@ fn phone_hero(
     );
 }
 
-fn phone_apps_card(ui: &mut Ui, roles: &Roles) {
-    ui_components::card(
-        ui,
-        roles.surface_container,
-        theme::CORNER_LARGE_INCREASED,
-        16,
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                card_heading(ui, "Phone apps", roles);
-                ui_components::chip(
-                    ui,
-                    "Apps pending",
-                    roles.secondary_container,
-                    roles.on_secondary_container,
-                );
-            });
-            ui.add_space(theme::SPACE[2]);
-            ui.label(
-                RichText::new("Pairing pending")
-                    .font(theme::font_title_md())
-                    .color(roles.on_surface),
-            );
-            ui.add_space(theme::SPACE[1]);
-            ui_components::divider(ui, roles);
-            ui.add_space(theme::SPACE[1]);
-            ui.label(
-                RichText::new("APK install pending")
-                    .font(theme::font_body_md())
-                    .color(roles.on_surface_variant),
-            );
-        },
-    );
-}
-
-fn adb_connection_card(ui: &mut Ui, view: &LauncherView, dark: bool, roles: &Roles) {
+fn adb_connection_card(
+    ui: &mut Ui,
+    view: &mut LauncherView,
+    dark: bool,
+    roles: &Roles,
+    intents: &mut Vec<LauncherIntent>,
+) {
+    let (status_label, status_tone) = adb_connection_status(view);
+    let adb_ready = view.adb_ready();
+    let adb_status = view.adb_status.clone();
+    let scrcpy_status = view.scrcpy_status.clone();
     ui_components::card(
         ui,
         roles.surface_container,
@@ -905,12 +1081,7 @@ fn adb_connection_card(ui: &mut Ui, view: &LauncherView, dark: bool, roles: &Rol
                 ui.spacing_mut().item_spacing.x = 8.0;
                 card_heading(ui, "ADB connection", roles);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui_components::tone_chip(
-                        ui,
-                        SetupReadiness::PairingPending.label(),
-                        Tone::Primary,
-                        roles,
-                    );
+                    ui_components::tone_chip(ui, status_label, status_tone, roles);
                 });
             });
             ui.add_space(theme::SPACE[2]);
@@ -958,7 +1129,7 @@ fn adb_connection_card(ui: &mut Ui, view: &LauncherView, dark: bool, roles: &Rol
                 cell(
                     ui,
                     "ADB",
-                    view.adb_status.as_ref(),
+                    adb_status.as_ref(),
                     ToolKind::Adb,
                     format!(
                         "ADB {}.{}.{}",
@@ -969,22 +1140,185 @@ fn adb_connection_card(ui: &mut Ui, view: &LauncherView, dark: bool, roles: &Rol
                 cell(
                     ui,
                     "scrcpy",
-                    view.scrcpy_status.as_ref(),
+                    scrcpy_status.as_ref(),
                     ToolKind::Scrcpy,
                     format!("scrcpy {}.{}", MIN_SCRCPY_VERSION.0, MIN_SCRCPY_VERSION.1),
                 );
             });
+            let mode = view.adb_connection_mode;
+            ui.add_space(theme::SPACE[1]);
+            let mode_labels = [
+                AdbConnectionMode::Wired.label(),
+                AdbConnectionMode::Wireless.label(),
+            ];
+            let selected_mode = match mode {
+                AdbConnectionMode::Wired => 0,
+                AdbConnectionMode::Wireless => 1,
+            };
+            if let Some(index) =
+                ui_components::pill_tabs(ui, &mode_labels, selected_mode, dark, roles)
+            {
+                let next = if index == 0 {
+                    AdbConnectionMode::Wired
+                } else {
+                    AdbConnectionMode::Wireless
+                };
+                if next != mode {
+                    intents.push(LauncherIntent::SetAdbConnectionMode(next));
+                }
+            }
             ui.add_space(theme::SPACE[2]);
-            ui.horizontal_wrapped(|ui| {
+            let busy = view.adb_busy;
+            if mode == AdbConnectionMode::Wireless {
+                ui.label(
+                    RichText::new("Wireless IP:port")
+                        .font(theme::font_label_md())
+                        .color(roles.on_surface_variant),
+                );
+                ui.add_space(2.0);
+                text_field(
+                    ui,
+                    "adb_host_port",
+                    &mut view.adb_host_port_input,
+                    "192.168.1.5:5555",
+                    dark,
+                    roles,
+                );
+                let host_port = view.adb_host_port_input.trim().to_owned();
+                let host_valid = parse_host_port(&host_port).is_ok();
+                if !host_port.is_empty() && !host_valid {
+                    ui.label(
+                        RichText::new("Invalid address")
+                            .font(theme::font_label_md())
+                            .color(roles.error),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Pairing code")
+                        .font(theme::font_label_md())
+                        .color(roles.on_surface_variant),
+                );
+                ui.add_space(2.0);
+                text_field(
+                    ui,
+                    "adb_pairing_code",
+                    &mut view.adb_pairing_code_input,
+                    "123456",
+                    dark,
+                    roles,
+                );
+                let code = view.adb_pairing_code_input.trim().to_owned();
+                let code_valid = validate_pairing_code(&code).is_ok();
+                if !code.is_empty() && !code_valid {
+                    ui.label(
+                        RichText::new("Invalid code")
+                            .font(theme::font_label_md())
+                            .color(roles.error),
+                    );
+                }
+                let can_connect = adb_ready && !busy && host_valid;
+                let can_pair = can_connect && code_valid;
+                let disconnect_serial = view
+                    .selected_connected_device()
+                    .filter(|device| device.transport == AdbTransport::Wireless)
+                    .map(|device| device.serial.clone());
+                let can_disconnect = adb_ready && !busy && disconnect_serial.is_some();
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if ActionButton::primary("Connect")
+                        .icon(Icon::Wifi)
+                        .height(34.0)
+                        .padding_x(12.0)
+                        .show(ui, can_connect, dark, roles)
+                    {
+                        intents.push(LauncherIntent::ConnectPhone(host_port.clone()));
+                    }
+                    if ActionButton::secondary("Pair Phone")
+                        .icon(Icon::Link)
+                        .height(34.0)
+                        .padding_x(12.0)
+                        .show(ui, can_pair, dark, roles)
+                    {
+                        intents.push(LauncherIntent::PairPhone {
+                            host_port: host_port.clone(),
+                            code: code.clone(),
+                        });
+                    }
+                    if ActionButton::tonal("Disconnect")
+                        .icon(Icon::LinkOff)
+                        .height(34.0)
+                        .padding_x(12.0)
+                        .show(ui, can_disconnect, dark, roles)
+                        && let Some(serial) = disconnect_serial.clone()
+                    {
+                        intents.push(LauncherIntent::DisconnectPhone(serial));
+                    }
+                });
+            }
+            if let Some(error) = &view.adb_error {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(error)
+                        .font(theme::font_label_md())
+                        .color(roles.error),
+                );
+            }
+            if mode == AdbConnectionMode::Wireless {
+                ui.add_space(theme::SPACE[2]);
+            } else if view.adb_error.is_some() {
+                ui.add_space(8.0);
+            }
+            ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let capabilities = backend::BackendCapabilities::for_kind(BackendKind::AdbPhone);
-                if capabilities.max_concurrent_windows.is_none() {
-                    ui_components::tone_chip(ui, "Windows unlimited", Tone::Neutral, roles);
-                }
-                if capabilities.manual_pin_shortcuts {
-                    ui_components::tone_chip(ui, "Manual pins only", Tone::Neutral, roles);
-                }
+                ui.label(
+                    RichText::new("Devices")
+                        .font(theme::font_label_lg())
+                        .color(roles.on_surface_variant),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ActionButton::tonal("Refresh devices")
+                        .icon(Icon::Refresh)
+                        .height(28.0)
+                        .padding_x(10.0)
+                        .font(theme::font_label_md())
+                        .show(ui, adb_ready && !busy, dark, roles)
+                    {
+                        intents.push(LauncherIntent::RefreshAdbDevices);
+                    }
+                });
             });
+            ui.add_space(4.0);
+            let mode_devices: Vec<&AdbDevice> = view
+                .adb_devices
+                .iter()
+                .filter(|device| mode.matches_transport(device.transport))
+                .collect();
+            if mode_devices.is_empty() {
+                ui.label(
+                    RichText::new("No devices")
+                        .font(theme::font_body_md())
+                        .color(roles.on_surface_variant),
+                );
+            } else {
+                let selected_serial = view.adb_selected_serial.clone();
+                let mut selected_now = None;
+                for device in mode_devices {
+                    if phone_device_row(
+                        ui,
+                        device,
+                        selected_serial.as_deref() == Some(device.serial.as_str()),
+                        roles,
+                    ) {
+                        selected_now = Some(device.serial.clone());
+                    }
+                    ui.add_space(4.0);
+                }
+                if let Some(serial) = selected_now {
+                    intents.push(LauncherIntent::SelectAdbDevice(serial));
+                }
+            }
         },
     );
 }
@@ -1036,25 +1370,198 @@ fn active_windows_card(ui: &mut Ui, view: &LauncherView, roles: &Roles) {
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("{} windows", view.active_windows))
-                                    .font(theme::font_title_md())
-                                    .color(roles.on_primary_container),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new("Audio owner")
-                                            .font(theme::font_mono_sm())
-                                            .color(roles.on_primary_container),
-                                    );
-                                },
-                            );
-                        });
+                        ui.label(
+                            RichText::new(format!("{} windows", view.active_windows))
+                                .font(theme::font_title_md())
+                                .color(roles.on_primary_container),
+                        );
                     });
             }
         },
     );
+}
+
+fn aosp_install_status(view: &LauncherView, roles: &Roles) -> (&'static str, egui::Color32) {
+    if view.busy.install {
+        ("Installing...", roles.primary)
+    } else if view.phase == LauncherPhase::Ready {
+        ("Session ready", roles.primary)
+    } else {
+        ("Session required", roles.on_surface_variant)
+    }
+}
+
+fn phone_install_status(view: &LauncherView, roles: &Roles) -> (&'static str, egui::Color32) {
+    if view.busy.install {
+        ("Installing...", roles.primary)
+    } else if view.adb_ready() && view.selected_connected_device().is_some() {
+        ("Device ready", roles.primary)
+    } else {
+        ("Device required", roles.on_surface_variant)
+    }
+}
+
+fn phone_hero_headline(view: &LauncherView) -> &'static str {
+    if view.adb_ready() && view.selected_connected_device().is_some() {
+        return "Phone connected";
+    }
+    match view.selected_adb_device().map(|device| device.state) {
+        Some(AdbDeviceState::Unauthorized) => "Unauthorized",
+        Some(AdbDeviceState::Offline) => "Offline",
+        Some(AdbDeviceState::Unknown) => "Unknown",
+        Some(AdbDeviceState::Device) => "Pairing pending",
+        None if view.adb_connection_mode == AdbConnectionMode::Wired => "No device",
+        None => "Pairing pending",
+    }
+}
+
+fn adb_connection_status(view: &LauncherView) -> (&'static str, Tone) {
+    if view.adb_busy {
+        return ("Working...", Tone::Neutral);
+    }
+    if view.adb_ready() && view.selected_connected_device().is_some() {
+        return ("Connected", Tone::Primary);
+    }
+    if let Some(device) = view.selected_adb_device() {
+        return match device.state {
+            AdbDeviceState::Device => ("Connected", Tone::Primary),
+            AdbDeviceState::Unauthorized => ("Unauthorized", Tone::Error),
+            AdbDeviceState::Offline => ("Offline", Tone::Neutral),
+            AdbDeviceState::Unknown => ("Unknown", Tone::Neutral),
+        };
+    }
+    if !view.adb_ready() {
+        return match view.adb_status.as_ref() {
+            Some(ToolStatus::Missing) => ("ADB missing", Tone::Error),
+            Some(ToolStatus::TooOld { .. }) => ("ADB outdated", Tone::Secondary),
+            Some(ToolStatus::Failed) => ("Tool check failed", Tone::Error),
+            Some(ToolStatus::Ready { .. }) | None => ("Checking...", Tone::Neutral),
+        };
+    }
+    ("Disconnected", Tone::Secondary)
+}
+
+fn device_state_label(state: AdbDeviceState) -> &'static str {
+    match state {
+        AdbDeviceState::Device => "Connected",
+        AdbDeviceState::Unauthorized => "Unauthorized",
+        AdbDeviceState::Offline => "Offline",
+        AdbDeviceState::Unknown => "Unknown",
+    }
+}
+
+fn device_transport_label(transport: AdbTransport) -> &'static str {
+    match transport {
+        AdbTransport::Usb => "USB",
+        AdbTransport::Wireless => "Wireless",
+    }
+}
+
+fn device_transport_icon(transport: AdbTransport) -> Icon {
+    match transport {
+        AdbTransport::Usb => Icon::Usb,
+        AdbTransport::Wireless => Icon::Wifi,
+    }
+}
+
+fn phone_device_row(ui: &mut Ui, device: &AdbDevice, selected: bool, roles: &Roles) -> bool {
+    let width = ui.available_width().max(0.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 48.0), egui::Sense::click());
+    let title = device.display_name().to_owned();
+    let subtitle = format!(
+        "{} · {} · {}",
+        device_transport_label(device.transport),
+        device_state_label(device.state),
+        device.serial
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            true,
+            selected,
+            device.serial.as_str(),
+        )
+    });
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = response.hovered();
+    let hover_t = ui_components::animate_state(
+        ui.ctx(),
+        response.id.with("hover"),
+        hovered && !selected,
+        theme::MOTION_SHORT3,
+    );
+    let select_t = ui_components::animate_state(
+        ui.ctx(),
+        response.id.with("selected"),
+        selected,
+        theme::MOTION_SHORT4,
+    );
+    let fill = ui_components::mix(
+        ui_components::mix(
+            roles.surface_container_low,
+            roles.surface_container_high,
+            hover_t,
+        ),
+        roles.primary_container,
+        select_t,
+    );
+    let foreground = ui_components::mix(roles.on_surface, roles.on_primary_container, select_t);
+    let variant = ui_components::mix(
+        roles.on_surface_variant,
+        roles.on_primary_container,
+        select_t,
+    );
+    let painter = ui.painter();
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            theme::corner(theme::CORNER_MEDIUM),
+            egui::Stroke::new(2.0_f32, roles.primary),
+            egui::StrokeKind::Outside,
+        );
+    }
+    painter.rect_filled(rect, theme::corner(theme::CORNER_MEDIUM), fill);
+    paint_icon(
+        painter,
+        device_transport_icon(device.transport),
+        egui::Pos2::new(rect.left() + 20.0, rect.center().y),
+        18.0,
+        if selected { foreground } else { roles.primary },
+    );
+    paint_icon(
+        painter,
+        if selected {
+            Icon::CheckCircle
+        } else {
+            Icon::RadioUnchecked
+        },
+        egui::Pos2::new(rect.right() - 18.0, rect.center().y),
+        18.0,
+        if selected {
+            foreground
+        } else {
+            theme::with_alpha(foreground, 0.5)
+        },
+    );
+    let text_clip = egui::Rect::from_min_max(
+        egui::Pos2::new(rect.left() + 38.0, rect.top()),
+        egui::Pos2::new(rect.right() - 34.0, rect.bottom()),
+    );
+    let painter = painter.with_clip_rect(text_clip);
+    let title_galley = painter.layout_no_wrap(title, theme::font_title_md(), foreground);
+    let title_height = title_galley.size().y;
+    let subtitle_galley = painter.layout_no_wrap(subtitle, theme::font_mono_sm(), variant);
+    let total_height = title_height + 2.0 + subtitle_galley.size().y;
+    let top = rect.center().y - total_height / 2.0;
+    painter.galley(
+        egui::Pos2::new(rect.left() + 38.0, top),
+        title_galley,
+        foreground,
+    );
+    painter.galley(
+        egui::Pos2::new(rect.left() + 38.0, top + title_height + 2.0),
+        subtitle_galley,
+        variant,
+    );
+    response.clicked()
 }

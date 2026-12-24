@@ -15,7 +15,7 @@
 > [!IMPORTANT]
 > **Project stage: `v0.4.0-alpha` is tagged (`f67dbc344a9681f9b84201f20442ad8bba55fee8`) and published on 2026-12-23 as the latest Windows x64 pre-release (commit `6a52093`, PRs #50-#58).**
 > The [v0.4.0-alpha release page](https://github.com/rakamhndra/serapis/releases/tag/v0.4.0-alpha) ships an unsigned portable zip and per-user NSIS 3.10 installer with the M3 Expressive Launcher GUI, Roboto theme, final brand assets, `--setup` dual modes, BYO Phone tool status, and manifest-tracked shortcut cleanup.
-> It has **Windows playback-only audio**: crosvm's automatic vhost-user `virtio-snd` + `win_audio`/WASAPI path plays 48 kHz stereo S16 PCM, while microphone/capture, volume UI, and device picker are not implemented ([ADR-0028](docs/adr/0028-windows-audio-transport.md)).
+> It has **Windows playback-only audio**: crosvm's automatic vhost-user `virtio-snd` + `win_audio`/WASAPI path plays 48 kHz stereo S16 PCM, the launcher Audio tile controls the Windows master playback volume, and microphone/capture and device picker are not implemented ([ADR-0028](docs/adr/0028-windows-audio-transport.md)).
 > The alpha also has no Play Services and no ARM, and it needs a WHPX-capable Windows 10 22H2+ or Windows 11 host (with no Python runtime requirement).
 > Start with the [quickstart](docs/alpha/quickstart.md) and read the [limitations](docs/alpha/limitations.md) first.
 >
