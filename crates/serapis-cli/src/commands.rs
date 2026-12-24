@@ -5,6 +5,7 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::cli::MAX_DISPLAYS;
+use crate::image_setup;
 use base64::Engine;
 use serapis_agent_protocol::rpc::{Method, Request, Response};
 use serapis_core::error::AppError;
@@ -13,7 +14,6 @@ use serapis_core::session::{
     SessionConfig, SessionFileError, SessionRecord, config_path, state_path,
 };
 use serapis_core::state::State;
-use serapis_hypervisor::{gpt, image};
 use serapis_provision::channel::Channel;
 
 use crate::cli::{AppCommand, Cli, Command, DevCommand, LogsCommand, SessionCommand};
@@ -571,13 +571,9 @@ fn run_init(
     }
 
     let data = data_dir(cli);
-    let config_file = config_path(&data);
     let disk = data.join("gpt.raw");
 
-    let ready = config_file.is_file()
-        && disk.is_file()
-        && data.join("kernel.bin").is_file()
-        && data.join("initramfs.img").is_file();
+    let ready = image_setup::launchable_image(&data);
     if ready && !force {
         if cli.json {
             println!(
@@ -636,11 +632,27 @@ fn run_init(
             "gpt.raw",
             "session.json",
         ] {
-            let _ = std::fs::remove_file(data.join(name));
+            match std::fs::remove_file(data.join(name)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(Failure::general(format!(
+                        "cannot remove {} during reset: {error}",
+                        data.join(name).display()
+                    )));
+                }
+            }
         }
     }
 
-    let artifacts = image::build(&vendor_dir, &data, None).map_err(|error| {
+    let assembled = image_setup::assemble_from_vendor_dir(
+        &data,
+        &vendor_dir,
+        &cli.profile,
+        &|| false,
+        &mut |_| {},
+    )
+    .map_err(|error| {
         Failure::new(
             AppError::Prerequisite,
             format!(
@@ -649,44 +661,28 @@ fn run_init(
             ),
         )
     })?;
-    let super_raw = data.join("super.raw");
-    let rows = gpt::build_gpt_disk(&vendor_dir, &super_raw, &disk, gpt::DEFAULT_SIZE, "serapis")
-        .map_err(|error| {
-            Failure::new(
-                AppError::Prerequisite,
-                format!("cannot build the boot disk: {error}"),
-            )
-        })?;
-
-    let config = SessionConfig {
-        profile: cli.profile.clone(),
-        memory_mb: 3072,
-        gpu_mode: GpuMode::Guest,
-        session: "serapis".to_owned(),
-        image_dir: data.clone(),
-        disk: disk.clone(),
-    };
-    config.write(&config_file).map_err(|error| {
-        Failure::general(format!("cannot write {}: {error}", config_file.display()))
-    })?;
 
     if cli.json {
-        let names: Vec<&str> = artifacts.iter().map(|a| a.name.as_str()).collect();
+        let names: Vec<&str> = assembled
+            .artifacts
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
         println!(
             "{}",
             serde_json::json!({
                 "data_dir": data.display().to_string(),
                 "disk": disk.display().to_string(),
                 "artifacts": names,
-                "partitions": rows.len(),
+                "partitions": assembled.partitions,
             })
         );
     } else {
         println!(
             "initialized {} ({} artifacts, {} partitions)",
             data.display(),
-            artifacts.len(),
-            rows.len()
+            assembled.artifacts.len(),
+            assembled.partitions
         );
     }
     Ok(())
@@ -743,37 +739,6 @@ fn install_from_channel(data: &Path, reference: &str) -> Result<PathBuf, Failure
         download_verified(&entry.url, &archive, entry.size, &entry.id)?;
     }
 
-    let staging = images.join(format!("{}.extract", entry.id));
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|error| {
-        Failure::new(
-            AppError::Prerequisite,
-            format!("cannot create {}: {error}", staging.display()),
-        )
-    })?;
-
-    let extracted = extract_archive(&archive, &staging).and_then(|()| {
-        let marker = serde_json::json!({
-            "datetime": entry.datetime,
-            "id": entry.id,
-            "url": entry.url,
-            "size": entry.size,
-        });
-        std::fs::write(staging.join(CHANNEL_MARKER), marker.to_string()).map_err(|error| {
-            Failure::new(
-                AppError::Prerequisite,
-                format!(
-                    "cannot write the channel marker in {}: {error}",
-                    staging.display()
-                ),
-            )
-        })
-    });
-    if let Err(error) = extracted {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(error);
-    }
-
     // A directory without the marker is a leftover from an interrupted run; replace it.
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|error| {
@@ -783,16 +748,36 @@ fn install_from_channel(data: &Path, reference: &str) -> Result<PathBuf, Failure
             )
         })?;
     }
-    std::fs::rename(&staging, &dir).map_err(|error| {
-        let _ = std::fs::remove_dir_all(&staging);
+
+    image_setup::safe_extract_archive(&archive, &dir, &|| false, &mut |_| {}).map_err(|error| {
         Failure::new(
             AppError::Prerequisite,
-            format!(
-                "cannot move the extracted image to {}: {error}",
-                dir.display()
-            ),
+            format!("cannot extract {}: {error}", archive.display()),
         )
     })?;
+    let marker = serde_json::json!({
+        "datetime": entry.datetime,
+        "id": entry.id,
+        "url": entry.url,
+        "size": entry.size,
+    });
+    if let Err(error) = std::fs::write(dir.join(CHANNEL_MARKER), marker.to_string()) {
+        if let Err(cleanup) = std::fs::remove_dir_all(&dir) {
+            if cleanup.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "warning: cannot clean incomplete channel directory {}: {cleanup}",
+                    dir.display()
+                );
+            }
+        }
+        return Err(Failure::new(
+            AppError::Prerequisite,
+            format!(
+                "cannot write the channel marker in {}: {error}",
+                dir.display()
+            ),
+        ));
+    }
     Ok(dir)
 }
 
@@ -862,32 +847,6 @@ fn download_verified(url: &str, target: &Path, size: u64, sha256: &str) -> Resul
             format!("cannot wait for curl: {error}"),
         )),
     }
-}
-
-/// Extracts a zip with the `tar` shipped by Windows 10+ (bsdtar) and by every supported Linux.
-fn extract_archive(archive: &Path, dest: &Path) -> Result<(), Failure> {
-    let status = ProcessCommand::new("tar")
-        .arg("-xf")
-        .arg(archive)
-        .arg("-C")
-        .arg(dest)
-        .status()
-        .map_err(|error| {
-            Failure::new(
-                AppError::Prerequisite,
-                format!("cannot run tar (needed to extract the image): {error}"),
-            )
-        })?;
-    if !status.success() {
-        return Err(Failure::new(
-            AppError::Prerequisite,
-            format!(
-                "cannot extract {}: tar exited with {status}",
-                archive.display()
-            ),
-        ));
-    }
-    Ok(())
 }
 
 fn run_logs_collect(cli: &Cli, output: Option<&Path>) -> Result<(), Failure> {

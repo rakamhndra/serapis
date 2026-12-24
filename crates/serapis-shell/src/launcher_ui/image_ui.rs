@@ -78,7 +78,7 @@ pub(super) fn transfer_panel(
                         .height(28.0)
                         .padding_x(10.0)
                         .font(theme::font_label_md())
-                        .show(ui, true, dark, roles)
+                        .show(ui, transfer.cancellable, dark, roles)
                     {
                         intents.push(LauncherIntent::CancelImageTransfer);
                     }

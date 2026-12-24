@@ -156,6 +156,35 @@ class ProvenanceTests(unittest.TestCase):
                  "--build-recipe", "tools/release/build-aosp.sh@abc123"],
                 True,
             ),
+            (
+                ["--source-origin", "aosp-ci-mirror",
+                 "--build-id", "16968706",
+                 "--aosp-target", "aosp_x86_64-trunk_staging-userdebug",
+                 "--upstream-url", "https://ci.android.com/builds/submitted/16968706/latest/super.img",
+                 "--kernel-source", "https://android.googlesource.com/kernel/common/+/android16-6.12"],
+                True,
+            ),
+            (
+                ["--source-origin", "aosp-ci-mirror",
+                 "--build-id", "16968706"],
+                False,
+            ),
+            (
+                ["--source-origin", "aosp-ci-mirror",
+                 "--build-id", "16968706",
+                 "--aosp-target", "aosp_x86_64-trunk_staging-userdebug",
+                 "--upstream-url", "http://ci.android.com/builds/submitted/16968706/latest/super.img",
+                 "--kernel-source", "https://android.googlesource.com/kernel/common/+/android16-6.12"],
+                False,
+            ),
+            (
+                ["--source-origin", "aosp-ci-mirror",
+                 "--build-id", "16968706",
+                 "--aosp-target", "aosp_x86_64-trunk_staging-userdebug",
+                 "--upstream-url", "https://ci.android.com/builds/submitted/16968706/latest/super.img",
+                 "--kernel-source", "http://android.googlesource.com/kernel/common"],
+                False,
+            ),
             (["--source-origin", "local-user-supplied"], False),
             (["--source-origin", "aosp-ci-development-only"], False),
         ]
@@ -205,6 +234,79 @@ class ProvenanceTests(unittest.TestCase):
                 ]
                 with self.assertRaises(SystemExit):
                     write_manifest.main()
+
+    def test_aosp_ci_mirror_requires_explicit_numeric_build_id(self):
+        for extra in (
+            ["--source-origin", "aosp-ci-mirror"],
+            ["--source-origin", "aosp-ci-mirror", "--build-id", "build-abc"],
+        ):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                out = root / "out"
+                vendor = root / "vendor"
+                out.mkdir()
+                vendor.mkdir()
+                (vendor / "super.img").write_bytes(b"super")
+                for name in write_manifest.ARTIFACTS:
+                    (out / name).write_bytes(name.encode())
+                sys.argv = [
+                    "write_manifest.py",
+                    "--out", str(out / "artifacts.json"),
+                    "--vendor", str(vendor),
+                    "--out-dir", str(out),
+                    *extra,
+                ]
+                with self.assertRaises(SystemExit):
+                    write_manifest.main()
+
+    def test_aosp_ci_mirror_provenance_fields_are_recorded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            vendor = root / "vendor"
+            out.mkdir()
+            vendor.mkdir()
+            (vendor / "super.img").write_bytes(b"super")
+            for name in write_manifest.ARTIFACTS:
+                (out / name).write_bytes(name.encode())
+            manifest_path = out / "artifacts.json"
+            sys.argv = [
+                "write_manifest.py",
+                "--out", str(manifest_path),
+                "--vendor", str(vendor),
+                "--out-dir", str(out),
+                "--source-origin", "aosp-ci-mirror",
+                "--build-id", "16968706",
+                "--ci-branch", "aosp-android-latest-release",
+                "--aosp-target", "aosp_x86_64-trunk_staging-userdebug",
+                "--upstream-url", "https://ci.android.com/builds/submitted/16968706/latest/super.img",
+                "--kernel-source", "https://android.googlesource.com/kernel/common/+/android16-6.12",
+            ]
+            self.assertEqual(write_manifest.main(), 0)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            provenance = manifest["provenance"]
+            self.assertEqual(provenance["source_origin"], "aosp-ci-mirror")
+            self.assertEqual(provenance["aosp_build_id"], "16968706")
+            self.assertEqual(provenance["aosp_target"], "aosp_x86_64-trunk_staging-userdebug")
+            self.assertEqual(
+                provenance["upstream_url"],
+                "https://ci.android.com/builds/submitted/16968706/latest/super.img",
+            )
+            self.assertEqual(
+                provenance["kernel_source"],
+                "https://android.googlesource.com/kernel/common/+/android16-6.12",
+            )
+            self.assertEqual(provenance["ci_branch"], "aosp-android-latest-release")
+            self.assertTrue(provenance["distribution_eligible"])
+            self.assertEqual(manifest["guest_source"]["build_id"], "16968706")
+
+    def test_https_url_validation_requires_an_authority(self):
+        self.assertTrue(write_manifest.is_https_url("https://example.invalid/image.zip"))
+        self.assertFalse(write_manifest.is_https_url("http://example.invalid/image.zip"))
+        self.assertFalse(write_manifest.is_https_url("https:///image.zip"))
+        self.assertFalse(write_manifest.is_https_url("https://?x=1"))
+        self.assertFalse(write_manifest.is_https_url("https://example.invalid/a b.zip"))
+        self.assertFalse(write_manifest.is_https_url(None))
 
     def test_invalid_source_origin_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

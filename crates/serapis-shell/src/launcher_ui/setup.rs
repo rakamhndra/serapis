@@ -301,7 +301,7 @@ fn setup_aosp_card(
                             (error, roles.error, String::new(), 0.0_f32)
                         } else if image_error {
                             ("Image check failed", roles.error, String::new(), 0.0_f32)
-                        } else if complete_bytes > 0 {
+                        } else if view.image_ready {
                             (
                                 "Image ready",
                                 roles.primary,

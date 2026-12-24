@@ -51,6 +51,7 @@ use serapis_agent_protocol::window::{
     AppIcon, CloseState, FocusState, ResizeState, parse_app_icon, parse_close_state,
     parse_focus_state, parse_resize_state,
 };
+use serapis_cli::image_setup::{self, ImageStatus, SetupError, SetupPhase, SetupProgress};
 use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
 use serapis_core::state::State;
 use serapis_provision::channel_v2::{
@@ -162,16 +163,16 @@ struct PendingLaunchApp {
 #[derive(Debug)]
 enum ImageDownloadResult {
     Present,
-    Downloaded,
-    Cancelled,
-    Failed(String),
+    Ready,
+    Cancelled(String),
+    Failed { label: String, detail: String },
 }
 
 #[derive(Debug)]
 enum ImageImportResult {
     Imported(ImageImportOutcome),
-    Cancelled,
-    Failed(String),
+    Cancelled(String),
+    Failed { label: String, detail: String },
 }
 
 #[derive(Debug)]
@@ -372,6 +373,9 @@ impl App {
             backend: effective_mode,
             started: Instant::now(),
         });
+        if let Err(error) = image_setup::recover_stale_staging(&data_dir) {
+            crate::shell_log!("image staging recovery failed: {error}");
+        }
         let mut app = Self {
             data_dir,
             settings,
@@ -460,6 +464,8 @@ impl App {
             Ok(usage) => {
                 self.launcher.image_bytes = usage.bytes;
                 self.launcher.image_files = image_file_sizes(&self.data_dir).unwrap_or_default();
+                self.launcher.image_ready =
+                    image_setup::image_status(&self.data_dir) == ImageStatus::Ready;
                 self.launcher.image_error = None;
             }
             Err(error) => {
@@ -540,9 +546,9 @@ impl App {
             ctx.request_repaint();
             return;
         }
-        if self.image_check_running {
-            crate::shell_log!("image delete refused while image check is running");
-            self.report_error("Action failed", "Stop download first");
+        if self.image_check_running || self.image_transfer_cancel.is_some() {
+            crate::shell_log!("image delete refused while image setup is running");
+            self.report_error("Action failed", "Stop image setup first");
             self.launcher.image_confirm = false;
             ctx.request_repaint();
             return;
@@ -1149,27 +1155,37 @@ impl App {
             kind: ImageTransferKind::Download,
             downloaded_bytes: 0,
             total_bytes: 0,
+            cancellable: true,
         });
         self.launcher.channel_error = None;
         self.launcher.image_import_error = None;
         self.message = "Downloading...".to_owned();
-        crate::shell_log!("starting channel v2 image download");
+        crate::shell_log!("starting channel v2 image setup");
         let sender = self.launcher_events.clone();
         let ctx = ctx.clone();
         let data_dir = self.data_dir.clone();
         std::thread::spawn(move || {
+            if image_setup::image_status(&data_dir) == ImageStatus::Ready {
+                if sender
+                    .send(LauncherEvent::ImageDownload(ImageDownloadResult::Present))
+                    .is_err()
+                {
+                    crate::shell_log!("image download result was not delivered");
+                }
+                ctx.request_repaint();
+                return;
+            }
             let manifest = match ChannelV2Manifest::load(&url) {
                 Ok(manifest) => manifest,
                 Err(error) => {
                     crate::shell_log!("channel manifest load failed: {error}");
-                    let label = match error {
-                        ManifestError::Fetch(_) => "Download failed",
-                        _ => "Channel invalid",
-                    };
+                    let label = manifest_error_label(&error).to_owned();
+                    let detail = error.to_string();
                     if sender
-                        .send(LauncherEvent::ImageDownload(ImageDownloadResult::Failed(
-                            label.to_owned(),
-                        )))
+                        .send(LauncherEvent::ImageDownload(ImageDownloadResult::Failed {
+                            label,
+                            detail,
+                        }))
                         .is_err()
                     {
                         crate::shell_log!("image download result was not delivered");
@@ -1178,28 +1194,52 @@ impl App {
                     return;
                 }
             };
+            if let Err(error) = image_setup::clean_start_floor(manifest.size)
+                .and_then(|required| image_setup::check_space(&data_dir, required))
+            {
+                let label = setup_error_label(&error).to_owned();
+                let detail = error.to_string();
+                if sender
+                    .send(LauncherEvent::ImageDownload(ImageDownloadResult::Failed {
+                        label,
+                        detail,
+                    }))
+                    .is_err()
+                {
+                    crate::shell_log!("image download result was not delivered");
+                }
+                ctx.request_repaint();
+                return;
+            }
             let target = data_dir
                 .join("images")
                 .join(format!("{}.zip", manifest.sha256));
+            let mut archive_ready = false;
             if target.is_file() {
+                let verify_event = ImageTransferProgress {
+                    kind: ImageTransferKind::Verify,
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    cancellable: true,
+                };
+                if sender
+                    .send(LauncherEvent::ImageTransferProgress(verify_event))
+                    .is_err()
+                {
+                    crate::shell_log!("image progress was not delivered");
+                }
+                ctx.request_repaint();
                 match verify_file(&target, manifest.size, &manifest.sha256) {
-                    Ok(()) => {
-                        if sender
-                            .send(LauncherEvent::ImageDownload(ImageDownloadResult::Present))
-                            .is_err()
-                        {
-                            crate::shell_log!("image download result was not delivered");
-                        }
-                        ctx.request_repaint();
-                        return;
-                    }
+                    Ok(()) => archive_ready = true,
                     Err(DownloadError::DigestMismatch) => {
                         if let Err(error) = std::fs::remove_file(&target) {
                             if error.kind() != std::io::ErrorKind::NotFound {
                                 crate::shell_log!("cannot remove stale image: {error}");
+                                let label = "Download failed".to_owned();
+                                let detail = format!("cannot remove stale archive: {error}");
                                 if sender
                                     .send(LauncherEvent::ImageDownload(
-                                        ImageDownloadResult::Failed("Download failed".to_owned()),
+                                        ImageDownloadResult::Failed { label, detail },
                                     ))
                                     .is_err()
                                 {
@@ -1212,10 +1252,13 @@ impl App {
                     }
                     Err(error) => {
                         crate::shell_log!("existing image verification failed: {error}");
+                        let label = "Download failed".to_owned();
+                        let detail = error.to_string();
                         if sender
-                            .send(LauncherEvent::ImageDownload(ImageDownloadResult::Failed(
-                                "Download failed".to_owned(),
-                            )))
+                            .send(LauncherEvent::ImageDownload(ImageDownloadResult::Failed {
+                                label,
+                                detail,
+                            }))
                             .is_err()
                         {
                             crate::shell_log!("image download result was not delivered");
@@ -1225,41 +1268,101 @@ impl App {
                     }
                 }
             }
+            if !archive_ready {
+                let progress_sender = sender.clone();
+                let progress_ctx = ctx.clone();
+                let cancel_for_download = Arc::clone(&cancel);
+                let result = download_resumable_with_progress(
+                    &manifest,
+                    &target,
+                    move |progress| {
+                        let event = LauncherEvent::ImageTransferProgress(ImageTransferProgress {
+                            kind: ImageTransferKind::Download,
+                            downloaded_bytes: progress.downloaded_bytes,
+                            total_bytes: progress.total_bytes,
+                            cancellable: true,
+                        });
+                        if progress_sender.send(event).is_err() {
+                            crate::shell_log!("image download progress was not delivered");
+                        }
+                        progress_ctx.request_repaint();
+                    },
+                    move || cancel_for_download.load(Ordering::SeqCst),
+                );
+                match result {
+                    Ok(()) => {
+                        crate::shell_log!("channel v2 image downloaded and verified");
+                    }
+                    Err(DownloadError::Cancelled) => {
+                        crate::shell_log!("channel v2 image download cancelled");
+                        let outcome =
+                            ImageDownloadResult::Cancelled("Download cancelled".to_owned());
+                        if sender.send(LauncherEvent::ImageDownload(outcome)).is_err() {
+                            crate::shell_log!("image download result was not delivered");
+                        }
+                        ctx.request_repaint();
+                        return;
+                    }
+                    Err(DownloadError::DigestMismatch) => {
+                        crate::shell_log!("channel v2 image download failed: digest mismatch");
+                        let outcome = ImageDownloadResult::Failed {
+                            label: "SHA-256 mismatch".to_owned(),
+                            detail: "the downloaded archive did not match the channel SHA-256"
+                                .to_owned(),
+                        };
+                        if sender.send(LauncherEvent::ImageDownload(outcome)).is_err() {
+                            crate::shell_log!("image download result was not delivered");
+                        }
+                        ctx.request_repaint();
+                        return;
+                    }
+                    Err(error) => {
+                        crate::shell_log!("channel v2 image download failed: {error}");
+                        let outcome = ImageDownloadResult::Failed {
+                            label: download_error_label(&error).to_owned(),
+                            detail: error.to_string(),
+                        };
+                        if sender.send(LauncherEvent::ImageDownload(outcome)).is_err() {
+                            crate::shell_log!("image download result was not delivered");
+                        }
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+            }
             let progress_sender = sender.clone();
             let progress_ctx = ctx.clone();
-            let cancel_for_download = Arc::clone(&cancel);
-            let result = download_resumable_with_progress(
-                &manifest,
+            let cancel_for_setup = Arc::clone(&cancel);
+            let mut on_progress = move |progress: SetupProgress| {
+                let event = LauncherEvent::ImageTransferProgress(transfer_from_setup(progress));
+                if progress_sender.send(event).is_err() {
+                    crate::shell_log!("image setup progress was not delivered");
+                }
+                progress_ctx.request_repaint();
+            };
+            let result = image_setup::assemble_from_archive(
+                &data_dir,
                 &target,
-                move |progress| {
-                    let event = LauncherEvent::ImageTransferProgress(ImageTransferProgress {
-                        kind: ImageTransferKind::Download,
-                        downloaded_bytes: progress.downloaded_bytes,
-                        total_bytes: progress.total_bytes,
-                    });
-                    if progress_sender.send(event).is_err() {
-                        crate::shell_log!("image download progress was not delivered");
-                    }
-                    progress_ctx.request_repaint();
-                },
-                move || cancel_for_download.load(Ordering::SeqCst),
+                &manifest.sha256,
+                "phone",
+                &|| cancel_for_setup.load(Ordering::SeqCst),
+                &mut on_progress,
             );
             let outcome = match result {
-                Ok(()) => {
-                    crate::shell_log!("channel v2 image downloaded and verified");
-                    ImageDownloadResult::Downloaded
+                Ok(_) => {
+                    crate::shell_log!("channel v2 image extracted, assembled, and ready");
+                    ImageDownloadResult::Ready
                 }
-                Err(DownloadError::Cancelled) => {
-                    crate::shell_log!("channel v2 image download cancelled");
-                    ImageDownloadResult::Cancelled
-                }
-                Err(DownloadError::DigestMismatch) => {
-                    crate::shell_log!("channel v2 image download failed: digest mismatch");
-                    ImageDownloadResult::Failed("SHA-256 mismatch".to_owned())
+                Err(SetupError::Cancelled) => {
+                    crate::shell_log!("channel v2 image setup cancelled");
+                    ImageDownloadResult::Cancelled("Setup cancelled".to_owned())
                 }
                 Err(error) => {
-                    crate::shell_log!("channel v2 image download failed: {error}");
-                    ImageDownloadResult::Failed("Download failed".to_owned())
+                    crate::shell_log!("channel v2 image setup failed: {error}");
+                    ImageDownloadResult::Failed {
+                        label: setup_error_label(&error).to_owned(),
+                        detail: error.to_string(),
+                    }
                 }
             };
             if sender.send(LauncherEvent::ImageDownload(outcome)).is_err() {
@@ -1282,6 +1385,7 @@ impl App {
             kind: ImageTransferKind::Import,
             downloaded_bytes: 0,
             total_bytes: 0,
+            cancellable: true,
         });
         self.launcher.channel_error = None;
         self.launcher.image_import_error = None;
@@ -1298,12 +1402,19 @@ impl App {
                     } else {
                         "Picker failed"
                     };
-                    LauncherEvent::ImageImport(ImageImportResult::Failed(label.to_owned()))
+                    LauncherEvent::ImageImport(ImageImportResult::Failed {
+                        label: label.to_owned(),
+                        detail: error,
+                    })
                 }
-                Ok(None) => LauncherEvent::ImageImport(ImageImportResult::Cancelled),
+                Ok(None) => LauncherEvent::ImageImport(ImageImportResult::Cancelled(
+                    "Import cancelled".to_owned(),
+                )),
                 Ok(Some(path)) => {
                     if cancel.load(Ordering::SeqCst) {
-                        LauncherEvent::ImageImport(ImageImportResult::Cancelled)
+                        LauncherEvent::ImageImport(ImageImportResult::Cancelled(
+                            "Import cancelled".to_owned(),
+                        ))
                     } else {
                         crate::shell_log!("starting local image import");
                         let progress_sender = sender.clone();
@@ -1317,6 +1428,7 @@ impl App {
                                         kind: ImageTransferKind::Import,
                                         downloaded_bytes: progress.copied_bytes,
                                         total_bytes: progress.total_bytes,
+                                        cancellable: true,
                                     });
                                 if progress_sender.send(event).is_err() {
                                     crate::shell_log!("image import progress was not delivered");
@@ -1336,11 +1448,76 @@ impl App {
                                     "image imported: {name} ({} bytes)",
                                     outcome.bytes
                                 );
-                                LauncherEvent::ImageImport(ImageImportResult::Imported(outcome))
+                                let is_zip = outcome
+                                    .target
+                                    .extension()
+                                    .and_then(|extension| extension.to_str())
+                                    .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
+                                if !is_zip {
+                                    LauncherEvent::ImageImport(ImageImportResult::Imported(outcome))
+                                } else {
+                                    let sha = outcome
+                                        .target
+                                        .file_stem()
+                                        .and_then(|stem| stem.to_str())
+                                        .unwrap_or("")
+                                        .to_owned();
+                                    let progress_sender = sender.clone();
+                                    let progress_ctx = ctx.clone();
+                                    let cancel_for_setup = Arc::clone(&cancel);
+                                    let mut on_progress = move |progress: SetupProgress| {
+                                        let event = LauncherEvent::ImageTransferProgress(
+                                            transfer_from_setup(progress),
+                                        );
+                                        if progress_sender.send(event).is_err() {
+                                            crate::shell_log!(
+                                                "image setup progress was not delivered"
+                                            );
+                                        }
+                                        progress_ctx.request_repaint();
+                                    };
+                                    let assembled = image_setup::assemble_from_archive(
+                                        &data_dir,
+                                        &outcome.target,
+                                        &sha,
+                                        "phone",
+                                        &|| cancel_for_setup.load(Ordering::SeqCst),
+                                        &mut on_progress,
+                                    );
+                                    match assembled {
+                                        Ok(_) => {
+                                            crate::shell_log!(
+                                                "imported archive extracted and assembled"
+                                            );
+                                            LauncherEvent::ImageImport(ImageImportResult::Imported(
+                                                outcome,
+                                            ))
+                                        }
+                                        Err(SetupError::Cancelled) => {
+                                            crate::shell_log!("imported archive setup cancelled");
+                                            LauncherEvent::ImageImport(
+                                                ImageImportResult::Cancelled(
+                                                    "Setup cancelled".to_owned(),
+                                                ),
+                                            )
+                                        }
+                                        Err(error) => {
+                                            crate::shell_log!(
+                                                "imported archive setup failed: {error}"
+                                            );
+                                            LauncherEvent::ImageImport(ImageImportResult::Failed {
+                                                label: setup_error_label(&error).to_owned(),
+                                                detail: error.to_string(),
+                                            })
+                                        }
+                                    }
+                                }
                             }
                             Err(ImageImportError::Cancelled) => {
                                 crate::shell_log!("image import cancelled");
-                                LauncherEvent::ImageImport(ImageImportResult::Cancelled)
+                                LauncherEvent::ImageImport(ImageImportResult::Cancelled(
+                                    "Import cancelled".to_owned(),
+                                ))
                             }
                             Err(error) => {
                                 crate::shell_log!("image import failed: {error}");
@@ -1367,9 +1544,10 @@ impl App {
                                         }
                                     }
                                 };
-                                LauncherEvent::ImageImport(ImageImportResult::Failed(
-                                    label.to_owned(),
-                                ))
+                                LauncherEvent::ImageImport(ImageImportResult::Failed {
+                                    label: label.to_owned(),
+                                    detail: error.to_string(),
+                                })
                             }
                         }
                     }
@@ -2501,6 +2679,10 @@ impl App {
         if self.launcher.busy.start_stop {
             return;
         }
+        if self.image_check_running || self.image_transfer_cancel.is_some() {
+            self.report_error("Action failed", "Image setup in progress");
+            return;
+        }
         self.launcher.busy.start_stop = true;
         self.message = "starting Serapis...".to_owned();
         let data_dir = self.data_dir.clone();
@@ -3078,27 +3260,27 @@ impl App {
                     self.launcher.image_transfer = None;
                     match result {
                         ImageDownloadResult::Present => {
-                            crate::shell_log!("channel v2 image already present");
+                            crate::shell_log!("channel v2 image already ready");
                             self.launcher.channel_error = None;
                             self.launcher.image_import_error = None;
                             self.message = "Image ready".to_owned();
                         }
-                        ImageDownloadResult::Downloaded => {
-                            crate::shell_log!("channel v2 image downloaded");
+                        ImageDownloadResult::Ready => {
+                            crate::shell_log!("channel v2 image ready");
                             self.launcher.channel_error = None;
                             self.launcher.image_import_error = None;
-                            self.message = "Image downloaded".to_owned();
+                            self.message = "Image ready".to_owned();
                         }
-                        ImageDownloadResult::Cancelled => {
-                            crate::shell_log!("channel v2 image download cancelled");
+                        ImageDownloadResult::Cancelled(message) => {
+                            crate::shell_log!("channel v2 image setup cancelled: {message}");
                             self.launcher.channel_error = None;
                             self.launcher.image_import_error = None;
-                            self.message = "Download cancelled".to_owned();
+                            self.message = message;
                         }
-                        ImageDownloadResult::Failed(label) => {
-                            crate::shell_log!("channel v2 image failed: {label}");
+                        ImageDownloadResult::Failed { label, detail } => {
+                            crate::shell_log!("channel v2 image failed ({label}): {detail}");
                             self.launcher.channel_error = Some(label.clone());
-                            self.report_error("Action failed", label);
+                            self.report_error(label, detail);
                         }
                     }
                     self.refresh_image_usage();
@@ -3119,16 +3301,16 @@ impl App {
                             self.launcher.image_import_error = None;
                             self.message = "Image imported".to_owned();
                         }
-                        ImageImportResult::Cancelled => {
-                            crate::shell_log!("image import cancelled");
+                        ImageImportResult::Cancelled(message) => {
+                            crate::shell_log!("image import cancelled: {message}");
                             self.launcher.channel_error = None;
                             self.launcher.image_import_error = None;
-                            self.message = "Import cancelled".to_owned();
+                            self.message = message;
                         }
-                        ImageImportResult::Failed(label) => {
-                            crate::shell_log!("image import failed: {label}");
+                        ImageImportResult::Failed { label, detail } => {
+                            crate::shell_log!("image import failed ({label}): {detail}");
                             self.launcher.image_import_error = Some(label.clone());
-                            self.report_error("Action failed", label);
+                            self.report_error(label, detail);
                         }
                     }
                     self.refresh_image_usage();
@@ -3374,6 +3556,56 @@ fn run_preflight(data_dir: &Path) -> PreflightSummary {
             }
         }
         Err(error) => PreflightSummary::unavailable(format!("cannot run preflight: {error}")),
+    }
+}
+
+fn transfer_from_setup(progress: SetupProgress) -> ImageTransferProgress {
+    let (kind, cancellable) = match progress.phase {
+        SetupPhase::Verifying => (ImageTransferKind::Verify, true),
+        SetupPhase::Extracting => (ImageTransferKind::Extract, true),
+        SetupPhase::Assembling => (ImageTransferKind::Assemble, true),
+        SetupPhase::Finalizing => (ImageTransferKind::Assemble, false),
+    };
+    ImageTransferProgress {
+        kind,
+        downloaded_bytes: progress.done_bytes,
+        total_bytes: progress.total_bytes.unwrap_or(0),
+        cancellable,
+    }
+}
+
+fn setup_error_label(error: &SetupError) -> &'static str {
+    match error {
+        SetupError::Cancelled => "Setup cancelled",
+        SetupError::ToolMissing(_) => "Extract tool missing",
+        SetupError::UnsafeArchive(_) => "Unsafe archive",
+        SetupError::InvalidArchive(_) => "Invalid archive",
+        SetupError::InsufficientSpace { .. } | SetupError::NoSpace => "Not enough space",
+        SetupError::PartialImage => "Partial image",
+        SetupError::InvalidImage(_) => "Invalid image",
+        SetupError::Gpt(_) | SetupError::Session(_) | SetupError::Io { .. } => "Setup failed",
+        SetupError::Overflow => "Setup failed",
+        _ => "Setup failed",
+    }
+}
+
+fn manifest_error_label(error: &ManifestError) -> &'static str {
+    if error.is_unavailable() {
+        return "Channel unavailable";
+    }
+    match error {
+        ManifestError::Fetch(_) => "Download failed",
+        _ => "Channel invalid",
+    }
+}
+
+fn download_error_label(error: &DownloadError) -> &'static str {
+    if error.is_unavailable() {
+        return "Image unavailable";
+    }
+    match error {
+        DownloadError::DigestMismatch => "SHA-256 mismatch",
+        _ => "Download failed",
     }
 }
 
@@ -3729,6 +3961,42 @@ mod tests {
     }
 
     #[test]
+    fn manifest_and_download_errors_map_to_honest_unavailable_labels() {
+        assert_eq!(
+            manifest_error_label(&ManifestError::ManifestForbidden),
+            "Channel unavailable"
+        );
+        assert_eq!(
+            manifest_error_label(&ManifestError::ManifestNotFound),
+            "Channel unavailable"
+        );
+        assert_eq!(
+            manifest_error_label(&ManifestError::Fetch("timeout".to_owned())),
+            "Download failed"
+        );
+        assert_eq!(
+            manifest_error_label(&ManifestError::InvalidSha256),
+            "Channel invalid"
+        );
+        assert_eq!(
+            download_error_label(&DownloadError::HttpStatus(403)),
+            "Image unavailable"
+        );
+        assert_eq!(
+            download_error_label(&DownloadError::HttpStatus(404)),
+            "Image unavailable"
+        );
+        assert_eq!(
+            download_error_label(&DownloadError::HttpStatus(500)),
+            "Download failed"
+        );
+        assert_eq!(
+            download_error_label(&DownloadError::Cancelled),
+            "Download failed"
+        );
+    }
+
+    #[test]
     fn a_relative_data_dir_is_absolute_for_child_working_directory() {
         let resolved = absolute_data_dir(Path::new("data"));
         assert!(resolved.is_absolute(), "{}", resolved.display());
@@ -3761,5 +4029,55 @@ mod tests {
                 "CON (com.example.CON)".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn setup_progress_maps_to_ui_stages() {
+        let stages = [
+            (SetupPhase::Verifying, ImageTransferKind::Verify, true),
+            (SetupPhase::Extracting, ImageTransferKind::Extract, true),
+            (SetupPhase::Assembling, ImageTransferKind::Assemble, true),
+            (SetupPhase::Finalizing, ImageTransferKind::Assemble, false),
+        ];
+        for (phase, kind, cancellable) in stages {
+            let progress = transfer_from_setup(SetupProgress {
+                phase,
+                done_bytes: 7,
+                total_bytes: Some(10),
+            });
+            assert_eq!(progress.kind, kind);
+            assert_eq!(progress.kind.label(), kind.label());
+            assert!(progress.cancellable == cancellable);
+            assert_eq!(progress.downloaded_bytes, 7);
+            assert_eq!(progress.total_bytes, 10);
+        }
+    }
+
+    #[test]
+    fn setup_errors_map_to_actionable_labels() {
+        assert_eq!(
+            setup_error_label(&SetupError::ToolMissing("tar".to_owned())),
+            "Extract tool missing"
+        );
+        assert_eq!(
+            setup_error_label(&SetupError::UnsafeArchive("entry".to_owned())),
+            "Unsafe archive"
+        );
+        assert_eq!(
+            setup_error_label(&SetupError::InvalidArchive("zip".to_owned())),
+            "Invalid archive"
+        );
+        assert_eq!(
+            setup_error_label(&SetupError::InsufficientSpace {
+                required: 10,
+                available: 1
+            }),
+            "Not enough space"
+        );
+        assert_eq!(
+            setup_error_label(&SetupError::InvalidImage("boot".to_owned())),
+            "Invalid image"
+        );
+        assert_eq!(setup_error_label(&SetupError::Cancelled), "Setup cancelled");
     }
 }

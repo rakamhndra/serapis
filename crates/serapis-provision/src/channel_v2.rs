@@ -1,8 +1,9 @@
 //! Channel v2 manifest validation and resumable download helpers.
 //!
-//! The manifest is a single JSON object with schema version 2, provenance origin `self-built-aosp`,
-//! an HTTPS URL, a 64 character SHA-256 hex digest, and a positive byte size.
-//! The manifest is unsigned metadata, so origin validation checks the declared provenance field
+//! The manifest is a single JSON object with schema version 2, an allowed provenance origin
+//! (`self-built-aosp` or `aosp-ci-mirror`), an HTTPS URL, a 64 character SHA-256 hex digest, and
+//! a positive byte size.
+//! The manifest is unsigned metadata, so origin validation checks the declared provenance fields
 //! and does not replace a cryptographic signature; official distribution still relies on the
 //! trusted manifest source.
 //! HTTP transport uses the system `curl` executable with argv only, never shell interpolation.
@@ -18,14 +19,18 @@ use sha2::{Digest, Sha256};
 
 /// Required channel v2 schema version.
 pub const SCHEMA_VERSION: u64 = 2;
-/// Required provenance origin for official channel images.
+/// Provenance origin for in-house AOSP builds.
 pub const REQUIRED_ORIGIN: &str = "self-built-aosp";
-/// Built-in Cloudflare R2 Channel v2 manifest endpoint used by the launcher.
+/// Provenance origin for mirrored AOSP CI vendor image archives.
+pub const MIRROR_ORIGIN: &str = "aosp-ci-mirror";
+/// Provenance origins accepted by the official channel v2 manifest.
+pub const ALLOWED_ORIGINS: &[&str] = &[REQUIRED_ORIGIN, MIRROR_ORIGIN];
+/// Built-in GitHub Releases Channel v2 manifest endpoint used by the launcher.
 ///
-/// This single repository-owned custom-domain URL replaces user-supplied manifest input in Setup
-/// and Settings. Update this one line when the live bucket or manifest path moves.
+/// This single repository-owned release URL replaces user-supplied manifest input in Setup
+/// and Settings. Update this one line when the live repository or manifest path moves.
 pub const DEFAULT_CHANNEL_V2_MANIFEST_URL: &str =
-    "https://releases.serapis.dev/serapis/channel-v2.json";
+    "https://github.com/rakamhndra/serapis-images/releases/latest/download/channel-v2.json";
 
 /// Validated channel v2 manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +40,11 @@ pub struct ChannelV2Manifest {
     pub url: String,
     pub sha256: String,
     pub size: u64,
+    pub aosp_build_id: Option<String>,
+    pub aosp_target: Option<String>,
+    pub upstream_url: Option<String>,
+    pub kernel_source: Option<String>,
+    pub ci_branch: Option<String>,
 }
 
 /// Manifest validation failure.
@@ -50,6 +60,26 @@ pub enum ManifestError {
     MissingOrigin,
     #[error("untrusted channel provenance origin: {0}")]
     UntrustedOrigin(String),
+    #[error("aosp-ci-mirror provenance requires aosp_build_id")]
+    MissingAospBuildId,
+    #[error("aosp-ci-mirror aosp_build_id must be a digits-only string: {0}")]
+    InvalidAospBuildId(String),
+    #[error("aosp-ci-mirror provenance requires aosp_target")]
+    MissingAospTarget,
+    #[error("aosp-ci-mirror provenance requires upstream_url")]
+    MissingUpstreamUrl,
+    #[error("aosp-ci-mirror upstream_url is not HTTPS: {0}")]
+    NotHttpsUpstreamUrl(String),
+    #[error("aosp-ci-mirror provenance requires kernel_source")]
+    MissingKernelSource,
+    #[error("aosp-ci-mirror kernel_source is not HTTPS: {0}")]
+    NotHttpsKernelSource(String),
+    #[error("aosp-ci-mirror ci_branch must be a non-empty string")]
+    InvalidCiBranch,
+    #[error("channel manifest is unavailable (HTTP 403)")]
+    ManifestForbidden,
+    #[error("channel manifest is unavailable (HTTP 404)")]
+    ManifestNotFound,
     #[error("channel download URL is missing")]
     MissingUrl,
     #[error("channel download URL is not HTTPS: {0}")]
@@ -62,6 +92,13 @@ pub enum ManifestError {
     Read { path: String, reason: String },
     #[error("cannot fetch channel manifest: {0}")]
     Fetch(String),
+}
+
+impl ManifestError {
+    /// Whether a manifest fetch failed because the remote channel or image is unavailable.
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, Self::ManifestForbidden | Self::ManifestNotFound)
+    }
 }
 
 /// Resumable download action chosen from the `.part` offset and HTTP status.
@@ -90,6 +127,13 @@ pub enum DownloadError {
     DigestMismatch,
     #[error("download cancelled")]
     Cancelled,
+}
+
+impl DownloadError {
+    /// Whether the download failed because the remote image is unavailable.
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, Self::HttpStatus(403 | 404))
+    }
 }
 
 /// Live byte progress for resumable image downloads.
@@ -139,14 +183,25 @@ impl ChannelV2Manifest {
             .get("origin")
             .and_then(Value::as_str)
             .ok_or(ManifestError::MissingOrigin)?;
-        if origin != REQUIRED_ORIGIN {
-            return Err(ManifestError::UntrustedOrigin(origin.to_owned()));
-        }
+        let (aosp_build_id, aosp_target, upstream_url, kernel_source, ci_branch) = match origin {
+            REQUIRED_ORIGIN => (None, None, None, None, None),
+            MIRROR_ORIGIN => {
+                let mirror = validate_mirror_provenance(provenance)?;
+                (
+                    Some(mirror.aosp_build_id),
+                    Some(mirror.aosp_target),
+                    Some(mirror.upstream_url),
+                    Some(mirror.kernel_source),
+                    mirror.ci_branch,
+                )
+            }
+            _ => return Err(ManifestError::UntrustedOrigin(origin.to_owned())),
+        };
         let url = value
             .get("url")
             .and_then(Value::as_str)
             .ok_or(ManifestError::MissingUrl)?;
-        if !url.to_ascii_lowercase().starts_with("https://") {
+        if !is_https_url(url) {
             return Err(ManifestError::NotHttps(url.to_owned()));
         }
         let sha256 = value
@@ -169,13 +224,18 @@ impl ChannelV2Manifest {
             url: url.to_owned(),
             sha256: sha256.to_ascii_lowercase(),
             size,
+            aosp_build_id,
+            aosp_target,
+            upstream_url,
+            kernel_source,
+            ci_branch,
         })
     }
 
     /// Load a manifest from a filesystem path or HTTPS URL.
     pub fn load(reference: &str) -> Result<Self, ManifestError> {
         let json = if reference.to_ascii_lowercase().starts_with("https://") {
-            fetch_with_curl(reference).map_err(ManifestError::Fetch)?
+            fetch_with_curl(reference)?
         } else if reference.contains("://") {
             return Err(ManifestError::Fetch(format!(
                 "channel manifest URL is not HTTPS: {reference}"
@@ -190,14 +250,84 @@ impl ChannelV2Manifest {
     }
 }
 
+fn is_https_url(value: &str) -> bool {
+    if value.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+}
+
+struct MirrorProvenance {
+    aosp_build_id: String,
+    aosp_target: String,
+    upstream_url: String,
+    kernel_source: String,
+    ci_branch: Option<String>,
+}
+
+fn validate_mirror_provenance(provenance: &Value) -> Result<MirrorProvenance, ManifestError> {
+    let build_id = match provenance.get("aosp_build_id") {
+        None | Some(Value::Null) => return Err(ManifestError::MissingAospBuildId),
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| ManifestError::InvalidAospBuildId("not a string".to_owned()))?,
+    };
+    if build_id.is_empty() || !build_id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(ManifestError::InvalidAospBuildId(build_id.to_owned()));
+    }
+    let aosp_target = provenance
+        .get("aosp_target")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(ManifestError::MissingAospTarget)?;
+    let upstream_url = provenance
+        .get("upstream_url")
+        .and_then(Value::as_str)
+        .ok_or(ManifestError::MissingUpstreamUrl)?;
+    if upstream_url.trim().is_empty() {
+        return Err(ManifestError::MissingUpstreamUrl);
+    }
+    if !is_https_url(upstream_url) {
+        return Err(ManifestError::NotHttpsUpstreamUrl(upstream_url.to_owned()));
+    }
+    let kernel_source = provenance
+        .get("kernel_source")
+        .and_then(Value::as_str)
+        .ok_or(ManifestError::MissingKernelSource)?;
+    if kernel_source.trim().is_empty() {
+        return Err(ManifestError::MissingKernelSource);
+    }
+    if !is_https_url(kernel_source) {
+        return Err(ManifestError::NotHttpsKernelSource(
+            kernel_source.to_owned(),
+        ));
+    }
+    let ci_branch = match provenance.get("ci_branch") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.trim().is_empty() => Some(text.to_owned()),
+        Some(_) => return Err(ManifestError::InvalidCiBranch),
+    };
+    Ok(MirrorProvenance {
+        aosp_build_id: build_id.to_owned(),
+        aosp_target: aosp_target.to_owned(),
+        upstream_url: upstream_url.to_owned(),
+        kernel_source: kernel_source.to_owned(),
+        ci_branch,
+    })
+}
+
 fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn fetch_with_curl(url: &str) -> Result<String, String> {
+fn fetch_with_curl(url: &str) -> Result<String, ManifestError> {
     let output = Command::new("curl")
         .args([
-            "--fail",
             "--location",
             "--silent",
             "--show-error",
@@ -212,18 +342,40 @@ fn fetch_with_curl(url: &str) -> Result<String, String> {
             "60",
             "--max-filesize",
             "1048576",
+            "--write-out",
+            "\n%{http_code}",
         ])
         .arg(url)
         .output()
-        .map_err(|error| format!("cannot run curl: {error}"))?;
+        .map_err(|error| ManifestError::Fetch(format!("cannot run curl: {error}")))?;
     if !output.status.success() {
-        return Err(format!(
+        return Err(ManifestError::Fetch(format!(
             "curl exited with {}: {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        )));
     }
-    String::from_utf8(output.stdout).map_err(|error| format!("manifest is not UTF-8: {error}"))
+    let stdout = String::from_utf8(output.stdout)
+        .map_err(|error| ManifestError::Fetch(format!("manifest is not UTF-8: {error}")))?;
+    let (body, status) = stdout
+        .rsplit_once('\n')
+        .ok_or_else(|| ManifestError::Fetch("missing HTTP status from curl".to_owned()))?;
+    let status = status
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| ManifestError::Fetch(format!("invalid HTTP status from curl: {status:?}")))?;
+    classify_manifest_response(status, body)
+}
+
+fn classify_manifest_response(status: u16, body: &str) -> Result<String, ManifestError> {
+    match status {
+        403 => Err(ManifestError::ManifestForbidden),
+        404 => Err(ManifestError::ManifestNotFound),
+        200..=299 => Ok(body.to_owned()),
+        other => Err(ManifestError::Fetch(format!(
+            "manifest returned HTTP status {other}"
+        ))),
+    }
 }
 
 /// Return the HTTP Range header value for a non-zero resume offset.
@@ -731,6 +883,25 @@ mod tests {
         std::fs::write(&headers, b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n").unwrap();
         assert_eq!(read_http_status(&headers), Some(200));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classify_manifest_response_maps_403_and_404_to_named_unavailable_errors() {
+        assert_eq!(
+            classify_manifest_response(403, "forbidden"),
+            Err(ManifestError::ManifestForbidden)
+        );
+        assert_eq!(
+            classify_manifest_response(404, "missing"),
+            Err(ManifestError::ManifestNotFound)
+        );
+        assert_eq!(
+            classify_manifest_response(500, "server error"),
+            Err(ManifestError::Fetch(
+                "manifest returned HTTP status 500".to_owned()
+            ))
+        );
+        assert_eq!(classify_manifest_response(200, "{}"), Ok("{}".to_owned()));
     }
 
     #[test]

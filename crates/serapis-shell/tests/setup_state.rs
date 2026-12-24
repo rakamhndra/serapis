@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use serapis_core::profile::GpuMode;
+use serapis_core::session::{SessionConfig, config_path};
 use serapis_shell::image_store::{
     ImageImportError, delete_image_files, format_freed_bytes, has_local_image, image_usage,
     import_image_with_progress, validate_image_path, validate_import_source,
@@ -359,6 +361,22 @@ fn local_image_detection_requires_core_image_files() {
     for name in ["kernel.bin", "initramfs.img", "gpt.raw"] {
         std::fs::write(dir.join(name), b"x").unwrap();
     }
+    assert!(
+        !has_local_image(&dir),
+        "artifacts without session.json are partial"
+    );
+    SessionConfig {
+        profile: "phone".to_owned(),
+        memory_mb: 3072,
+        gpu_mode: GpuMode::Guest,
+        session: "serapis".to_owned(),
+        image_dir: dir.clone(),
+        disk: dir.join("gpt.raw"),
+    }
+    .write(&config_path(&dir))
+    .unwrap();
     assert!(has_local_image(&dir));
+    std::fs::remove_file(dir.join("gpt.raw")).unwrap();
+    assert!(!has_local_image(&dir));
     let _ = std::fs::remove_dir_all(&dir);
 }

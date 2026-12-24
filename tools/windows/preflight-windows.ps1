@@ -5,7 +5,8 @@
 #
 # Required checks are what a user needs to run the alpha: the Windows build, WHPX, CPU
 # virtualization, free disk space, and the Microsoft Visual C++ 2015-2022 (x64) runtime.
-# The disk floor is 20 GB before `init` writes the 20 GiB image set, and 5 GB once the data
+# The disk floor is 24 GB before `init` writes the archive, extracted vendor files, and 20 GiB image
+# set, and 5 GB once the data
 # directory is complete (the four files `init` itself checks); pass -DataDir or -Initialized to
 # select the post-install floor.
 # Developer checks are needed only to build from source or to run the developer examples:
@@ -88,8 +89,10 @@ $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $vtx = [bool]$cpu.VirtualizationFirmwareEnabled
 Check 'cpu virtualization' ($vtx -or [bool]$hv) ("VirtualizationFirmwareEnabled={0}, HypervisorPresent={1}" -f $vtx, $hv)
 
-# Disk: `init` writes super.raw (8 GiB) and gpt.raw (12 GiB) unless the data dir is already
-# complete, so the floor is 20 GB before an install and 5 GB once nothing will be written.
+# Disk: `init` and Setup AOSP write the archive, ~1.95 GB of extracted vendor files, super.raw
+# (8 GiB), and gpt.raw (12 GiB) unless the data dir is already complete, so the floor is 24 GB
+# before an install and 5 GB once nothing will be written. The exact Rust preflight includes the
+# manifest archive size and 1 GiB headroom; 24 GiB is the conservative ceiling for the current image.
 # A data dir counts as installed exactly when `init` would skip its work: all four files exist.
 # Both the phase and the volume follow the data dir `init` uses, `-DataDir` or the default.
 $dataDir = if ($DataDir) { $DataDir } elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Serapis' } else { '.serapis' }
@@ -99,7 +102,7 @@ $installed = [bool](
     (Test-Path -LiteralPath (Join-Path $dataDir 'kernel.bin') -PathType Leaf) -and
     (Test-Path -LiteralPath (Join-Path $dataDir 'initramfs.img') -PathType Leaf))
 $initialized = $Initialized -or $installed
-$floorGb = if ($initialized) { 5 } else { 20 }
+$floorGb = if ($initialized) { 5 } else { 24 }
 $drive = $null
 $freeBytes = $null
 # `init` writes to -DataDir, or to its own default `%LOCALAPPDATA%\Serapis`, which is not always C:.

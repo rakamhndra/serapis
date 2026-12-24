@@ -37,6 +37,6 @@ Full procedure, flags and hashes: `tools/m1/README.md`.
   Keep exactly one 12.88 GB `gpt-agent.raw`; delete a throwaway copy after comparing its hash.
 - Extract with a loop mount plus `cp -a`; `fsck.erofs --extract` drops `security.selinux`.
 - `mkfs.erofs` must run as root or the extracted tree loses its owners.
-- `--source-origin` is required: only `self-built-aosp` with `--aosp-tag` and `--build-recipe` is `distribution_eligible`; local and AOSP CI inputs are development-only.
+- `--source-origin` is required: `self-built-aosp` with `--aosp-tag` and `--build-recipe`, or `aosp-ci-mirror` with numeric `--build-id` plus complete HTTPS `--aosp-target`, `--upstream-url`, and GPL-2.0 `--kernel-source`, is `distribution_eligible`; local and AOSP CI development inputs are development-only.
 - `--profile` is opt-in and runs after agent/RRO injection and before `mkfs.erofs`; the profile deny-list protects the agent, desktop overlay, injected paths, Settings, SystemUI, WebView, PackageInstaller, PermissionController, launcher, telephony/input stubs and Bluetooth.
 - Allowed compression values are `lz4`, `lz4hc,9` (default), and `lz4hc,12`; keep `LC_ALL=C`, `TZ=UTC`, `umask 022`, `-T 0 --all-time -U clear` and the label/contexts rules unchanged.

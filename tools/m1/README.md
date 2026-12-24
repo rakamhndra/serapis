@@ -41,8 +41,8 @@ sudo tools/m1/build-agent-image.sh \
     --work /path/to/work            # optional; defaults to a temp dir and is deleted
 ```
 
-`--source-origin` is required: `self-built-aosp` (also requires `--aosp-tag` and `--build-recipe`), `local-user-supplied`, or `aosp-ci-development-only`.
-Only `self-built-aosp` sets `distribution_eligible` to true; local and CI inputs remain development-only under `docs/reference/images.md`.
+`--source-origin` is required: `self-built-aosp` (also requires `--aosp-tag` and `--build-recipe`), `aosp-ci-mirror` (also requires numeric `--build-id`), `local-user-supplied`, or `aosp-ci-development-only`.
+Both `self-built-aosp` and `aosp-ci-mirror` can set `distribution_eligible` to true; mirror builds also need `--aosp-target`, `--upstream-url`, and `--kernel-source` with HTTPS URLs, while local and AOSP CI development inputs remain development-only under `docs/reference/images.md`.
 
 `--salt` and `--rollback` are required. `avbtool` defaults the salt to `/dev/urandom`, so without
 it every run produces a different image; the rollback index has no discoverable default and must
@@ -84,9 +84,10 @@ Tuning is allowlisted separately; the initial desktop profile applies no tuning 
 `--compression` selects `lz4`, `lz4hc,9` (default), or `lz4hc,12`; the script rejects any other value and records it in the manifest.
 The deterministic environment pins `LC_ALL=C`, `TZ=UTC`, and `umask 022` in addition to the `mkfs.erofs` and `avbtool` flags below.
 
-Three optional flags record where the image set came from: `--build-id`, `--ci-branch`, and `--kernel-version`.
+The optional `--build-id`, `--ci-branch`, and `--kernel-version` flags record where the image set came from; `aosp-ci-mirror` additionally uses `--aosp-target`, `--upstream-url`, and `--kernel-source`.
 When they are absent the manifest writes `null`, and the kernel banner is still read from `cf-img` when the file `kernel_version.txt` exists.
-The required `--source-origin` and its optional `--aosp-tag`/`--build-recipe` fields are recorded under `provenance` in `artifacts.json`.
+The required `--source-origin` and its optional `--aosp-tag`/`--build-recipe` or `--aosp-target`/`--upstream-url`/`--kernel-source` mirror fields are recorded under `provenance` in `artifacts.json`.
+For `aosp-ci-mirror`, `artifacts.json` records `aosp_build_id`, `aosp_target`, `upstream_url`, `kernel_source`, and optional `ci_branch`; `distribution_eligible` is true only when all required mirror fields are complete and the URLs use HTTPS.
 
 Determinism comes from documented flags:
 

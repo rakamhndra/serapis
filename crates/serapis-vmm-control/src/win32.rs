@@ -14,6 +14,7 @@
 //! child still receives valid standard handles.
 
 use std::io;
+use std::path::Path;
 
 /// A Win32 `HANDLE`. It is an opaque token: this module passes it back to Win32 and never
 /// dereferences it.
@@ -33,6 +34,30 @@ const INVALID_HANDLE_VALUE: usize = usize::MAX;
 unsafe extern "system" {
     fn GetStdHandle(n_std_handle: u32) -> Handle;
     fn SetHandleInformation(object: Handle, mask: u32, flags: u32) -> i32;
+    fn GetDiskFreeSpaceExW(
+        directory_name: *const u16,
+        free_bytes_available_to_caller: *mut u64,
+        total_number_of_bytes: *mut u64,
+        total_number_of_free_bytes: *mut u64,
+    ) -> i32;
+}
+
+/// Free bytes available to this caller on the volume containing `path`.
+pub fn disk_free_bytes(path: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut available = 0u64;
+    let mut total = 0u64;
+    let mut free = 0u64;
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path that lives for the call, and the three
+    // output pointers reference initialized local `u64` values owned by this stack frame.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, &mut free) };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(available)
+    }
 }
 
 /// Clears `HANDLE_FLAG_INHERIT` on this process's standard input, output and error handles.
