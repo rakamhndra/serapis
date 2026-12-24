@@ -1,11 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serapis_shell::launcher::parse_shell_args;
+use serapis_shell::launcher_settings::LauncherMode;
 use serapis_shell::shortcuts::{
     ShortcutAction, ShortcutEntry, ShortcutLocation, ShortcutManifest, ShortcutOwner,
-    app_user_model_id, plan_aosp_sync, plan_custom_aosp_cleanup, plan_manual_pin,
-    plan_manual_unpin, remove_owned_shortcuts, sanitize_shortcut_filename,
+    app_user_model_id, apply_plan_to_manifest, build_shortcut_launch_spec, plan_aosp_sync,
+    plan_custom_aosp_cleanup, plan_manual_pin, plan_manual_unpin, remove_owned_shortcuts,
+    sanitize_shortcut_filename,
 };
+use serapis_shell::shortcuts_win::{desktop_folder_for, start_menu_folder_for};
 
 struct TempDir(PathBuf);
 
@@ -649,6 +653,285 @@ fn remove_owned_shortcuts_refuses_path_traversal_and_non_lnk_names() {
     assert_eq!(report.skipped.len(), 4);
     assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
     assert_eq!(std::fs::read(root.join("Safe.lnk")).unwrap(), b"safe");
+}
+
+#[test]
+fn launch_app_cli_parses_valid_package_and_optional_backend() {
+    let plain = parse_shell_args(["--launch-app", "com.example.phone"]).unwrap();
+    assert_eq!(plain.launch_app.as_deref(), Some("com.example.phone"));
+    assert_eq!(plain.launch_backend, None);
+    assert!(plain.launches.is_empty());
+
+    let phone =
+        parse_shell_args(["--backend", "my_phone", "--launch-app", "com.example.phone"]).unwrap();
+    assert_eq!(phone.launch_app.as_deref(), Some("com.example.phone"));
+    assert_eq!(phone.launch_backend, Some(LauncherMode::MyPhone));
+    assert!(phone.launches.is_empty());
+
+    let aosp = parse_shell_args([
+        "--launch-app",
+        "com.android.settings",
+        "--backend",
+        "custom_aosp",
+    ])
+    .unwrap();
+    assert_eq!(aosp.launch_app.as_deref(), Some("com.android.settings"));
+    assert_eq!(aosp.launch_backend, Some(LauncherMode::CustomAosp));
+    assert!(aosp.launches.is_empty());
+}
+
+#[test]
+fn launch_app_cli_rejects_missing_empty_and_invalid_packages() {
+    let error = parse_shell_args(["--launch-app"]).unwrap_err();
+    assert!(error.contains("--launch-app"), "{error}");
+
+    for bad in [
+        "",
+        "   ",
+        "single",
+        "com..settings",
+        "com.example;calc",
+        "com.example$(id)",
+        "com.example`id`",
+        "com.example app",
+        "com.example/app",
+        "com.example\"",
+    ] {
+        assert!(
+            parse_shell_args(["--launch-app", bad]).is_err(),
+            "{bad:?} should be rejected"
+        );
+    }
+
+    assert!(parse_shell_args(["--backend", "my_phone"]).is_err());
+    assert!(parse_shell_args(["--backend", "bogus", "--launch-app", "com.example.phone"]).is_err());
+    let error = parse_shell_args(["--backend"]).unwrap_err();
+    assert!(error.contains("--backend"), "{error}");
+}
+
+#[test]
+fn launch_app_cli_rejects_combined_flags() {
+    assert!(
+        parse_shell_args([
+            "--launch-app",
+            "com.example.phone",
+            "--launch",
+            "com.example.other"
+        ])
+        .is_err()
+    );
+    assert!(parse_shell_args(["--launch-app", "com.example.phone", "--setup"]).is_err());
+    assert!(
+        parse_shell_args([
+            "--launch-app",
+            "com.example.phone",
+            "--install-apk",
+            "app.apk"
+        ])
+        .is_err()
+    );
+    assert!(
+        parse_shell_args([
+            "--launch-app",
+            "com.example.phone",
+            "--launch-app",
+            "com.example.other"
+        ])
+        .is_err()
+    );
+}
+
+#[test]
+fn my_phone_pin_unpin_transitions_manifest_for_start_menu_and_desktop() {
+    let manifest = ShortcutManifest::default();
+    let pin_start = plan_manual_pin(
+        &manifest,
+        ShortcutOwner::MyPhone,
+        ShortcutLocation::StartMenu,
+        "com.example.phone",
+        "Phone App",
+    )
+    .unwrap();
+    let with_start = apply_plan_to_manifest(&manifest, &pin_start).unwrap();
+    assert_eq!(
+        with_start.entries,
+        vec![entry(
+            ShortcutOwner::MyPhone,
+            ShortcutLocation::StartMenu,
+            "com.example.phone",
+            "Phone App"
+        )]
+    );
+
+    let pin_desktop = plan_manual_pin(
+        &with_start,
+        ShortcutOwner::MyPhone,
+        ShortcutLocation::Desktop,
+        "com.example.phone",
+        "Phone App",
+    )
+    .unwrap();
+    let with_both = apply_plan_to_manifest(&with_start, &pin_desktop).unwrap();
+    assert_eq!(with_both.entries.len(), 2);
+
+    let unpin_start =
+        plan_manual_unpin(&with_both, ShortcutLocation::StartMenu, "com.example.phone");
+    let after_unpin_start = apply_plan_to_manifest(&with_both, &unpin_start).unwrap();
+    assert_eq!(
+        after_unpin_start.entries,
+        vec![entry(
+            ShortcutOwner::MyPhone,
+            ShortcutLocation::Desktop,
+            "com.example.phone",
+            "Phone App"
+        )]
+    );
+
+    let unpin_desktop = plan_manual_unpin(
+        &after_unpin_start,
+        ShortcutLocation::Desktop,
+        "com.example.phone",
+    );
+    let after_unpin_desktop = apply_plan_to_manifest(&after_unpin_start, &unpin_desktop).unwrap();
+    assert!(after_unpin_desktop.entries.is_empty());
+}
+
+#[test]
+fn shortcut_launch_spec_builds_validated_arguments() {
+    let phone =
+        build_shortcut_launch_spec(ShortcutOwner::MyPhone, "com.example.phone", "Phone App")
+            .unwrap();
+    assert_eq!(phone.filename, "Phone App.lnk");
+    assert_eq!(phone.aumid, "Serapis.App.com.example.phone");
+    assert_eq!(
+        phone.arguments,
+        "--backend my_phone --launch-app com.example.phone"
+    );
+
+    let aosp = build_shortcut_launch_spec(
+        ShortcutOwner::CustomAosp,
+        "com.android.settings",
+        "Settings",
+    )
+    .unwrap();
+    assert_eq!(aosp.filename, "Settings.lnk");
+    assert_eq!(aosp.aumid, "Serapis.App.com.android.settings");
+    assert_eq!(
+        aosp.arguments,
+        "--backend custom_aosp --launch-app com.android.settings"
+    );
+}
+
+#[test]
+fn shortcut_launch_spec_rejects_control_and_injection_characters() {
+    for bad_label in [
+        "",
+        " ",
+        "Bad\nName",
+        "Bad\rName",
+        "Bad\tName",
+        "Bad\u{7f}Name",
+        "Bad;Name",
+        "Bad&Name",
+        "Bad|Name",
+        "Bad$Name",
+        "Bad`Name",
+        "Bad'Name",
+        "Bad\"Name",
+        "Bad<Name",
+        "Bad>Name",
+        "Bad$(calc)",
+    ] {
+        assert!(
+            build_shortcut_launch_spec(ShortcutOwner::MyPhone, "com.example.phone", bad_label)
+                .is_err(),
+            "label {bad_label:?} should be rejected"
+        );
+    }
+
+    for bad_package in [
+        "",
+        "single",
+        "com.example;calc",
+        "com.example$(id)",
+        "com.example`id`",
+        "com.example\"",
+        "com.example\nnext",
+        "com.example/app",
+        "com.example app",
+        "com.example&calc",
+    ] {
+        assert!(
+            build_shortcut_launch_spec(ShortcutOwner::MyPhone, bad_package, "Phone App").is_err(),
+            "package {bad_package:?} should be rejected"
+        );
+    }
+}
+
+#[test]
+fn custom_aosp_sync_and_cleanup_preserve_my_phone_manual_pins() {
+    let phone_start = entry(
+        ShortcutOwner::MyPhone,
+        ShortcutLocation::StartMenu,
+        "com.phone.app",
+        "Phone App",
+    );
+    let phone_desktop = entry(
+        ShortcutOwner::MyPhone,
+        ShortcutLocation::Desktop,
+        "com.phone.desktop",
+        "Phone Desktop",
+    );
+    let manifest = ShortcutManifest {
+        schema_version: 1,
+        entries: vec![phone_start.clone(), phone_desktop.clone()],
+    };
+    let sync = plan_aosp_sync(&manifest, &[("com.android.settings", "Settings")]).unwrap();
+    let synced = apply_plan_to_manifest(&manifest, &sync).unwrap();
+    assert!(synced.entries.contains(&phone_start));
+    assert!(synced.entries.contains(&phone_desktop));
+    assert!(synced.entries.iter().any(|item| {
+        item.owner == ShortcutOwner::CustomAosp && item.package == "com.android.settings"
+    }));
+
+    let cleanup = plan_custom_aosp_cleanup(&synced);
+    let cleaned = apply_plan_to_manifest(&synced, &cleanup).unwrap();
+    assert_eq!(cleaned.entries, vec![phone_start, phone_desktop]);
+}
+
+#[test]
+fn manifest_load_accepts_legacy_shell_character_labels_for_cleanup() {
+    let dir = TempDir::new("manifest-legacy-label");
+    let path = ShortcutManifest::path(dir.path());
+    std::fs::write(
+        &path,
+        br#"{"schema_version":1,"entries":[{"owner":"my_phone","location":"start_menu","package":"com.example.mail","label":"Mail & Calendar","filename":"Mail & Calendar.lnk","aumid":"Serapis.App.com.example.mail"}]}"#,
+    )
+    .unwrap();
+    let manifest = ShortcutManifest::load(dir.path()).unwrap();
+    assert_eq!(manifest.entries.len(), 1);
+    assert_eq!(manifest.entries[0].label, "Mail & Calendar");
+    let actions = plan_manual_unpin(&manifest, ShortcutLocation::StartMenu, "com.example.mail");
+    assert_eq!(
+        actions,
+        vec![ShortcutAction::Remove(manifest.entries[0].clone())]
+    );
+}
+
+#[test]
+fn shortcut_folders_use_dedicated_serapis_start_menu_and_desktop() {
+    let appdata = Path::new(r"C:\Users\fixture\AppData\Roaming");
+    let profile = Path::new(r"C:\Users\fixture");
+    assert_eq!(
+        start_menu_folder_for(appdata),
+        appdata
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+            .join("Serapis")
+    );
+    assert_eq!(desktop_folder_for(profile), profile.join("Desktop"));
 }
 
 #[cfg(unix)]

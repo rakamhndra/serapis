@@ -11,6 +11,7 @@ use crate::phone_tools::{
     MIN_ADB_VERSION, MIN_SCRCPY_VERSION, ToolKind, ToolStatus, parse_host_port,
     validate_pairing_code,
 };
+use crate::shortcuts::ShortcutLocation;
 use crate::theme::{self, Roles};
 use crate::ui_components::{
     self, ActionButton, HERO_ACTION_HEIGHT, Tone, connected_left, connected_right, text_field,
@@ -986,6 +987,7 @@ fn phone_apps_card(
                 roles,
                 launch_enabled: view.scrcpy_ready() && serial.is_some(),
                 serial: serial.as_deref(),
+                shortcuts_enabled: crate::shortcuts_win::is_supported(),
             };
             egui::ScrollArea::vertical()
                 .max_height(212.0)
@@ -998,9 +1000,21 @@ fn phone_apps_card(
                                 if index > 0 {
                                     ui.add_space(gap);
                                 }
+                                let pinned_start =
+                                    view.is_phone_pinned(&app.package, ShortcutLocation::StartMenu);
+                                let pinned_desktop =
+                                    view.is_phone_pinned(&app.package, ShortcutLocation::Desktop);
                                 ui.vertical(|ui| {
                                     ui.set_width(tile_width);
-                                    phone_app_tile(ui, app, tile_width, &style, intents);
+                                    phone_app_tile(
+                                        ui,
+                                        app,
+                                        tile_width,
+                                        &style,
+                                        pinned_start,
+                                        pinned_desktop,
+                                        intents,
+                                    );
                                 });
                             }
                         });
@@ -1016,6 +1030,7 @@ struct PhoneTileStyle<'a> {
     roles: &'a Roles,
     launch_enabled: bool,
     serial: Option<&'a str>,
+    shortcuts_enabled: bool,
 }
 
 fn phone_app_tile(
@@ -1023,6 +1038,8 @@ fn phone_app_tile(
     app: &PhoneApp,
     tile_width: f32,
     style: &PhoneTileStyle<'_>,
+    pinned_start: bool,
+    pinned_desktop: bool,
     intents: &mut Vec<LauncherIntent>,
 ) {
     let roles = style.roles;
@@ -1080,6 +1097,57 @@ fn phone_app_tile(
                         });
                     }
                 });
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let start_label = if pinned_start {
+                    "Remove"
+                } else {
+                    "Add to Start Menu"
+                };
+                let start_button = if pinned_start {
+                    ActionButton::surface(start_label)
+                } else {
+                    ActionButton::tonal(start_label)
+                };
+                if start_button
+                    .height(26.0)
+                    .padding_x(10.0)
+                    .font(theme::font_label_md())
+                    .show(ui, style.shortcuts_enabled, style.dark, roles)
+                {
+                    intents.push(LauncherIntent::SetPhoneShortcut {
+                        package: app.package.clone(),
+                        label: app.label.clone(),
+                        location: ShortcutLocation::StartMenu,
+                        pinned: !pinned_start,
+                    });
+                }
+                let desktop_label = if pinned_desktop {
+                    "Remove"
+                } else {
+                    "Add to Desktop"
+                };
+                let desktop_button = if pinned_desktop {
+                    ActionButton::surface(desktop_label)
+                } else {
+                    ActionButton::tonal(desktop_label)
+                };
+                if desktop_button
+                    .height(26.0)
+                    .padding_x(10.0)
+                    .font(theme::font_label_md())
+                    .show(ui, style.shortcuts_enabled, style.dark, roles)
+                {
+                    intents.push(LauncherIntent::SetPhoneShortcut {
+                        package: app.package.clone(),
+                        label: app.label.clone(),
+                        location: ShortcutLocation::Desktop,
+                        pinned: !pinned_desktop,
+                    });
+                }
             });
         },
     );

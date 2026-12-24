@@ -75,6 +75,11 @@ Closing `serapis-shell.exe` leaves the guest session running; use **Stop** in th
 `launcher.ps1 -DataDir .\data` reuses the portable install, and the installed copy uses `%LOCALAPPDATA%\Serapis` by default.
 
 To open the shell directly, run `.\serapis-shell.exe --data-dir .\data` (optionally with `--launch com.android.settings`).
+In Custom AOSP mode, refreshing installed apps syncs owned Start Menu shortcuts under `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Serapis\`; deleting the image or leaving Custom AOSP removes only those owned entries ([ADR-0036](../adr/0036-shortcut-ownership-and-cleanup.md)).
+In My Phone mode, each phone app row has `Add to Start Menu` and `Add to Desktop` buttons that toggle to `Remove`; no shortcuts are created automatically in that mode.
+Pinned shortcuts target `serapis-shell.exe` with `--backend <custom_aosp|my_phone> --launch-app <package>`, carry the `Serapis.App.<package>` AppUserModelID, and launch the app through that backend when clicked.
+Pass `--backend <custom_aosp|my_phone> --launch-app <package>` directly to open the shell on a pinned app; `--launch-app` cannot be combined with `--launch`, `--setup`, or `--install-apk`.
+
 The guest's capped crosvm stderr log is `<data-dir>\crosvm.err.log` (8 MiB cap), with the previous run rotated to `<data-dir>\crosvm.err.log.1`.
 
 ## 4. Use the apps

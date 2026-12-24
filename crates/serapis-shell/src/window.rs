@@ -80,6 +80,8 @@ use crate::phone_setup::{
 };
 use crate::phone_tools::{ToolKind, ToolStatus, probe_phone_tools_in_dir};
 use crate::scrcpy_runner::{self, ScrcpyOrchestrator};
+use crate::shortcuts::{ShortcutLocation, ShortcutManifest};
+use crate::shortcuts_win::{self, ShortcutApplyOutcome, ShortcutFsError};
 use crate::single_instance::IpcCommand;
 use crate::tasks::{
     BASE_DPI, FocusAction, FocusCoordinator, RESIZE_DEBOUNCE_MS, ResizeTarget, ResizeTracker,
@@ -87,6 +89,7 @@ use crate::tasks::{
 };
 
 const MAX_RESIZE_RETRIES: u8 = 2;
+const PENDING_PHONE_LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn resize_retry_allowed(attempts: u8) -> bool {
     attempts < MAX_RESIZE_RETRIES
@@ -129,6 +132,31 @@ enum LauncherEvent {
     ImageTransferProgress(ImageTransferProgress),
     ImageImport(ImageImportResult),
     ApkPicked(Result<Option<PathBuf>, String>),
+    Shortcuts(ShortcutJobEvent),
+}
+
+#[derive(Debug)]
+enum ShortcutJobKind {
+    PhonePin {
+        package: String,
+        location: ShortcutLocation,
+        pinned: bool,
+    },
+    AospSync,
+    AospCleanup,
+}
+
+#[derive(Debug)]
+struct ShortcutJobEvent {
+    kind: ShortcutJobKind,
+    result: Result<ShortcutApplyOutcome, ShortcutFsError>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingLaunchApp {
+    package: String,
+    backend: LauncherMode,
+    started: Instant,
 }
 
 #[derive(Debug)]
@@ -260,6 +288,7 @@ pub struct App {
     last_launch_error: Option<String>,
     last_runtime_log: Option<String>,
     scrcpy: ScrcpyOrchestrator,
+    pending_launch_app: Option<PendingLaunchApp>,
 }
 
 impl Default for App {
@@ -297,9 +326,34 @@ impl App {
         ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
         setup: bool,
     ) -> Self {
+        Self::with_ipc_receiver_setup_and_launch(
+            data_dir,
+            launches,
+            install_apk,
+            ipc_receiver,
+            setup,
+            None,
+            None,
+        )
+    }
+
+    pub fn with_ipc_receiver_setup_and_launch(
+        data_dir: PathBuf,
+        launches: Vec<String>,
+        install_apk: Option<PathBuf>,
+        ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
+        setup: bool,
+        launch_app: Option<String>,
+        launch_backend: Option<LauncherMode>,
+    ) -> Self {
         let (launcher_events, launcher_receiver) = std::sync::mpsc::channel();
         let settings = LauncherSettings::load(&data_dir);
         let mut launcher = LauncherView::default();
+        let effective_mode = if launch_app.is_some() {
+            launch_backend.unwrap_or(settings.mode)
+        } else {
+            settings.mode
+        };
         launcher.mode = settings.mode;
         launcher.setup_choice = settings.mode;
         launcher.setup_active = setup;
@@ -309,6 +363,15 @@ impl App {
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
+        match ShortcutManifest::load(&data_dir) {
+            Ok(manifest) => launcher.pinned_shortcuts = manifest.entries,
+            Err(error) => crate::shell_log!("shortcut manifest load failed: {error}"),
+        }
+        let pending_launch_app = launch_app.map(|package| PendingLaunchApp {
+            package,
+            backend: effective_mode,
+            started: Instant::now(),
+        });
         let mut app = Self {
             data_dir,
             settings,
@@ -357,6 +420,7 @@ impl App {
             last_launch_error: None,
             last_runtime_log: None,
             scrcpy: ScrcpyOrchestrator::new(),
+            pending_launch_app,
         };
         app.refresh_image_usage();
         if let Some(path) = install_apk {
@@ -437,6 +501,9 @@ impl App {
             LauncherMode::MyPhone => "Phone mode active".to_owned(),
         };
         self.refresh_image_usage();
+        if mode == LauncherMode::MyPhone {
+            self.cleanup_aosp_shortcuts(ctx);
+        }
         if mode == LauncherMode::CustomAosp && !has_local_image(&self.data_dir) {
             self.start_image_download(ctx);
         }
@@ -448,6 +515,7 @@ impl App {
             self.launcher.setup_choice = mode;
             return;
         }
+        let previous = self.launcher.mode;
         if !self.persist_mode(mode) {
             ctx.request_repaint();
             return;
@@ -455,6 +523,9 @@ impl App {
         self.launcher.mode = mode;
         self.launcher.setup_choice = mode;
         self.package.clear();
+        if previous == LauncherMode::CustomAosp && mode == LauncherMode::MyPhone {
+            self.cleanup_aosp_shortcuts(ctx);
+        }
         if mode == LauncherMode::CustomAosp && !has_local_image(&self.data_dir) {
             self.start_image_download(ctx);
         }
@@ -505,6 +576,9 @@ impl App {
         self.launcher.channel_error = None;
         self.launcher.image_import_error = None;
         self.refresh_image_usage();
+        if !has_local_image(&self.data_dir) {
+            self.cleanup_aosp_shortcuts(ctx);
+        }
         ctx.request_repaint();
     }
 
@@ -688,6 +762,142 @@ impl App {
         let windows = self.scrcpy.windows();
         if self.launcher.active_phone_windows.as_slice() != windows {
             self.launcher.active_phone_windows = windows.to_vec();
+        }
+    }
+
+    fn set_phone_shortcut(
+        &mut self,
+        ctx: &egui::Context,
+        package: String,
+        label: String,
+        location: ShortcutLocation,
+        pinned: bool,
+    ) {
+        crate::shell_log!(
+            "shortcut {} requested: {package} ({})",
+            if pinned { "pin" } else { "unpin" },
+            location.as_str()
+        );
+        let data_dir = self.data_dir.clone();
+        let kind = ShortcutJobKind::PhonePin {
+            package: package.clone(),
+            location,
+            pinned,
+        };
+        self.spawn_launcher_job(ctx, move || {
+            let result =
+                shortcuts_win::set_phone_shortcut(&data_dir, location, &package, &label, pinned);
+            LauncherEvent::Shortcuts(ShortcutJobEvent { kind, result })
+        });
+    }
+
+    fn sync_aosp_shortcuts(&mut self, ctx: &egui::Context) {
+        if !shortcuts_win::is_supported() {
+            crate::shell_log!("AOSP shortcut sync skipped: Windows only");
+            return;
+        }
+        let apps = aosp_shortcut_desired_apps(&self.launcher.apps);
+        crate::shell_log!("syncing {} AOSP Start Menu shortcuts", apps.len());
+        let data_dir = self.data_dir.clone();
+        self.spawn_launcher_job(ctx, move || {
+            let desired: Vec<(&str, &str)> = apps
+                .iter()
+                .map(|(package, label)| (package.as_str(), label.as_str()))
+                .collect();
+            let result = shortcuts_win::sync_aosp_shortcuts(&data_dir, &desired);
+            LauncherEvent::Shortcuts(ShortcutJobEvent {
+                kind: ShortcutJobKind::AospSync,
+                result,
+            })
+        });
+    }
+
+    fn cleanup_aosp_shortcuts(&mut self, ctx: &egui::Context) {
+        if !shortcuts_win::is_supported() {
+            crate::shell_log!("AOSP shortcut cleanup skipped: Windows only");
+            return;
+        }
+        crate::shell_log!("cleaning up Custom AOSP Start Menu shortcuts");
+        let data_dir = self.data_dir.clone();
+        self.spawn_launcher_job(ctx, move || {
+            let result = shortcuts_win::cleanup_aosp_shortcuts(&data_dir);
+            LauncherEvent::Shortcuts(ShortcutJobEvent {
+                kind: ShortcutJobKind::AospCleanup,
+                result,
+            })
+        });
+    }
+
+    fn drive_pending_launch_app(&mut self, ctx: &egui::Context) {
+        let Some(request) = self.pending_launch_app.clone() else {
+            return;
+        };
+        if self.launcher.mode != request.backend {
+            let previous = self.launcher.mode;
+            if !self.persist_mode(request.backend) {
+                self.pending_launch_app = None;
+                ctx.request_repaint();
+                return;
+            }
+            self.launcher.mode = request.backend;
+            self.launcher.setup_choice = request.backend;
+            if previous == LauncherMode::CustomAosp && request.backend == LauncherMode::MyPhone {
+                self.cleanup_aosp_shortcuts(ctx);
+            }
+        }
+        match request.backend {
+            LauncherMode::CustomAosp => match self.launcher.phase {
+                LauncherPhase::Stopped | LauncherPhase::Error => {
+                    if !self.launcher.busy.start_stop {
+                        self.start_session(ctx);
+                    }
+                }
+                LauncherPhase::Ready => {
+                    self.pending_launch_app = None;
+                    self.package = request.package;
+                    self.launch(ctx);
+                }
+                LauncherPhase::Booting => {}
+            },
+            LauncherMode::MyPhone => {
+                let timed_out = request.started.elapsed() >= PENDING_PHONE_LAUNCH_TIMEOUT;
+                if self.launcher.adb_status.is_none() || self.launcher.scrcpy_status.is_none() {
+                    if timed_out {
+                        self.pending_launch_app = None;
+                        self.report_error("Action failed", "Timed out");
+                    }
+                    return;
+                }
+                if !self.launcher.adb_ready() {
+                    let label = match self.launcher.adb_status.as_ref() {
+                        Some(status) => status.label(ToolKind::Adb).to_owned(),
+                        None => return,
+                    };
+                    self.pending_launch_app = None;
+                    self.report_error("Action failed", label);
+                    return;
+                }
+                if !self.launcher.scrcpy_ready() {
+                    let label = match self.launcher.scrcpy_status.as_ref() {
+                        Some(status) => status.label(ToolKind::Scrcpy).to_owned(),
+                        None => return,
+                    };
+                    self.pending_launch_app = None;
+                    self.report_error("Action failed", label);
+                    return;
+                }
+                if let Some(device) = self.launcher.selected_connected_device().cloned() {
+                    self.pending_launch_app = None;
+                    let label = crate::launcher_ui::display_app_label(&request.package);
+                    self.launch_phone_app(ctx, device.serial, request.package, label);
+                } else if self.launcher.adb_devices_loaded && !self.launcher.adb_busy {
+                    self.pending_launch_app = None;
+                    self.report_error("Action failed", "Device required");
+                } else if timed_out {
+                    self.pending_launch_app = None;
+                    self.report_error("Action failed", "Timed out");
+                }
+            }
         }
     }
 
@@ -2432,6 +2642,12 @@ impl App {
                 package,
                 label,
             } => self.launch_phone_app(ctx, serial, package, label),
+            LauncherIntent::SetPhoneShortcut {
+                package,
+                label,
+                location,
+                pinned,
+            } => self.set_phone_shortcut(ctx, package, label, location, pinned),
             LauncherIntent::ClosePhoneWindow(id) => self.close_phone_window(ctx, id),
             LauncherIntent::BrowseApk => self.browse_apk(ctx),
             LauncherIntent::ToggleTheme => {
@@ -2490,6 +2706,12 @@ impl App {
                         }
                         Err(error) => {
                             crate::shell_log!("session start failed: {error}");
+                            if self.pending_launch_app.is_some() {
+                                crate::shell_log!(
+                                    "pending shortcut launch cleared after session start failure"
+                                );
+                                self.pending_launch_app = None;
+                            }
                             let title = action_error_title(&error);
                             self.report_error(title, error);
                         }
@@ -2517,6 +2739,9 @@ impl App {
                         Ok(apps) => {
                             self.launcher.apps = apps;
                             self.launcher.apps_error = None;
+                            if self.launcher.mode == LauncherMode::CustomAosp {
+                                self.sync_aosp_shortcuts(ctx);
+                            }
                         }
                         Err(error) => {
                             self.launcher.apps_error = Some(error.clone());
@@ -2935,6 +3160,75 @@ impl App {
                     }
                     ctx.request_repaint();
                 }
+                LauncherEvent::Shortcuts(event) => {
+                    match event.result {
+                        Ok(outcome) => {
+                            let ShortcutApplyOutcome {
+                                report,
+                                manifest,
+                                failures,
+                            } = outcome;
+                            self.launcher.pinned_shortcuts = manifest.entries;
+                            let summary = format!(
+                                "created={} removed={} skipped={}",
+                                report.created, report.removed, report.skipped
+                            );
+                            match event.kind {
+                                ShortcutJobKind::PhonePin {
+                                    package,
+                                    location,
+                                    pinned,
+                                } => {
+                                    crate::shell_log!(
+                                        "phone shortcut {}: {package} ({}) {summary}",
+                                        if pinned { "pinned" } else { "unpinned" },
+                                        location.as_str()
+                                    );
+                                }
+                                ShortcutJobKind::AospSync => {
+                                    crate::shell_log!("AOSP shortcuts synced: {summary}");
+                                }
+                                ShortcutJobKind::AospCleanup => {
+                                    crate::shell_log!("AOSP shortcuts cleaned up: {summary}");
+                                }
+                            }
+                            if !failures.is_empty() {
+                                let detail = failures.join("; ");
+                                crate::shell_log!("shortcut failures: {detail}");
+                                self.report_error("Shortcut failed", detail);
+                            }
+                        }
+                        Err(error) => match event.kind {
+                            ShortcutJobKind::PhonePin {
+                                package,
+                                location,
+                                pinned,
+                            } => {
+                                crate::shell_log!(
+                                    "phone shortcut {} failed for {package} ({}): {error}",
+                                    if pinned { "pin" } else { "unpin" },
+                                    location.as_str()
+                                );
+                                let title =
+                                    if matches!(&error, ShortcutFsError::UnsupportedPlatform) {
+                                        "Windows only"
+                                    } else {
+                                        "Shortcut failed"
+                                    };
+                                self.report_error(title, error.to_string());
+                            }
+                            ShortcutJobKind::AospSync | ShortcutJobKind::AospCleanup => {
+                                if matches!(&error, ShortcutFsError::UnsupportedPlatform) {
+                                    crate::shell_log!("shortcut sync skipped: Windows only");
+                                } else {
+                                    crate::shell_log!("shortcut sync failed: {error}");
+                                    self.report_error("Shortcut failed", error.to_string());
+                                }
+                            }
+                        },
+                    }
+                    ctx.request_repaint();
+                }
             }
         }
     }
@@ -3103,6 +3397,43 @@ fn action_error_title(message: &str) -> &'static str {
     }
 }
 
+fn aosp_shortcut_desired_apps(packages: &[String]) -> Vec<(String, String)> {
+    let mut seen_packages = HashSet::new();
+    let mut used_labels = HashSet::new();
+    let mut desired = Vec::new();
+    for package in packages {
+        if !seen_packages.insert(package.as_str()) {
+            continue;
+        }
+        if crate::shortcuts::app_user_model_id(package).is_err() {
+            crate::shell_log!("skipping invalid AOSP shortcut package: {package}");
+            continue;
+        }
+        let display = crate::launcher_ui::display_app_label(package);
+        let candidates = [
+            display.clone(),
+            format!("{display} ({package})"),
+            package.clone(),
+        ];
+        for candidate in candidates {
+            if crate::shortcuts::build_shortcut_launch_spec(
+                crate::shortcuts::ShortcutOwner::CustomAosp,
+                package,
+                &candidate,
+            )
+            .is_err()
+            {
+                continue;
+            }
+            if used_labels.insert(candidate.to_lowercase()) {
+                desired.push((package.clone(), candidate));
+                break;
+            }
+        }
+    }
+    desired
+}
+
 fn adb_error_label(error: &AdbError, operation: &'static str) -> &'static str {
     match error {
         AdbError::MissingAdb => "ADB missing",
@@ -3163,6 +3494,7 @@ impl eframe::App for App {
         }
         self.poll_launcher_events(ctx);
         self.poll_ipc(ctx);
+        self.drive_pending_launch_app(ctx);
         for window in self.scrcpy.reap_exited() {
             crate::shell_log!("scrcpy window {} ({}) closed", window.id, window.package);
             if window.is_media_owner {
@@ -3401,5 +3733,33 @@ mod tests {
         let resolved = absolute_data_dir(Path::new("data"));
         assert!(resolved.is_absolute(), "{}", resolved.display());
         assert!(resolved.ends_with("data"), "{}", resolved.display());
+    }
+
+    #[test]
+    fn aosp_shortcut_labels_disambiguate_collisions_and_skip_invalid_packages() {
+        let packages = vec![
+            "com.foo.Phone".to_owned(),
+            "com.bar.Phone".to_owned(),
+            "invalid".to_owned(),
+            "com.foo.Phone".to_owned(),
+            "com.example.CON".to_owned(),
+        ];
+        let desired = aosp_shortcut_desired_apps(&packages);
+        assert_eq!(desired.len(), 3);
+        assert_eq!(desired[0], ("com.foo.Phone".to_owned(), "Phone".to_owned()));
+        assert_eq!(
+            desired[1],
+            (
+                "com.bar.Phone".to_owned(),
+                "Phone (com.bar.Phone)".to_owned()
+            )
+        );
+        assert_eq!(
+            desired[2],
+            (
+                "com.example.CON".to_owned(),
+                "CON (com.example.CON)".to_owned()
+            )
+        );
     }
 }

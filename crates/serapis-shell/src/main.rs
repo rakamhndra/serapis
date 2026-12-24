@@ -29,10 +29,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    if !parsed.launches.is_empty() {
+    let has_launch_request = !parsed.launches.is_empty() || parsed.launch_app.is_some();
+    if has_launch_request {
         serapis_shell::shell_log!("skipping single-instance forward for --launch arguments");
     }
-    let claim = if parsed.launches.is_empty() {
+    let claim = if !has_launch_request {
         let command = if parsed.setup {
             IpcCommand::Setup
         } else {
@@ -107,6 +108,8 @@ fn main() -> ExitCode {
     let launches = parsed.launches;
     let install_apk = parsed.install_apk;
     let setup = parsed.setup;
+    let launch_app = parsed.launch_app;
+    let launch_backend = parsed.launch_backend;
 
     let result = eframe::run_native(
         serapis_shell::launcher::LAUNCHER_WINDOW_TITLE,
@@ -121,12 +124,14 @@ fn main() -> ExitCode {
                 Ok(()) | Err(_) => {}
             }
             Ok(Box::new(
-                serapis_shell::window::App::with_ipc_receiver_and_setup(
+                serapis_shell::window::App::with_ipc_receiver_setup_and_launch(
                     data_dir,
                     launches,
                     install_apk,
                     ipc_receiver,
                     setup,
+                    launch_app,
+                    launch_backend,
                 ),
             ))
         }),
