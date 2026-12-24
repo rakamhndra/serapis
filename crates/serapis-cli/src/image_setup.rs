@@ -701,7 +701,7 @@ fn commit_outputs(
 ) -> Result<(), SetupError> {
     let previous_config = match fs::symlink_metadata(session_file) {
         Ok(metadata) if metadata_is_regular_file(&metadata) => {
-            Some(fs::read(session_file).map_err(|error| io_error(session_file, error))?)
+            Some(fs::read(session_file).map_err(|error| SetupError::Session(error.to_string()))?)
         }
         Ok(_) => {
             return Err(SetupError::Session(
@@ -709,7 +709,7 @@ fn commit_outputs(
             ));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(io_error(session_file, error)),
+        Err(error) => return Err(SetupError::Session(error.to_string())),
     };
 
     let mut entries: Vec<CommitEntry> = Vec::with_capacity(OUTPUT_FILES.len());
@@ -1235,9 +1235,9 @@ mod tests {
         let old_gpt = dir.join("gpt.raw");
         fs::write(&old_gpt, b"old-gpt").unwrap();
         let out = staged_out(&dir);
-        let blocker = dir.join("blocker");
-        fs::write(&blocker, b"file").unwrap();
-        let session = blocker.join("session.json");
+        let session = config_path(&dir);
+        let session_temp = session.with_extension("json.tmp");
+        fs::create_dir(&session_temp).unwrap();
         let error = commit_outputs(&out, &dir, "phone", &session).unwrap_err();
         assert!(matches!(error, SetupError::Session(_)));
         assert_eq!(fs::read(&old_gpt).unwrap(), b"old-gpt");
