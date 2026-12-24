@@ -75,13 +75,13 @@ fn mode_option(
         ui.ctx(),
         response.id.with("hover"),
         hovered && !selected,
-        theme::MOTION_SHORT3,
+        theme::MOTION_EFFECTS_FAST,
     );
     let select_t = ui_components::animate_state(
         ui.ctx(),
         response.id.with("selected"),
         selected,
-        theme::MOTION_SHORT4,
+        theme::MOTION_SPATIAL_DEFAULT,
     );
     let corners = if selected {
         pill()
@@ -220,7 +220,6 @@ fn aosp_image_card(
 ) {
     let image_bytes = view.image_bytes;
     let complete_bytes = image_ui::complete_image_bytes(view);
-    let url_missing = view.channel_manifest_url_input.trim().is_empty();
     let image_error = view.image_error.is_some();
     let running = view.image_check_running || view.image_transfer.is_some();
     let transfer = view.image_transfer;
@@ -256,12 +255,7 @@ fn aosp_image_card(
                     let (label, tone) = if let Some(transfer) = transfer {
                         (transfer.kind.label(), Tone::Primary)
                     } else if let Some(error) = channel_error.as_deref() {
-                        let tone = if image_ui::channel_label_is_hint(error) {
-                            Tone::Neutral
-                        } else {
-                            Tone::Error
-                        };
-                        (error, tone)
+                        (error, Tone::Error)
                     } else if let Some(error) = import_error.as_deref() {
                         (error, Tone::Error)
                     } else if image_error {
@@ -270,8 +264,6 @@ fn aosp_image_card(
                         ("Image ready", Tone::Primary)
                     } else if image_bytes > 0 {
                         ("Partial image", Tone::Neutral)
-                    } else if url_missing {
-                        ("Channel URL needed", Tone::Neutral)
                     } else {
                         ("No image", Tone::Neutral)
                     };
@@ -363,10 +355,6 @@ fn aosp_image_card(
                 }
             });
             ui.add_space(6.0);
-            if !running {
-                image_ui::channel_url_field(ui, view, dark, roles, intents);
-                ui.add_space(4.0);
-            }
             if !image_ui::transfer_panel(ui, view, dark, roles, false, intents) {
                 ui.add_space(4.0);
             }
@@ -449,19 +437,11 @@ fn appearance_card(
         theme::CORNER_HERO_SETUP,
         16,
         |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Appearance")
-                            .font(theme::font_title_lg())
-                            .color(roles.on_surface),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui_components::tone_chip(ui, "M3 Expressive", Tone::Secondary, roles);
-                });
-            });
+            ui.label(
+                RichText::new("Appearance")
+                    .font(theme::font_title_lg())
+                    .color(roles.on_surface),
+            );
             ui.add_space(theme::SPACE[2]);
             let first_corners = CornerRadius {
                 nw: theme::CORNER_LARGE_INCREASED,

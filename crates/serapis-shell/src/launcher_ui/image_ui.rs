@@ -5,7 +5,7 @@ use eframe::egui::{self, RichText, Ui};
 use crate::icons::Icon;
 use crate::image_store::format_freed_bytes;
 use crate::theme::{self, Roles};
-use crate::ui_components::{self, ActionButton, ProgressState, text_field};
+use crate::ui_components::{self, ActionButton, ProgressState};
 
 use super::{LauncherIntent, LauncherView};
 
@@ -15,34 +15,6 @@ pub(super) fn complete_image_bytes(view: &LauncherView) -> u64 {
         .iter()
         .filter(|(name, _)| !name.contains(".part") && !name.contains(".import."))
         .fold(0_u64, |total, (_, len)| total.saturating_add(*len))
-}
-
-/// Channel manifest URL field; pressing Enter saves and validates the URL.
-pub(super) fn channel_url_field(
-    ui: &mut Ui,
-    view: &mut LauncherView,
-    dark: bool,
-    roles: &Roles,
-    intents: &mut Vec<LauncherIntent>,
-) {
-    let response = text_field(
-        ui,
-        "channel_manifest_url",
-        &mut view.channel_manifest_url_input,
-        "Channel manifest URL",
-        dark,
-        roles,
-    );
-    if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-        intents.push(LauncherIntent::SetChannelManifestUrl(
-            view.channel_manifest_url_input.trim().to_owned(),
-        ));
-    }
-}
-
-/// Map validation hints to neutral styling instead of error styling.
-pub(super) fn channel_label_is_hint(label: &str) -> bool {
-    matches!(label, "Channel URL needed" | "Invalid URL")
 }
 
 /// Render the live download or import progress panel; returns true when shown.

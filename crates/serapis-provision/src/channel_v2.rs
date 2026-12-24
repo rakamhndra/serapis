@@ -20,6 +20,12 @@ use sha2::{Digest, Sha256};
 pub const SCHEMA_VERSION: u64 = 2;
 /// Required provenance origin for official channel images.
 pub const REQUIRED_ORIGIN: &str = "self-built-aosp";
+/// Built-in Cloudflare R2 Channel v2 manifest endpoint used by the launcher.
+///
+/// This single repository-owned custom-domain URL replaces user-supplied manifest input in Setup
+/// and Settings. Update this one line when the live bucket or manifest path moves.
+pub const DEFAULT_CHANNEL_V2_MANIFEST_URL: &str =
+    "https://releases.serapis.dev/serapis/channel-v2.json";
 
 /// Validated channel v2 manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]

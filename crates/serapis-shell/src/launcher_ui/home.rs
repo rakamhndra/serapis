@@ -17,8 +17,8 @@ use crate::ui_components::{
 };
 
 use super::{
-    AdbConnectionMode, LauncherIntent, LauncherView, display_app_label, phone_tools_ui,
-    split_widths,
+    AdbConnectionMode, LauncherIntent, LauncherView, display_app_label, filter_aosp_apps,
+    filter_phone_apps, phone_tools_ui, split_widths,
 };
 
 fn card_heading(ui: &mut Ui, label: &str, roles: &Roles) {
@@ -133,26 +133,7 @@ fn aosp_hero(
         16,
         |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let compact = ui.available_width() < 480.0;
-            let actions = |ui: &mut Ui, intents: &mut Vec<LauncherIntent>| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                if ActionButton::secondary("Stop")
-                    .icon(Icon::StopCircle)
-                    .corners(connected_right(theme::CORNER_SMALL))
-                    .height(HERO_ACTION_HEIGHT)
-                    .show(ui, availability.stop, dark, roles)
-                {
-                    intents.push(LauncherIntent::Stop);
-                }
-                if ActionButton::primary("Start Serapis")
-                    .icon(Icon::Rocket)
-                    .corners(connected_left(theme::CORNER_SMALL))
-                    .height(HERO_ACTION_HEIGHT)
-                    .show(ui, availability.start, dark, roles)
-                {
-                    intents.push(LauncherIntent::Start);
-                }
-            };
+            let compact = ui.available_width() < 560.0;
             let phase = |ui: &mut Ui| {
                 ui_components::status_badge(
                     ui,
@@ -171,33 +152,16 @@ fn aosp_hero(
                     };
                     ui.label(
                         RichText::new(view.phase.label())
-                            .font(theme::font_display_lg())
+                            .font(theme::font_headline_lg())
                             .color(phase_color),
                     );
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(pid) = view.pid {
-                            ui.label(
-                                RichText::new(format!("PID {pid}"))
-                                    .font(theme::font_mono_sm())
-                                    .color(roles.primary),
-                            );
-                        }
-                        if let Some(profile) = &view.profile {
-                            ui.add_space(12.0);
-                            ui.label(
-                                RichText::new(format!("Profile {profile}"))
-                                    .font(theme::font_body_md())
-                                    .color(roles.on_surface_variant),
-                            );
-                        }
-                        if view.pid.is_none() && view.profile.is_none() {
-                            ui.label(
-                                RichText::new("No session")
-                                    .font(theme::font_body_md())
-                                    .color(roles.on_surface_variant),
-                            );
-                        }
-                    });
+                    if let Some(profile) = &view.profile {
+                        ui.label(
+                            RichText::new(format!("Profile {profile}"))
+                                .font(theme::font_body_md())
+                                .color(roles.on_surface_variant),
+                        );
+                    }
                 });
             };
             if compact {
@@ -205,13 +169,14 @@ fn aosp_hero(
                     ui.spacing_mut().item_spacing.x = 0.0;
                     phase(ui);
                 });
-                ui.add_space(theme::SPACE[2]);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     if ActionButton::primary("Start Serapis")
                         .icon(Icon::Rocket)
                         .corners(connected_left(theme::CORNER_SMALL))
                         .height(HERO_ACTION_HEIGHT)
+                        .padding_x(12.0)
                         .show(ui, availability.start, dark, roles)
                     {
                         intents.push(LauncherIntent::Start);
@@ -220,48 +185,36 @@ fn aosp_hero(
                         .icon(Icon::StopCircle)
                         .corners(connected_right(theme::CORNER_SMALL))
                         .height(HERO_ACTION_HEIGHT)
+                        .padding_x(12.0)
                         .show(ui, availability.stop, dark, roles)
                     {
                         intents.push(LauncherIntent::Stop);
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ActionButton::surface("Refresh")
-                            .icon(Icon::Refresh)
-                            .height(32.0)
-                            .padding_x(12.0)
-                            .show(ui, true, dark, roles)
-                        {
-                            intents.push(LauncherIntent::RefreshStatus);
-                        }
-                    });
                 });
             } else {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     phase(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let width = ui.available_width().max(0.0);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(width, 84.0),
-                            egui::Layout::top_down(egui::Align::RIGHT),
-                            |ui| {
-                                if ActionButton::surface("Refresh")
-                                    .icon(Icon::Refresh)
-                                    .height(32.0)
-                                    .padding_x(12.0)
-                                    .show(ui, true, dark, roles)
-                                {
-                                    intents.push(LauncherIntent::RefreshStatus);
-                                }
-                                ui.add_space(theme::SPACE[1]);
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        actions(ui, intents);
-                                    },
-                                );
-                            },
-                        );
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        if ActionButton::secondary("Stop")
+                            .icon(Icon::StopCircle)
+                            .corners(connected_right(theme::CORNER_SMALL))
+                            .height(HERO_ACTION_HEIGHT)
+                            .padding_x(12.0)
+                            .show(ui, availability.stop, dark, roles)
+                        {
+                            intents.push(LauncherIntent::Stop);
+                        }
+                        if ActionButton::primary("Start Serapis")
+                            .icon(Icon::Rocket)
+                            .corners(connected_left(theme::CORNER_SMALL))
+                            .height(HERO_ACTION_HEIGHT)
+                            .padding_x(12.0)
+                            .show(ui, availability.start, dark, roles)
+                        {
+                            intents.push(LauncherIntent::Start);
+                        }
                     });
                 });
             }
@@ -416,7 +369,7 @@ fn aosp_metrics(
                 label: "Preflight",
                 value: &preflight_value,
                 sub: preflight_sub,
-                value_font: theme::font_headline_lg(),
+                value_font: theme::font_title_lg(),
                 value_color: preflight_color,
                 icon: Icon::Verified,
                 icon_color: roles.primary,
@@ -519,12 +472,8 @@ fn audio_volume_tile(
                         .color(roles.error),
                 );
             } else {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Checking...")
-                        .font(theme::font_title_md())
-                        .color(roles.on_surface),
-                );
+                ui.add_space(8.0);
+                ui_components::loading_indicator(ui, roles);
             }
         },
     );
@@ -532,7 +481,7 @@ fn audio_volume_tile(
 
 fn apps_card(
     ui: &mut Ui,
-    view: &LauncherView,
+    view: &mut LauncherView,
     dark: bool,
     roles: &Roles,
     list_enabled: bool,
@@ -578,11 +527,8 @@ fn apps_card(
                 return;
             }
             if view.apps_loading {
-                ui.label(
-                    RichText::new("Loading...")
-                        .font(theme::font_body_md())
-                        .color(roles.on_surface_variant),
-                );
+                ui.add_space(4.0);
+                ui_components::loading_indicator(ui, roles);
                 return;
             }
             if let Some(error) = &view.apps_error {
@@ -597,13 +543,32 @@ fn apps_card(
                 );
                 return;
             }
+            ui.add_space(4.0);
+            text_field(
+                ui,
+                "aosp_apps_search",
+                &mut view.app_search_input,
+                "Search apps",
+                dark,
+                roles,
+            );
+            ui.add_space(4.0);
+            let filtered = filter_aosp_apps(&view.apps, &view.app_search_input);
+            if filtered.is_empty() {
+                ui.label(
+                    RichText::new("No matches")
+                        .font(theme::font_body_md())
+                        .color(roles.on_surface_variant),
+                );
+                return;
+            }
             let gap = theme::SPACE[1];
             let tile_width = ((ui.available_width() - gap) / 2.0).max(0.0);
             egui::ScrollArea::vertical()
                 .max_height(212.0)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for row in view.apps.chunks(2) {
+                    for row in filtered.chunks(2) {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             for (index, package) in row.iter().enumerate() {
@@ -735,14 +700,36 @@ fn install_card(
                     .color(roles.on_surface_variant),
             );
             ui.add_space(2.0);
-            text_field(
-                ui,
-                "install_apk_path",
-                &mut view.install_path,
-                "APK path",
-                dark,
-                roles,
-            );
+            let gap = 8.0_f32;
+            let browse_width =
+                ui_components::text_width(ui, "Browse", theme::font_label_lg()) + 18.0 + 8.0 + 24.0;
+            let field_width = (ui.available_width() - gap - browse_width).max(120.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(field_width, 36.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_width(field_width);
+                        text_field(
+                            ui,
+                            "install_apk_path",
+                            &mut view.install_path,
+                            "APK path",
+                            dark,
+                            roles,
+                        );
+                    },
+                );
+                if ActionButton::tonal("Browse")
+                    .icon(Icon::FolderOpen)
+                    .height(34.0)
+                    .padding_x(12.0)
+                    .show(ui, true, dark, roles)
+                {
+                    intents.push(LauncherIntent::BrowseApk);
+                }
+            });
             ui.add_space(8.0);
             let can_install = install_enabled && !view.install_path.trim().is_empty();
             let width = ui.available_width();
@@ -802,7 +789,7 @@ pub(super) fn phone_home_view(
             ui.add_space(theme::SPACE[2]);
             adb_connection_card(ui, view, dark, roles, intents);
             ui.add_space(theme::SPACE[2]);
-            active_windows_card(ui, view, roles);
+            active_windows_card(ui, view, roles, intents);
             ui.add_space(theme::SPACE[2]);
             install_card(
                 ui,
@@ -832,7 +819,7 @@ pub(super) fn phone_home_view(
             ui.set_width(right_width);
             adb_connection_card(ui, view, dark, roles, intents);
             ui.add_space(gap);
-            active_windows_card(ui, view, roles);
+            active_windows_card(ui, view, roles, intents);
             ui.add_space(gap);
             install_card(
                 ui,
@@ -863,12 +850,13 @@ fn phone_hero(
         |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui_components::status_badge(
+                ui_components::status_badge_with_icon_size(
                     ui,
                     56.0,
                     roles.primary,
                     Some(Icon::Smartphone),
                     roles.on_primary,
+                    20.0,
                 );
                 ui.add_space(16.0);
                 ui.vertical(|ui| {
@@ -877,23 +865,6 @@ fn phone_hero(
                             .font(theme::font_headline_lg())
                             .color(roles.on_surface),
                     );
-                    ui.horizontal_wrapped(|ui| {
-                        let (adb_text, adb_color) =
-                            tool_status(view.adb_status.as_ref(), ToolKind::Adb, roles);
-                        ui.label(
-                            RichText::new(adb_text)
-                                .font(theme::font_label_md())
-                                .color(adb_color),
-                        );
-                        ui.add_space(12.0);
-                        let (scrcpy_text, scrcpy_color) =
-                            tool_status(view.scrcpy_status.as_ref(), ToolKind::Scrcpy, roles);
-                        ui.label(
-                            RichText::new(scrcpy_text)
-                                .font(theme::font_label_md())
-                                .color(scrcpy_color),
-                        );
-                    });
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ActionButton::surface("Refresh tools")
@@ -912,7 +883,7 @@ fn phone_hero(
 
 fn phone_apps_card(
     ui: &mut Ui,
-    view: &LauncherView,
+    view: &mut LauncherView,
     dark: bool,
     roles: &Roles,
     intents: &mut Vec<LauncherIntent>,
@@ -970,11 +941,8 @@ fn phone_apps_card(
                 return;
             }
             if view.phone_apps_loading {
-                ui.label(
-                    RichText::new("Loading...")
-                        .font(theme::font_body_md())
-                        .color(roles.on_surface_variant),
-                );
+                ui.add_space(4.0);
+                ui_components::loading_indicator(ui, roles);
                 return;
             }
             if let Some(error) = &view.phone_apps_error {
@@ -989,13 +957,41 @@ fn phone_apps_card(
                 );
                 return;
             }
+            ui.add_space(4.0);
+            text_field(
+                ui,
+                "phone_apps_search",
+                &mut view.phone_app_search_input,
+                "Search phone apps",
+                dark,
+                roles,
+            );
+            ui.add_space(4.0);
+            let filtered = filter_phone_apps(&view.phone_apps, &view.phone_app_search_input);
+            if filtered.is_empty() {
+                ui.label(
+                    RichText::new("No matches")
+                        .font(theme::font_body_md())
+                        .color(roles.on_surface_variant),
+                );
+                return;
+            }
             let gap = theme::SPACE[1];
             let tile_width = ((ui.available_width() - gap) / 2.0).max(0.0);
+            let serial = view
+                .selected_connected_device()
+                .map(|device| device.serial.clone());
+            let style = PhoneTileStyle {
+                dark,
+                roles,
+                launch_enabled: view.scrcpy_ready() && serial.is_some(),
+                serial: serial.as_deref(),
+            };
             egui::ScrollArea::vertical()
                 .max_height(212.0)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for row in view.phone_apps.chunks(2) {
+                    for row in filtered.chunks(2) {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             for (index, app) in row.iter().enumerate() {
@@ -1004,7 +1000,7 @@ fn phone_apps_card(
                                 }
                                 ui.vertical(|ui| {
                                     ui.set_width(tile_width);
-                                    phone_app_tile(ui, app, tile_width, roles);
+                                    phone_app_tile(ui, app, tile_width, &style, intents);
                                 });
                             }
                         });
@@ -1015,7 +1011,21 @@ fn phone_apps_card(
     );
 }
 
-fn phone_app_tile(ui: &mut Ui, app: &PhoneApp, tile_width: f32, roles: &Roles) {
+struct PhoneTileStyle<'a> {
+    dark: bool,
+    roles: &'a Roles,
+    launch_enabled: bool,
+    serial: Option<&'a str>,
+}
+
+fn phone_app_tile(
+    ui: &mut Ui,
+    app: &PhoneApp,
+    tile_width: f32,
+    style: &PhoneTileStyle<'_>,
+    intents: &mut Vec<LauncherIntent>,
+) {
+    let roles = style.roles;
     ui_components::card(
         ui,
         roles.surface_container_high,
@@ -1034,7 +1044,7 @@ fn phone_app_tile(ui: &mut Ui, app: &PhoneApp, tile_width: f32, roles: &Roles) {
                     roles.on_primary_container,
                     18.0,
                 );
-                let text_width = (tile_width - 16.0 - 36.0 - 8.0).max(40.0);
+                let text_width = (tile_width - 16.0 - 36.0 - 8.0 - 8.0 - 64.0).max(40.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.set_max_width(text_width);
@@ -1054,6 +1064,21 @@ fn phone_app_tile(ui: &mut Ui, app: &PhoneApp, tile_width: f32, roles: &Roles) {
                         )
                         .truncate(),
                     );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ActionButton::primary("Launch")
+                        .height(28.0)
+                        .padding_x(12.0)
+                        .font(theme::font_label_md())
+                        .show(ui, style.launch_enabled, style.dark, roles)
+                        && let Some(serial) = style.serial
+                    {
+                        intents.push(LauncherIntent::LaunchPhoneApp {
+                            serial: serial.to_owned(),
+                            package: app.package.clone(),
+                            label: app.label.clone(),
+                        });
+                    }
                 });
             });
         },
@@ -1084,6 +1109,10 @@ fn adb_connection_card(
                     ui_components::tone_chip(ui, status_label, status_tone, roles);
                 });
             });
+            if view.adb_busy {
+                ui.add_space(6.0);
+                ui_components::loading_indicator(ui, roles);
+            }
             ui.add_space(theme::SPACE[2]);
             let gap = theme::SPACE[1];
             let width = ((ui.available_width() - gap) / 2.0).max(0.0);
@@ -1344,38 +1373,102 @@ fn phone_tools_card(
     );
 }
 
-fn active_windows_card(ui: &mut Ui, view: &LauncherView, roles: &Roles) {
+fn active_windows_card(
+    ui: &mut Ui,
+    view: &LauncherView,
+    roles: &Roles,
+    intents: &mut Vec<LauncherIntent>,
+) {
+    let dark = view.dark;
     ui_components::card(
         ui,
         roles.surface_container,
         theme::CORNER_LARGE_INCREASED,
         16,
         |ui| {
-            ui.label(
-                RichText::new("Active windows")
-                    .font(theme::font_title_md())
-                    .color(roles.on_surface),
-            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(
+                    RichText::new("Active windows")
+                        .font(theme::font_title_md())
+                        .color(roles.on_surface),
+                );
+                if !view.active_phone_windows.is_empty() {
+                    ui_components::chip(
+                        ui,
+                        &format!("{} active", view.active_phone_windows.len()),
+                        roles.primary_container,
+                        roles.on_primary_container,
+                    );
+                }
+            });
             ui.add_space(theme::SPACE[1]);
-            if view.active_windows == 0 {
+            if view.active_phone_windows.is_empty() {
                 ui.label(
                     RichText::new("No active windows")
                         .font(theme::font_body_md())
                         .color(roles.on_surface_variant),
                 );
-            } else {
+                return;
+            }
+            for window in &view.active_phone_windows {
                 egui::Frame::NONE
-                    .fill(roles.primary_container)
+                    .fill(roles.surface_container_high)
                     .corner_radius(theme::corner(theme::CORNER_MEDIUM))
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new(format!("{} windows", view.active_windows))
-                                .font(theme::font_title_md())
-                                .color(roles.on_primary_container),
-                        );
+                        let font = theme::font_label_md();
+                        let close_width =
+                            ui_components::text_width(ui, "Close", font.clone()) + 20.0;
+                        let audio_width = if window.is_media_owner {
+                            ui_components::text_width(ui, "Audio", font) + 24.0 + 8.0
+                        } else {
+                            0.0
+                        };
+                        let text_width =
+                            (ui.available_width() - 16.0 - audio_width - close_width).max(60.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.set_max_width(text_width);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&window.label)
+                                            .font(theme::font_title_md())
+                                            .color(roles.on_surface),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&window.package)
+                                            .font(theme::font_mono_sm())
+                                            .color(roles.on_surface_variant),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                            if window.is_media_owner {
+                                ui_components::tone_chip(ui, "Audio", Tone::Primary, roles);
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ActionButton::surface("Close")
+                                        .height(28.0)
+                                        .padding_x(10.0)
+                                        .font(theme::font_label_md())
+                                        .show(ui, true, dark, roles)
+                                    {
+                                        intents.push(LauncherIntent::ClosePhoneWindow(window.id));
+                                    }
+                                },
+                            );
+                        });
                     });
+                ui.add_space(4.0);
             }
         },
     );
@@ -1488,13 +1581,13 @@ fn phone_device_row(ui: &mut Ui, device: &AdbDevice, selected: bool, roles: &Rol
         ui.ctx(),
         response.id.with("hover"),
         hovered && !selected,
-        theme::MOTION_SHORT3,
+        theme::MOTION_EFFECTS_FAST,
     );
     let select_t = ui_components::animate_state(
         ui.ctx(),
         response.id.with("selected"),
         selected,
-        theme::MOTION_SHORT4,
+        theme::MOTION_SPATIAL_DEFAULT,
     );
     let fill = ui_components::mix(
         ui_components::mix(

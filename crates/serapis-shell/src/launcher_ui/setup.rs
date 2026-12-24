@@ -20,7 +20,6 @@ use super::{LauncherIntent, LauncherView, image_ui, phone_tools_ui, split_widths
 pub(super) fn setup_view(
     ui: &mut Ui,
     view: &mut LauncherView,
-    message: &str,
     roles: &Roles,
     intents: &mut Vec<LauncherIntent>,
 ) {
@@ -54,9 +53,8 @@ pub(super) fn setup_view(
     footer.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            let status = if message.is_empty() { "Setup" } else { message };
             ui.label(
-                RichText::new(status)
+                RichText::new("Setup")
                     .font(theme::font_mono_sm())
                     .color(roles.on_surface_variant),
             );
@@ -126,13 +124,13 @@ fn select_pill(ui: &mut Ui, label: &str, selected: bool, dark: bool, roles: &Rol
         ui.ctx(),
         response.id.with("hover"),
         hovered && !selected,
-        theme::MOTION_SHORT3,
+        theme::MOTION_EFFECTS_FAST,
     );
     let select_t = ui_components::animate_state(
         ui.ctx(),
         response.id.with("selected"),
         selected,
-        theme::MOTION_SHORT4,
+        theme::MOTION_SPATIAL_DEFAULT,
     );
     let selected_fill = if dark {
         roles.surface_container_highest
@@ -209,7 +207,6 @@ fn setup_aosp_card(
     let (fill, foreground, stroke) = selected_card_style(selected, dark, roles);
     let image_bytes = view.image_bytes;
     let complete_bytes = image_ui::complete_image_bytes(view);
-    let url_missing = view.channel_manifest_url_input.trim().is_empty();
     let image_error = view.image_error.is_some();
     let checking = view.image_check_running || view.image_transfer.is_some();
     let channel_error = view
@@ -286,10 +283,6 @@ fn setup_aosp_card(
             }
         });
         ui.add_space(theme::SPACE[1]);
-        if !checking {
-            image_ui::channel_url_field(ui, view, dark, roles, intents);
-            ui.add_space(theme::SPACE[1]);
-        }
         if !image_ui::transfer_panel(ui, view, dark, roles, elevated, intents) {
             let panel_fill = if dark {
                 roles.surface_container_lowest
@@ -305,12 +298,7 @@ fn setup_aosp_card(
                     ui.spacing_mut().item_spacing.y = 2.0;
                     let (status_label, status_color, detail, progress) =
                         if let Some(error) = channel_error.as_deref() {
-                            let color = if image_ui::channel_label_is_hint(error) {
-                                roles.on_surface_variant
-                            } else {
-                                roles.error
-                            };
-                            (error, color, String::new(), 0.0_f32)
+                            (error, roles.error, String::new(), 0.0_f32)
                         } else if image_error {
                             ("Image check failed", roles.error, String::new(), 0.0_f32)
                         } else if complete_bytes > 0 {
@@ -325,13 +313,6 @@ fn setup_aosp_card(
                                 "Partial image",
                                 roles.on_surface_variant,
                                 format_freed_bytes(image_bytes),
-                                0.0_f32,
-                            )
-                        } else if url_missing {
-                            (
-                                "Channel URL needed",
-                                roles.on_surface_variant,
-                                String::new(),
                                 0.0_f32,
                             )
                         } else {

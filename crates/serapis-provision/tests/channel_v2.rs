@@ -2,9 +2,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serapis_provision::channel_v2::{
-    ChannelV2Manifest, DownloadError, DownloadProgress, ManifestError, ResumePlan,
-    download_resumable_with_progress, existing_part_len, plan_resume, progress_percent,
-    range_header, validate_size, verify_file, verify_sha256,
+    ChannelV2Manifest, DEFAULT_CHANNEL_V2_MANIFEST_URL, DownloadError, DownloadProgress,
+    ManifestError, ResumePlan, download_resumable_with_progress, existing_part_len, plan_resume,
+    progress_percent, range_header, validate_size, verify_file, verify_sha256,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -28,6 +28,14 @@ fn valid_json() -> String {
         "size": 1234
     })
     .to_string()
+}
+
+#[test]
+fn default_channel_v2_manifest_url_is_a_stable_https_endpoint() {
+    assert!(DEFAULT_CHANNEL_V2_MANIFEST_URL.starts_with("https://"));
+    assert!(!DEFAULT_CHANNEL_V2_MANIFEST_URL.contains("pub-test"));
+    assert!(DEFAULT_CHANNEL_V2_MANIFEST_URL.ends_with("/serapis/channel-v2.json"));
+    assert!(!DEFAULT_CHANNEL_V2_MANIFEST_URL.contains(char::is_whitespace));
 }
 
 #[test]

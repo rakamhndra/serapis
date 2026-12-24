@@ -55,9 +55,14 @@ pub fn connected_right(inner: u8) -> CornerRadius {
     }
 }
 
-/// Animate one interaction state with Material 3 Expressive emphasized easing.
-pub fn animate_state(ctx: &egui::Context, id: egui::Id, value: bool, duration: f32) -> f32 {
-    ctx.animate_bool_with_time_and_easing(id, value, duration, theme::emphasized_ease)
+/// Animate one interaction state with an official Material 3 Expressive spring.
+pub fn animate_state(
+    ctx: &egui::Context,
+    id: egui::Id,
+    value: bool,
+    spring: theme::MotionSpring,
+) -> f32 {
+    theme::animate_spring(ctx, id, value, spring)
 }
 
 /// Blend two colours in sRGB space, including alpha.
@@ -378,13 +383,13 @@ impl<'a> ActionButton<'a> {
             ui.ctx(),
             response.id.with("hover"),
             hovered,
-            theme::MOTION_SHORT3,
+            theme::MOTION_EFFECTS_FAST,
         );
         let press_t = animate_state(
             ui.ctx(),
             response.id.with("press"),
             pressed,
-            theme::MOTION_SHORT3,
+            theme::MOTION_EFFECTS_FAST,
         );
         let (base_fill, base_foreground, _) = self.colors(enabled, false, false, dark, roles);
         let (hover_fill, hover_foreground, hover_stroke) =
@@ -495,7 +500,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, dark: bool, roles: &Rol
         ui.ctx(),
         response.id.with("hover"),
         hovered,
-        theme::MOTION_SHORT3,
+        theme::MOTION_EFFECTS_FAST,
     );
     let base_fill = if dark {
         roles.surface_container
@@ -554,13 +559,13 @@ pub fn pill_tabs(
                     ui.ctx(),
                     response.id.with("hover"),
                     hovered && !is_selected,
-                    theme::MOTION_SHORT3,
+                    theme::MOTION_EFFECTS_FAST,
                 );
                 let selected_t = animate_state(
                     ui.ctx(),
                     response.id.with("selected"),
                     is_selected,
-                    theme::MOTION_SHORT4,
+                    theme::MOTION_SPATIAL_DEFAULT,
                 );
                 let hover_fill = mix(Color32::TRANSPARENT, roles.surface_container_high, hover_t);
                 let fill = mix(hover_fill, roles.primary, selected_t);
@@ -611,7 +616,7 @@ pub fn switch(ui: &mut Ui, value: &mut bool, label: &str, _dark: bool, roles: &R
         ui.ctx(),
         response.id.with("track"),
         *value,
-        theme::MOTION_SHORT4,
+        theme::MOTION_SPATIAL_DEFAULT,
     );
     let off_track = roles.surface_container_highest;
     let track_fill = mix(off_track, roles.primary, t);
@@ -656,7 +661,12 @@ pub fn text_field(
 ) -> Response {
     let id = ui.make_persistent_id(("text_field", id_salt));
     let focused = ui.memory(|memory| memory.has_focus(id));
-    let focus_t = animate_state(ui.ctx(), id.with("focus"), focused, theme::MOTION_SHORT4);
+    let focus_t = animate_state(
+        ui.ctx(),
+        id.with("focus"),
+        focused,
+        theme::MOTION_EFFECTS_FAST,
+    );
     let stroke = Stroke::new(
         1.0_f32 + focus_t,
         mix(roles.outline_variant, roles.primary, focus_t),
@@ -756,19 +766,19 @@ pub fn m3_slider(ui: &mut Ui, value: &mut u8, width: f32, label: &str, roles: &R
         ui.ctx(),
         response.id.with("hover"),
         hovered,
-        theme::MOTION_SHORT3,
+        theme::MOTION_EFFECTS_FAST,
     );
     let press_t = animate_state(
         ui.ctx(),
         response.id.with("press"),
         pressed,
-        theme::MOTION_SHORT3,
+        theme::MOTION_EFFECTS_FAST,
     );
     let focus_t = animate_state(
         ui.ctx(),
         response.id.with("focus"),
         response.has_focus(),
-        theme::MOTION_SHORT4,
+        theme::MOTION_EFFECTS_DEFAULT,
     );
     let state_opacity = (0.08 * hover_t).max(0.12 * press_t).max(0.12 * focus_t);
 
@@ -827,10 +837,22 @@ pub fn status_badge(
     icon: Option<Icon>,
     icon_color: Color32,
 ) -> Rect {
+    status_badge_with_icon_size(ui, size, fill, icon, icon_color, size * 0.43)
+}
+
+/// Draw the eight-sided cookie badge with an explicit glyph size.
+pub fn status_badge_with_icon_size(
+    ui: &mut Ui,
+    size: f32,
+    fill: Color32,
+    icon: Option<Icon>,
+    icon_color: Color32,
+    icon_size: f32,
+) -> Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     theme::paint_cookie_badge(ui.painter(), rect, fill);
     if let Some(icon) = icon {
-        paint_icon(ui.painter(), icon, rect.center(), size * 0.43, icon_color);
+        paint_icon(ui.painter(), icon, rect.center(), icon_size, icon_color);
     }
     rect
 }
@@ -975,18 +997,49 @@ pub enum ProgressState {
     Indeterminate,
 }
 
+fn paint_wave(painter: &egui::Painter, points: &[Pos2], color: Color32, width: f32) {
+    if points.len() < 2 {
+        return;
+    }
+    let Some(first) = points.first().copied() else {
+        return;
+    };
+    let Some(last) = points.last().copied() else {
+        return;
+    };
+    painter.add(egui::Shape::line(
+        points.to_vec(),
+        Stroke::new(width, color),
+    ));
+    painter.circle_filled(first, width * 0.5, color);
+    painter.circle_filled(last, width * 0.5, color);
+}
+
+/// Compact indeterminate Material 3 Expressive loading indicator used while content loads.
+pub fn loading_indicator(ui: &mut Ui, roles: &Roles) -> Rect {
+    wavy_progress(
+        ui,
+        ProgressState::Indeterminate,
+        theme::with_alpha(roles.on_surface, 0.18),
+        roles.primary,
+    )
+}
+
 /// Wavy progress indicator; determinate values are clamped to `0.0..=1.0`.
+///
+/// Determinate fill uses the official slow spatial spring; the indeterminate band integrates
+/// with clamped `dt` so it stays smooth on slow frames without inventing a custom easing curve.
 pub fn wavy_progress(ui: &mut Ui, state: ProgressState, track: Color32, fill: Color32) -> Rect {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 16.0), Sense::hover());
+    let widget_id = ui
+        .id()
+        .with(("wavy_progress", rect.min.x.to_bits(), rect.min.y.to_bits()));
     let cycles = rect.width() / 36.0;
     let segments = ((cycles * 8.0).ceil() as u32).max(64);
     let points = theme::wave_points(rect, rect.height() * 0.25, cycles, segments);
     let painter = ui.painter();
-    painter.add(egui::Shape::line(
-        points.clone(),
-        Stroke::new(4.0_f32, track),
-    ));
+    paint_wave(painter, &points, track, 4.0_f32);
     match state {
         ProgressState::Determinate(progress) => {
             let clamped = if progress.is_finite() {
@@ -994,43 +1047,44 @@ pub fn wavy_progress(ui: &mut Ui, state: ProgressState, track: Color32, fill: Co
             } else {
                 0.0
             };
-            let cutoff = rect.left() + rect.width() * clamped;
+            let animated = theme::spring_value(
+                ui.ctx(),
+                widget_id.with("fill"),
+                clamped,
+                theme::MOTION_SPATIAL_SLOW,
+            )
+            .clamp(0.0, 1.0);
+            let cutoff = rect.left() + rect.width() * animated;
             let filled: Vec<Pos2> = points
                 .into_iter()
                 .take_while(|point| point.x <= cutoff)
                 .collect();
-            if filled.len() >= 2 {
-                painter.add(egui::Shape::line(filled, Stroke::new(4.0_f32, fill)));
-            }
+            paint_wave(painter, &filled, fill, 4.0_f32);
         }
         ProgressState::Indeterminate => {
             let time = ui.input(|input| input.time) as f32;
-            let phase = (time * 0.35).fract();
-            let band = 0.34_f32;
+            let phase = (time * 0.32).rem_euclid(1.0);
+            let band = (0.30 + (time * 2.4).sin() * 0.08).clamp(0.22, 0.38);
             let mut filled = Vec::new();
             let mut previous_in_band = false;
             for (index, point) in points.iter().enumerate() {
                 let t = index as f32 / segments as f32;
-                let in_band = (t - phase).rem_euclid(1.0) <= band;
+                let distance = (phase + band - t).rem_euclid(1.0);
+                let in_band = distance <= band;
                 if in_band {
                     if !previous_in_band && !filled.is_empty() {
-                        filled.push(Pos2::new(point.x - 0.5, point.y));
-                        if filled.len() >= 2 {
-                            painter.add(egui::Shape::line(
-                                filled.clone(),
-                                Stroke::new(4.0_f32, fill),
-                            ));
-                        }
+                        paint_wave(painter, &filled, fill, 4.0_f32);
                         filled.clear();
                     }
                     filled.push(*point);
+                } else if previous_in_band && !filled.is_empty() {
+                    paint_wave(painter, &filled, fill, 4.0_f32);
+                    filled.clear();
                 }
                 previous_in_band = in_band;
             }
-            if filled.len() >= 2 {
-                painter.add(egui::Shape::line(filled, Stroke::new(4.0_f32, fill)));
-            }
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            paint_wave(painter, &filled, fill, 4.0_f32);
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
     }
     rect

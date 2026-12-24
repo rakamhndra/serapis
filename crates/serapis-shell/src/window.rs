@@ -46,7 +46,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use serapis_agent_protocol::rpc::{Method, Request, parse_launch_task_id};
+use serapis_agent_protocol::rpc::parse_launch_task_id;
 use serapis_agent_protocol::window::{
     AppIcon, CloseState, FocusState, ResizeState, parse_app_icon, parse_close_state,
     parse_focus_state, parse_resize_state,
@@ -54,7 +54,8 @@ use serapis_agent_protocol::window::{
 use serapis_core::session::{SessionConfig, SessionRecord, config_path, state_path};
 use serapis_core::state::State;
 use serapis_provision::channel_v2::{
-    ChannelV2Manifest, DownloadError, ManifestError, download_resumable_with_progress, verify_file,
+    ChannelV2Manifest, DEFAULT_CHANNEL_V2_MANIFEST_URL, DownloadError, ManifestError,
+    download_resumable_with_progress, verify_file,
 };
 
 use crate::adb_client::{self, AdbDevice, AdbError, PhoneApp};
@@ -78,6 +79,7 @@ use crate::phone_setup::{
     PhoneToolsProgress, pick_phone_tools_folder, setup_phone_tools, validate_tools_folder,
 };
 use crate::phone_tools::{ToolKind, ToolStatus, probe_phone_tools_in_dir};
+use crate::scrcpy_runner::{self, ScrcpyOrchestrator};
 use crate::single_instance::IpcCommand;
 use crate::tasks::{
     BASE_DPI, FocusAction, FocusCoordinator, RESIZE_DEBOUNCE_MS, ResizeTarget, ResizeTracker,
@@ -126,6 +128,7 @@ enum LauncherEvent {
     ImageDownload(ImageDownloadResult),
     ImageTransferProgress(ImageTransferProgress),
     ImageImport(ImageImportResult),
+    ApkPicked(Result<Option<PathBuf>, String>),
 }
 
 #[derive(Debug)]
@@ -217,10 +220,6 @@ pub struct App {
     profile: Option<String>,
     package: String,
     message: String,
-    /// The result channel of an in-flight action, so the UI thread never blocks on the control
-    /// socket (`serapis_cli::client::call` can wait up to 40 s). While this is `Some`, one action
-    /// is running and the buttons are disabled.
-    pending: Option<std::sync::mpsc::Receiver<String>>,
     registry: TaskRegistry,
     launch_queue: VecDeque<String>,
     launch_pending: Option<std::sync::mpsc::Receiver<LaunchOutcome>>,
@@ -257,6 +256,10 @@ pub struct App {
     phone_tools_picker_running: bool,
     image_transfer_cancel: Option<Arc<AtomicBool>>,
     audio_volume_started: bool,
+    apk_picker_running: bool,
+    last_launch_error: Option<String>,
+    last_runtime_log: Option<String>,
+    scrcpy: ScrcpyOrchestrator,
 }
 
 impl Default for App {
@@ -306,8 +309,6 @@ impl App {
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
-        launcher.channel_manifest_url_input =
-            settings.channel_manifest_url.clone().unwrap_or_default();
         let mut app = Self {
             data_dir,
             settings,
@@ -317,7 +318,6 @@ impl App {
             profile: None,
             package: String::new(),
             message: String::new(),
-            pending: None,
             registry: TaskRegistry::default(),
             launch_queue: launches.into(),
             launch_pending: None,
@@ -353,6 +353,10 @@ impl App {
             phone_tools_picker_running: false,
             image_transfer_cancel: None,
             audio_volume_started: false,
+            apk_picker_running: false,
+            last_launch_error: None,
+            last_runtime_log: None,
+            scrcpy: ScrcpyOrchestrator::new(),
         };
         app.refresh_image_usage();
         if let Some(path) = install_apk {
@@ -364,8 +368,7 @@ impl App {
     fn queue_apk_request(&mut self, path: PathBuf, source: &str) {
         if !is_apk_path(&path) {
             let message = format!("{} is not an APK", path.display());
-            crate::shell_log!("APK request rejected ({source}): {message}");
-            self.message = message;
+            self.report_error("Action failed", message);
             return;
         }
         if self.launcher.busy.install {
@@ -399,6 +402,7 @@ impl App {
                 crate::shell_log!("image usage check failed: {error}");
                 self.launcher.image_files.clear();
                 self.launcher.image_error = Some(error.to_string());
+                self.report_error("Action failed", error.to_string());
             }
         }
     }
@@ -414,7 +418,7 @@ impl App {
             Err(error) => {
                 self.settings.mode = previous;
                 crate::shell_log!("launcher mode save failed: {error}");
-                self.message = "Mode save failed".to_owned();
+                self.report_error("Save failed", format!("cannot save launcher mode: {error}"));
                 false
             }
         }
@@ -433,10 +437,7 @@ impl App {
             LauncherMode::MyPhone => "Phone mode active".to_owned(),
         };
         self.refresh_image_usage();
-        if mode == LauncherMode::CustomAosp
-            && !has_local_image(&self.data_dir)
-            && !self.launcher.channel_manifest_url_input.trim().is_empty()
-        {
+        if mode == LauncherMode::CustomAosp && !has_local_image(&self.data_dir) {
             self.start_image_download(ctx);
         }
         ctx.request_repaint();
@@ -453,10 +454,8 @@ impl App {
         }
         self.launcher.mode = mode;
         self.launcher.setup_choice = mode;
-        if mode == LauncherMode::CustomAosp
-            && !has_local_image(&self.data_dir)
-            && !self.launcher.channel_manifest_url_input.trim().is_empty()
-        {
+        self.package.clear();
+        if mode == LauncherMode::CustomAosp && !has_local_image(&self.data_dir) {
             self.start_image_download(ctx);
         }
         ctx.request_repaint();
@@ -465,14 +464,14 @@ impl App {
     fn delete_image(&mut self, ctx: &egui::Context) {
         if self.launcher.phase != LauncherPhase::Stopped {
             crate::shell_log!("image delete refused while session is active");
-            self.message = "Stop session first".to_owned();
+            self.report_error("Action failed", "Stop session first");
             self.launcher.image_confirm = false;
             ctx.request_repaint();
             return;
         }
         if self.image_check_running {
             crate::shell_log!("image delete refused while image check is running");
-            self.message = "Stop download first".to_owned();
+            self.report_error("Action failed", "Stop download first");
             self.launcher.image_confirm = false;
             ctx.request_repaint();
             return;
@@ -485,11 +484,12 @@ impl App {
                 match outcome.error {
                     Some(error) => {
                         crate::shell_log!("image delete incomplete: {error}");
-                        self.message = if outcome.freed_bytes > 0 {
-                            "Partial delete".to_owned()
+                        let message = if outcome.freed_bytes > 0 {
+                            format!("Partial delete: {error}")
                         } else {
-                            "Delete failed".to_owned()
+                            error.to_string()
                         };
+                        self.report_error("Delete failed", message);
                     }
                     None => {
                         self.message = "Image deleted".to_owned();
@@ -498,7 +498,7 @@ impl App {
             }
             Err(error) => {
                 crate::shell_log!("image delete failed: {error}");
-                self.message = "Delete failed".to_owned();
+                self.report_error("Delete failed", error.to_string());
             }
         }
         self.launcher.image_confirm = false;
@@ -670,6 +670,109 @@ impl App {
         });
     }
 
+    fn report_error(&mut self, title: impl Into<String>, message: impl Into<String>) {
+        let title = title.into();
+        let message = message.into();
+        crate::shell_log!("{title}: {message}");
+        self.launcher.open_error_dialog(title, message);
+    }
+
+    fn log_runtime_error(&mut self, message: &str) {
+        if self.last_runtime_log.as_deref() != Some(message) {
+            crate::shell_log!("{message}");
+            self.last_runtime_log = Some(message.to_owned());
+        }
+    }
+
+    fn sync_scrcpy_windows(&mut self) {
+        let windows = self.scrcpy.windows();
+        if self.launcher.active_phone_windows.as_slice() != windows {
+            self.launcher.active_phone_windows = windows.to_vec();
+        }
+    }
+
+    fn launch_phone_app(
+        &mut self,
+        ctx: &egui::Context,
+        serial: String,
+        package: String,
+        label: String,
+    ) {
+        let connected = self
+            .launcher
+            .adb_devices
+            .iter()
+            .any(|device| device.serial == serial && device.is_connected());
+        if !connected {
+            self.report_error("Action failed", "Device required");
+            ctx.request_repaint();
+            return;
+        }
+        let scrcpy_path =
+            match scrcpy_runner::resolve_scrcpy_path(self.settings.phone_tools_dir.as_deref()) {
+                Ok(path) => path,
+                Err(error) => {
+                    crate::shell_log!("scrcpy path resolution failed: {error}");
+                    self.report_error("Action failed", error.to_string());
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+        let label = if label.trim().is_empty() {
+            crate::launcher_ui::display_app_label(&package)
+        } else {
+            label
+        };
+        match self.scrcpy.launch(&scrcpy_path, &serial, &package, &label) {
+            Ok(window) => {
+                crate::shell_log!(
+                    "scrcpy window {} launched for {} (media owner: {})",
+                    window.id,
+                    package,
+                    window.is_media_owner
+                );
+                self.message = "Window launched".to_owned();
+                self.sync_scrcpy_windows();
+            }
+            Err(error) => {
+                crate::shell_log!("scrcpy launch failed for {package}: {error}");
+                self.report_error("Action failed", error.to_string());
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn close_phone_window(&mut self, ctx: &egui::Context, id: u64) {
+        match self.scrcpy.close(id) {
+            Ok(()) => {
+                crate::shell_log!("scrcpy window {id} closed");
+                self.message = "Window closed".to_owned();
+                self.sync_scrcpy_windows();
+            }
+            Err(error) => {
+                crate::shell_log!("scrcpy close failed for window {id}: {error}");
+                self.report_error("Action failed", error.to_string());
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn browse_apk(&mut self, ctx: &egui::Context) {
+        if self.apk_picker_running {
+            return;
+        }
+        self.apk_picker_running = true;
+        let sender = self.launcher_events.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let event = LauncherEvent::ApkPicked(crate::image_store::pick_apk_file());
+            if sender.send(event).is_err() {
+                crate::shell_log!("APK picker result was not delivered");
+            }
+            ctx.request_repaint();
+        });
+    }
+
     fn set_adb_connection_mode(&mut self, ctx: &egui::Context, mode: AdbConnectionMode) {
         if self.launcher.adb_connection_mode == mode {
             return;
@@ -730,14 +833,17 @@ impl App {
                         self.settings.phone_tools_dir = previous;
                         crate::shell_log!("phone tools folder save failed: {error}");
                         self.launcher.phone_tools_error = Some("Save failed".to_owned());
-                        self.message = "Save failed".to_owned();
+                        self.report_error(
+                            "Save failed",
+                            format!("cannot save tools folder: {error}"),
+                        );
                     }
                 }
             }
             Err(error) => {
                 crate::shell_log!("phone tools folder rejected: {error}");
                 self.launcher.phone_tools_error = Some(error.clone());
-                self.message = error;
+                self.report_error("Action failed", error);
             }
         }
         ctx.request_repaint();
@@ -808,86 +914,23 @@ impl App {
         }
     }
 
-    fn set_channel_manifest_url(&mut self, input: String) {
-        let input = input.trim().to_owned();
-        if input.is_empty() {
-            let previous = self.settings.channel_manifest_url.take();
-            match self.settings.save(&self.data_dir) {
-                Ok(()) => {
-                    crate::shell_log!("channel manifest URL cleared");
-                    self.launcher.channel_manifest_url_input.clear();
-                    self.launcher.channel_error = None;
-                    self.launcher.image_import_error = None;
-                    self.message = "URL cleared".to_owned();
-                }
-                Err(error) => {
-                    self.settings.channel_manifest_url = previous;
-                    crate::shell_log!("channel manifest URL save failed: {error}");
-                    self.launcher.channel_error = Some("Save failed".to_owned());
-                    self.message = "Save failed".to_owned();
-                }
-            }
-            return;
-        }
-        match validate_channel_manifest_url(&input) {
-            Ok(url) => {
-                let previous = self.settings.channel_manifest_url.clone();
-                self.settings.channel_manifest_url = Some(url.clone());
-                match self.settings.save(&self.data_dir) {
-                    Ok(()) => {
-                        crate::shell_log!("channel manifest URL saved");
-                        self.launcher.channel_manifest_url_input = url;
-                        self.launcher.channel_error = None;
-                        self.launcher.image_import_error = None;
-                        self.message = "URL saved".to_owned();
-                    }
-                    Err(error) => {
-                        self.settings.channel_manifest_url = previous;
-                        crate::shell_log!("channel manifest URL save failed: {error}");
-                        self.launcher.channel_error = Some("Save failed".to_owned());
-                        self.message = "Save failed".to_owned();
-                    }
-                }
-            }
-            Err(error) => {
-                crate::shell_log!("channel manifest URL rejected: {error}");
-                self.launcher.channel_error = Some("Invalid URL".to_owned());
-                self.message = "Invalid URL".to_owned();
-            }
-        }
-    }
-
     fn start_image_download(&mut self, ctx: &egui::Context) {
         if self.image_check_running || self.image_transfer_cancel.is_some() {
             crate::shell_log!("image download already running");
             return;
         }
-        let input = self.launcher.channel_manifest_url_input.trim().to_owned();
-        if input.is_empty() {
-            self.launcher.channel_error = Some("Channel URL needed".to_owned());
-            self.message = "Channel URL needed".to_owned();
-            crate::shell_log!("channel image download blocked: channel URL needed");
-            return;
-        }
-        let url = match validate_channel_manifest_url(&input) {
+        let url = match validate_channel_manifest_url(DEFAULT_CHANNEL_V2_MANIFEST_URL) {
             Ok(url) => url,
             Err(error) => {
-                crate::shell_log!("channel manifest URL rejected: {error}");
-                self.launcher.channel_error = Some("Invalid URL".to_owned());
-                self.message = "Invalid URL".to_owned();
+                crate::shell_log!("built-in channel manifest URL rejected: {error}");
+                self.launcher.channel_error = Some("Channel invalid".to_owned());
+                self.report_error(
+                    "Action failed",
+                    format!("built-in channel manifest URL rejected: {error}"),
+                );
                 return;
             }
         };
-        let previous = self.settings.channel_manifest_url.clone();
-        self.settings.channel_manifest_url = Some(url.clone());
-        if let Err(error) = self.settings.save(&self.data_dir) {
-            self.settings.channel_manifest_url = previous;
-            crate::shell_log!("channel manifest URL save failed: {error}");
-            self.launcher.channel_error = Some("Save failed".to_owned());
-            self.message = "Save failed".to_owned();
-            return;
-        }
-        self.launcher.channel_manifest_url_input = url.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         self.image_transfer_cancel = Some(Arc::clone(&cancel));
         self.image_check_running = true;
@@ -1186,33 +1229,10 @@ fn focus_handoff_survivor(registry: &TaskRegistry, closing: &HashSet<u64>) -> Op
 impl Drop for App {
     fn drop(&mut self) {
         crate::log_buffer::set_repaint_notifier(None);
+        if let Err(error) = self.scrcpy.shutdown() {
+            crate::shell_log!("scrcpy shutdown failed: {error}");
+        }
         self.cleanup_tasks();
-    }
-}
-
-/// Drain a finished action's result into `message`, once. Returns whether a result was applied.
-///
-/// The work runs on a worker thread and sends a single message, so the UI thread only ever polls;
-/// a channel that closes without sending (the worker panicked) is reported instead of hanging.
-fn poll_pending(
-    pending: &mut Option<std::sync::mpsc::Receiver<String>>,
-    message: &mut String,
-) -> bool {
-    let Some(receiver) = pending else {
-        return false;
-    };
-    match receiver.try_recv() {
-        Ok(done) => {
-            *message = done;
-            *pending = None;
-            true
-        }
-        Err(std::sync::mpsc::TryRecvError::Empty) => false,
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            *message = "the action stopped before it answered".to_owned();
-            *pending = None;
-            true
-        }
     }
 }
 
@@ -1269,21 +1289,27 @@ impl App {
                 Ok(windows) => self.guest_windows = Some(windows),
                 Err(error) => {
                     let message = format!("cannot enumerate guest scanouts: {error}");
-                    if self.message != message {
+                    if self.last_launch_error.as_deref() != Some(message.as_str()) {
                         crate::shell_log!("{message}");
-                        self.message = message;
+                        self.last_launch_error = Some(message);
                     }
                     self.launch_queue.push_front(package);
                     return;
                 }
             }
         }
+        self.last_launch_error = None;
         let Some(scanout_limit) = self.guest_windows.as_ref().map(Vec::len) else {
             self.launch_queue.push_front(package);
             return;
         };
         let Some(slot) = self.registry.next_free_slot_within(scanout_limit).cloned() else {
-            self.message = "no free display scanout remains in this session".to_owned();
+            let message = "no free display scanout remains in this session".to_owned();
+            if self.last_launch_error.as_deref() != Some(message.as_str()) {
+                crate::shell_log!("{message}");
+                self.last_launch_error = Some(message.clone());
+                self.report_error("Action failed", message);
+            }
             if self.registry.tasks().count() < scanout_limit {
                 self.launch_queue.push_front(package);
             }
@@ -1322,7 +1348,10 @@ impl App {
             Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => return,
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
                 self.launch_pending = None;
-                self.message = "the launch worker stopped before answering".to_owned();
+                self.report_error(
+                    "Action failed",
+                    "the launch worker stopped before answering",
+                );
                 return;
             }
         };
@@ -1346,21 +1375,25 @@ impl App {
                         self.attach_errors.remove(&task_id);
                     }
                     Err(error) => {
+                        self.last_launch_error = None;
                         crate::shell_log!("registration failed: {error}");
-                        self.message = error.to_string();
+                        self.report_error("Action failed", error.to_string());
                     }
                 }
             }
             Ok(None) => {
                 crate::shell_log!("launch returned no task_id for {}", outcome.package);
-                self.message = format!(
-                    "{} launched without a task_id; a newer guest agent is required",
-                    outcome.package
+                self.report_error(
+                    "Action failed",
+                    format!(
+                        "{} launched without a task_id; a newer guest agent is required",
+                        outcome.package
+                    ),
                 );
             }
             Err(error) => {
                 crate::shell_log!("launch failed for {}: {error}", outcome.package);
-                self.message = error;
+                self.report_error("Action failed", error);
             }
         }
     }
@@ -1420,7 +1453,10 @@ impl App {
             let request = match serapis_cli::commands::close_request(9, task_id) {
                 Ok(request) => request,
                 Err(error) => {
-                    self.message = format!("close failed for task {task_id}: {error}");
+                    self.report_error(
+                        "Action failed",
+                        format!("close failed for task {task_id}: {error}"),
+                    );
                     continue;
                 }
             };
@@ -1492,7 +1528,7 @@ impl App {
                     let message =
                         format!("the close worker for task {task_id} stopped before answering");
                     crate::shell_log!("{message}");
-                    self.message = message;
+                    self.report_error("Action failed", message);
                     continue;
                 }
             };
@@ -1508,7 +1544,7 @@ impl App {
                             "close reply for task {task_id} did not match the registered task"
                         );
                         crate::shell_log!("{message}");
-                        self.message = message;
+                        self.report_error("Action failed", message);
                         continue;
                     }
                     if outcome.fallback {
@@ -1522,7 +1558,7 @@ impl App {
                     self.closing.remove(&task_id);
                     let message = format!("close failed for task {task_id}: {error}");
                     crate::shell_log!("{message}");
-                    self.message = message;
+                    self.report_error("Action failed", message);
                 }
             }
         }
@@ -1577,7 +1613,10 @@ impl App {
         } else {
             let warning = warnings.join("; ");
             crate::shell_log!("closed task {task_id} with window cleanup warnings: {warning}");
-            self.message = format!("closed task {task_id} ({warning})");
+            self.report_error(
+                "Action failed",
+                format!("closed task {task_id} ({warning})"),
+            );
         }
     }
 
@@ -1817,10 +1856,7 @@ impl App {
         };
         if let Err(error) = crate::native::activate_window(host, guest) {
             let message = format!("cannot activate task {task_id}: {error}");
-            if self.message != message {
-                crate::shell_log!("{message}");
-                self.message = message;
-            }
+            self.log_runtime_error(&message);
         }
     }
 
@@ -1834,7 +1870,7 @@ impl App {
             Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => return,
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
                 self.focus_pending = None;
-                self.message = "the focus worker stopped before answering".to_owned();
+                self.log_runtime_error("the focus worker stopped before answering");
                 return;
             }
         };
@@ -1879,10 +1915,7 @@ impl App {
             }
             Err(error) => {
                 let message = format!("focus sync failed: {error}");
-                if self.message != message {
-                    crate::shell_log!("{message}");
-                    self.message = message;
-                }
+                self.log_runtime_error(&message);
             }
         }
         ctx.request_repaint();
@@ -1975,11 +2008,7 @@ impl App {
             self.apply_resize_outcome(ctx, outcome);
         }
         if disconnected {
-            let message = "the resize worker stopped before answering".to_owned();
-            if self.message != message {
-                crate::shell_log!("{message}");
-                self.message = message;
-            }
+            self.log_runtime_error("the resize worker stopped before answering");
             let now = self.resize_now_ms();
             self.recover_closed_resize_worker(now);
         }
@@ -2064,10 +2093,7 @@ impl App {
             }
             Err(error) => {
                 let message = format!("resize failed for task {}: {error}", outcome.task_id);
-                if self.message != message {
-                    crate::shell_log!("{message}");
-                    self.message = message;
-                }
+                self.log_runtime_error(&message);
                 self.retry_resize(outcome.task_id);
             }
         }
@@ -2106,10 +2132,7 @@ impl App {
                             Err(error) => {
                                 let message =
                                     format!("child resize failed for task {task_id}: {error}");
-                                if self.message != message {
-                                    crate::shell_log!("{message}");
-                                    self.message = message;
-                                }
+                                self.log_runtime_error(&message);
                             }
                         }
                     }
@@ -2134,10 +2157,7 @@ impl App {
                 Ok(_) => {}
                 Err(error) => {
                     let message = format!("client size failed for task {task_id}: {error}");
-                    if self.message != message {
-                        crate::shell_log!("{message}");
-                        self.message = message;
-                    }
+                    self.log_runtime_error(&message);
                 }
             }
         }
@@ -2181,11 +2201,7 @@ impl App {
                     );
                 }
                 Err(_) => {
-                    let message = "the resize worker stopped before accepting a resize".to_owned();
-                    if self.message != message {
-                        crate::shell_log!("{message}");
-                        self.message = message;
-                    }
+                    self.log_runtime_error("the resize worker stopped before accepting a resize");
                     self.recover_closed_resize_worker(now);
                     break;
                 }
@@ -2205,7 +2221,7 @@ impl App {
     fn cleanup_tasks(&mut self) {
         for (_, attachment) in self.attached.drain() {
             if let Err(error) = attachment.detach() {
-                self.message = format!("task window detach failed: {error}");
+                crate::shell_log!("task window detach failed: {error}");
             }
         }
         self.registry.clear();
@@ -2215,7 +2231,7 @@ impl App {
         for (_, icon) in self.icons.drain() {
             if let Err(error) = crate::native::clear_window_icon(icon) {
                 if error.kind() != std::io::ErrorKind::NotFound {
-                    self.message = format!("task icon clear failed: {error}");
+                    crate::shell_log!("task icon clear failed: {error}");
                 }
             }
         }
@@ -2337,7 +2353,7 @@ impl App {
         if self.launcher.mode == LauncherMode::MyPhone {
             let Some(device) = self.launcher.selected_connected_device().cloned() else {
                 crate::shell_log!("phone APK install blocked: no connected device");
-                self.message = "Device required".to_owned();
+                self.report_error("Action failed", "Device required");
                 ctx.request_repaint();
                 return;
             };
@@ -2382,7 +2398,7 @@ impl App {
                     .map_err(|error| format!("cannot open data folder: {error}"))
             })
         {
-            self.message = error;
+            self.report_error("Action failed", error);
         }
     }
 
@@ -2393,7 +2409,6 @@ impl App {
             LauncherIntent::CollectDiagnostics => self.collect_diagnostics(ctx),
             LauncherIntent::OpenDataFolder => self.open_data_folder(),
             LauncherIntent::RecheckPreflight => self.dispatch_preflight(ctx),
-            LauncherIntent::RefreshStatus => self.refresh_launcher_state(ctx),
             LauncherIntent::RefreshApps => self.fetch_apps(ctx),
             LauncherIntent::RefreshPhoneApps => self.refresh_phone_apps(ctx),
             LauncherIntent::RefreshAdbDevices => self.refresh_adb_devices(ctx),
@@ -2412,6 +2427,13 @@ impl App {
                 self.package = package;
                 self.launch(ctx);
             }
+            LauncherIntent::LaunchPhoneApp {
+                serial,
+                package,
+                label,
+            } => self.launch_phone_app(ctx, serial, package, label),
+            LauncherIntent::ClosePhoneWindow(id) => self.close_phone_window(ctx, id),
+            LauncherIntent::BrowseApk => self.browse_apk(ctx),
             LauncherIntent::ToggleTheme => {
                 self.launcher.dark = !self.launcher.dark;
                 self.dark = self.launcher.dark;
@@ -2447,7 +2469,6 @@ impl App {
             LauncherIntent::SetupAospImage => self.start_image_download(ctx),
             LauncherIntent::CancelImageTransfer => self.cancel_image_transfer(),
             LauncherIntent::ImportImage => self.start_image_import(ctx),
-            LauncherIntent::SetChannelManifestUrl(url) => self.set_channel_manifest_url(url),
         }
     }
 
@@ -2469,7 +2490,8 @@ impl App {
                         }
                         Err(error) => {
                             crate::shell_log!("session start failed: {error}");
-                            self.message = error;
+                            let title = action_error_title(&error);
+                            self.report_error(title, error);
                         }
                     }
                 }
@@ -2483,7 +2505,8 @@ impl App {
                         }
                         Err(error) => {
                             crate::shell_log!("session stop failed: {error}");
-                            self.message = error;
+                            let title = action_error_title(&error);
+                            self.report_error(title, error);
                         }
                     }
                 }
@@ -2495,7 +2518,10 @@ impl App {
                             self.launcher.apps = apps;
                             self.launcher.apps_error = None;
                         }
-                        Err(error) => self.launcher.apps_error = Some(error),
+                        Err(error) => {
+                            self.launcher.apps_error = Some(error.clone());
+                            self.report_error("Action failed", error);
+                        }
                     }
                 }
                 LauncherEvent::Install(result) => {
@@ -2511,7 +2537,7 @@ impl App {
                         }
                         Err(error) => {
                             crate::shell_log!("APK install failed: {error}");
-                            self.message = error;
+                            self.report_error("Install failed", error);
                         }
                     }
                 }
@@ -2525,7 +2551,7 @@ impl App {
                                 output.archive_bytes
                             );
                         }
-                        Err(error) => self.message = error,
+                        Err(error) => self.report_error("Action failed", error),
                     }
                 }
                 LauncherEvent::PhoneTools((adb, scrcpy)) => {
@@ -2560,7 +2586,10 @@ impl App {
                                     crate::shell_log!("phone tools settings save failed: {error}");
                                     self.launcher.phone_tools_error =
                                         Some("Save failed".to_owned());
-                                    self.message = "Save failed".to_owned();
+                                    self.report_error(
+                                        "Save failed",
+                                        format!("cannot save tools folder: {error}"),
+                                    );
                                 }
                             }
                             self.apply_phone_tools_status(adb, scrcpy);
@@ -2573,7 +2602,7 @@ impl App {
                             } else {
                                 crate::shell_log!("phone tools setup failed: {error}");
                                 self.launcher.phone_tools_error = Some(error.clone());
-                                self.message = error;
+                                self.report_error("Phone tools failed", error);
                             }
                         }
                     }
@@ -2587,7 +2616,12 @@ impl App {
                         Err(error) => {
                             crate::shell_log!("phone tools folder picker failed: {error}");
                             self.launcher.phone_tools_error = Some(error.clone());
-                            self.message = error;
+                            let title = if error == "Picker unavailable" {
+                                "Picker unavailable"
+                            } else {
+                                "Picker failed"
+                            };
+                            self.report_error(title, error);
                             ctx.request_repaint();
                         }
                     }
@@ -2672,7 +2706,7 @@ impl App {
                             let label = adb_error_label(&error, "ADB failed");
                             crate::shell_log!("ADB device list failed: {error}");
                             self.launcher.adb_error = Some(label.to_owned());
-                            self.message = label.to_owned();
+                            self.report_error(label, error.to_string());
                         }
                     }
                     ctx.request_repaint();
@@ -2690,7 +2724,7 @@ impl App {
                             let label = adb_error_label(&error, "Pair failed");
                             crate::shell_log!("ADB pair failed: {error}");
                             self.launcher.adb_error = Some(label.to_owned());
-                            self.message = label.to_owned();
+                            self.report_error(label, error.to_string());
                         }
                     }
                     ctx.request_repaint();
@@ -2708,7 +2742,7 @@ impl App {
                             let label = adb_error_label(&error, "Connect failed");
                             crate::shell_log!("ADB connect failed: {error}");
                             self.launcher.adb_error = Some(label.to_owned());
-                            self.message = label.to_owned();
+                            self.report_error(label, error.to_string());
                         }
                     }
                     ctx.request_repaint();
@@ -2730,7 +2764,7 @@ impl App {
                             let label = adb_error_label(&error, "Disconnect failed");
                             crate::shell_log!("ADB disconnect failed: {error}");
                             self.launcher.adb_error = Some(label.to_owned());
-                            self.message = label.to_owned();
+                            self.report_error(label, error.to_string());
                         }
                     }
                     ctx.request_repaint();
@@ -2753,7 +2787,7 @@ impl App {
                                 let label = adb_error_label(&error, "Apps failed");
                                 crate::shell_log!("phone apps refresh failed: {error}");
                                 self.launcher.phone_apps_error = Some(label.to_owned());
-                                self.message = label.to_owned();
+                                self.report_error(label, error.to_string());
                             }
                         }
                     }
@@ -2773,7 +2807,7 @@ impl App {
                         Err(error) => {
                             let label = adb_error_label(&error, "Install failed");
                             crate::shell_log!("phone APK install failed: {error}");
-                            self.message = label.to_owned();
+                            self.report_error(label, error.to_string());
                         }
                     }
                     ctx.request_repaint();
@@ -2788,9 +2822,9 @@ impl App {
                         }
                         Err(error) => {
                             let label = audio_volume_error_label(&error);
-                            crate::shell_log!("host playback volume unavailable: {error}");
                             self.launcher.audio_volume_ready = false;
                             self.launcher.audio_volume_error = Some(label.to_owned());
+                            self.report_error(label, error.to_string());
                         }
                     }
                     ctx.request_repaint();
@@ -2806,8 +2840,8 @@ impl App {
                         }
                         Err(error) => {
                             let label = audio_volume_error_label(&error);
-                            crate::shell_log!("host playback volume update failed: {error}");
                             self.launcher.audio_volume_error = Some(label.to_owned());
+                            self.report_error(label, error.to_string());
                         }
                     }
                     ctx.request_repaint();
@@ -2839,7 +2873,7 @@ impl App {
                         ImageDownloadResult::Failed(label) => {
                             crate::shell_log!("channel v2 image failed: {label}");
                             self.launcher.channel_error = Some(label.clone());
-                            self.message = label;
+                            self.report_error("Action failed", label);
                         }
                     }
                     self.refresh_image_usage();
@@ -2869,62 +2903,40 @@ impl App {
                         ImageImportResult::Failed(label) => {
                             crate::shell_log!("image import failed: {label}");
                             self.launcher.image_import_error = Some(label.clone());
-                            self.message = label;
+                            self.report_error("Action failed", label);
                         }
                     }
                     self.refresh_image_usage();
                     ctx.request_repaint();
                 }
+                LauncherEvent::ApkPicked(result) => {
+                    self.apk_picker_running = false;
+                    match result {
+                        Ok(Some(path)) => {
+                            if is_apk_path(&path) {
+                                self.launcher.install_path = path.display().to_string();
+                                self.message = "APK selected".to_owned();
+                                crate::shell_log!("APK path selected");
+                            } else {
+                                crate::shell_log!("APK picker returned a non-APK path");
+                                self.report_error("Action failed", "Selected file is not an APK");
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            crate::shell_log!("APK file picker failed: {error}");
+                            let title = if error == "Picker unavailable" {
+                                "Picker unavailable"
+                            } else {
+                                "Picker failed"
+                            };
+                            self.report_error(title, error);
+                        }
+                    }
+                    ctx.request_repaint();
+                }
             }
         }
-    }
-
-    fn shot(&mut self, ctx: &egui::Context) {
-        let request = Request {
-            id: 3,
-            method: Method::GetScreenshot,
-            params: serde_json::json!({ "package": self.package }).to_string(),
-            deadline_ms: 5_000,
-        };
-        let control = self.control();
-        let output = self.data_dir.join("shot.png");
-        self.message = "capturing...".to_owned();
-        self.run_async(ctx, move || {
-            match serapis_cli::client::call(&control, &request) {
-                Ok(response) if response.ok => {
-                    match serapis_cli::commands::decode_screenshot(&response) {
-                        Ok(png) => match std::fs::write(&output, &png) {
-                            Ok(()) => format!("saved {} ({} bytes)", output.display(), png.len()),
-                            Err(error) => format!("cannot write {}: {error}", output.display()),
-                        },
-                        Err(error) => error,
-                    }
-                }
-                Ok(response) => response
-                    .error
-                    .unwrap_or_else(|| "screenshot failed".to_owned()),
-                Err(error) => error.to_string(),
-            }
-        });
-    }
-
-    /// Run `work` on a worker thread and wake the UI when it finishes.
-    ///
-    /// `client::call` can block on the control socket for up to 40 s; running it on the UI thread
-    /// would freeze the window and make it "not responding". The result comes back over a channel
-    /// the frame polls ([`poll_pending`]), so the window keeps repainting while it waits.
-    fn run_async<F>(&mut self, ctx: &egui::Context, work: F)
-    where
-        F: FnOnce() -> String + Send + 'static,
-    {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send(work());
-            // The UI only polls; this repaint is what makes the result appear.
-            ctx.request_repaint();
-        });
-        self.pending = Some(receiver);
     }
 }
 
@@ -3079,6 +3091,18 @@ fn audio_volume_error_label(error: &AudioVolumeError) -> &'static str {
     }
 }
 
+fn action_error_title(message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("session config")
+        || lower.contains("serapis init")
+        || lower.contains("no session")
+    {
+        "Session missing"
+    } else {
+        "Action failed"
+    }
+}
+
 fn adb_error_label(error: &AdbError, operation: &'static str) -> &'static str {
     match error {
         AdbError::MissingAdb => "ADB missing",
@@ -3137,10 +3161,20 @@ impl eframe::App for App {
                 crate::log_buffer::set_repaint_notifier(None);
             }
         }
-        // Pick up a finished background action; the worker requested a repaint when it sent.
-        poll_pending(&mut self.pending, &mut self.message);
         self.poll_launcher_events(ctx);
         self.poll_ipc(ctx);
+        for window in self.scrcpy.reap_exited() {
+            crate::shell_log!("scrcpy window {} ({}) closed", window.id, window.package);
+            if window.is_media_owner {
+                crate::shell_log!("scrcpy audio and clipboard ownership released");
+            }
+            if self.message.is_empty() {
+                self.message = "Window closed".to_owned();
+            }
+        }
+        if self.scrcpy.active_count() > 0 {
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
         if !self.audio_volume_started {
             self.audio_volume_started = true;
             self.refresh_audio_volume(ctx);
@@ -3199,7 +3233,7 @@ impl eframe::App for App {
 
         self.launcher.image_check_running = self.image_check_running;
         self.launcher.data_dir_label = display_data_dir(&self.data_dir);
-        self.launcher.active_windows = self.registry.tasks().count();
+        self.sync_scrcpy_windows();
         let mut intents = Vec::new();
         egui::TopBottomPanel::top("top_nav")
             .frame(
@@ -3240,8 +3274,6 @@ impl eframe::App for App {
                     intents.extend(crate::launcher_ui::logs_dock(ui, &mut self.launcher));
                 });
         }
-        let mut developer_launch = false;
-        let mut developer_screenshot = false;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -3255,73 +3287,23 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    intents.extend(crate::launcher_ui::show(
-                        ui,
-                        &mut self.launcher,
-                        &self.message,
-                    ));
-                    if !self.launcher.setup_active {
-                        ui.add_space(crate::theme::SPACE[3]);
-                        egui::CollapsingHeader::new("Developer")
-                            .default_open(false)
-                            .show(ui, |ui| {
-                                crate::ui_components::card(
-                                    ui,
-                                    roles.surface_container,
-                                    crate::theme::CORNER_LARGE_INCREASED,
-                                    12,
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        ui.label(
-                                            egui::RichText::new("Package")
-                                                .font(crate::theme::font_label_md())
-                                                .color(roles.on_surface_variant),
-                                        );
-                                        ui.add_space(2.0);
-                                        crate::ui_components::text_field(
-                                            ui,
-                                            "developer_package",
-                                            &mut self.package,
-                                            "Package name",
-                                            self.dark,
-                                            roles,
-                                        );
-                                        ui.add_space(8.0);
-                                        let can_run = !self.package.trim().is_empty()
-                                            && self.pending.is_none();
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 8.0;
-                                            if crate::ui_components::ActionButton::primary("Launch")
-                                                .height(32.0)
-                                                .padding_x(12.0)
-                                                .show(ui, can_run, self.dark, roles)
-                                            {
-                                                developer_launch = true;
-                                            }
-                                            if crate::ui_components::ActionButton::tonal(
-                                                "Screenshot",
-                                            )
-                                            .height(32.0)
-                                            .padding_x(12.0)
-                                            .show(ui, can_run, self.dark, roles)
-                                            {
-                                                developer_screenshot = true;
-                                            }
-                                        });
-                                    },
-                                );
-                            });
-                    }
+                    intents.extend(crate::launcher_ui::show(ui, &mut self.launcher));
                 });
             });
+        if let Some(action) = crate::launcher_ui::error_dialog(ctx, &mut self.launcher) {
+            match action {
+                crate::launcher_ui::ErrorDialogAction::Copy(text) => {
+                    ctx.copy_text(text);
+                    crate::shell_log!("error dialog text copied");
+                }
+                crate::launcher_ui::ErrorDialogAction::Dismiss => {
+                    self.launcher.dismiss_error_dialog();
+                    crate::shell_log!("error dialog dismissed");
+                }
+            }
+        }
         for intent in intents {
             self.handle_launcher_intent(ctx, intent);
-        }
-        if developer_launch {
-            self.launch(ctx);
-        }
-        if developer_screenshot {
-            self.shot(ctx);
         }
     }
 }
@@ -3384,27 +3366,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_action_is_polled_once() {
-        let mut pending = None;
-        let mut message = String::new();
-        assert!(!poll_pending(&mut pending, &mut message), "nothing pending");
-
-        let (sender, receiver) = std::sync::mpsc::channel();
-        pending = Some(receiver);
-        assert!(!poll_pending(&mut pending, &mut message), "still running");
-        assert!(message.is_empty());
-
-        sender.send("launched com.example".to_owned()).unwrap();
-        assert!(poll_pending(&mut pending, &mut message));
-        assert_eq!(message, "launched com.example");
-        assert!(pending.is_none(), "the channel is consumed once");
-        assert!(
-            !poll_pending(&mut pending, &mut message),
-            "no second result"
-        );
-    }
-
-    #[test]
     fn focus_handoff_picks_a_surviving_attached_task() {
         let mut registry = crate::tasks::TaskRegistry::with_displays(vec![0, 2, 3]);
         registry.register(13, "com.android.settings", 0).unwrap();
@@ -3433,18 +3394,6 @@ mod tests {
         assert!(resize_retry_allowed(0));
         assert!(resize_retry_allowed(MAX_RESIZE_RETRIES - 1));
         assert!(!resize_retry_allowed(MAX_RESIZE_RETRIES));
-    }
-
-    #[test]
-    fn a_closed_worker_channel_reports_instead_of_hanging() {
-        let (sender, receiver) = std::sync::mpsc::channel::<String>();
-        let mut pending = Some(receiver);
-        let mut message = String::new();
-        drop(sender);
-
-        assert!(poll_pending(&mut pending, &mut message));
-        assert!(pending.is_none());
-        assert!(message.contains("stopped"), "{message}");
     }
 
     #[test]

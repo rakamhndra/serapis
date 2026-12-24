@@ -50,7 +50,6 @@ fn optional_setup_paths_round_trip_in_launcher_settings_json() {
     let settings = LauncherSettings {
         mode: DeviceMode::MyPhone,
         phone_tools_dir: Some(tools.clone()),
-        channel_manifest_url: Some("https://pub-test.r2.dev/serapis/channel-v2.json".to_owned()),
     };
     settings.save(&dir).unwrap();
     let loaded = LauncherSettings::load(&dir);
@@ -64,22 +63,27 @@ fn optional_setup_paths_round_trip_in_launcher_settings_json() {
     .unwrap();
     let sanitized = LauncherSettings::load(&dir);
     assert_eq!(sanitized.phone_tools_dir, None);
-    assert_eq!(sanitized.channel_manifest_url, None);
+    let text = std::fs::read_to_string(dir.join("launcher-settings.json")).unwrap();
+    assert!(!text.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn clearing_channel_manifest_url_omits_the_persisted_key() {
-    let dir = temp_dir("settings-clear-url");
-    let mut settings = LauncherSettings {
+fn built_in_channel_manifest_url_passes_https_validation() {
+    let url = serapis_provision::channel_v2::DEFAULT_CHANNEL_V2_MANIFEST_URL;
+    assert_eq!(validate_channel_manifest_url(url).unwrap(), url);
+    assert!(url.starts_with("https://"));
+    assert!(!url.contains("pub-test"));
+}
+
+#[test]
+fn legacy_channel_manifest_url_key_is_ignored_on_save() {
+    let dir = temp_dir("settings-legacy-url");
+    let settings = LauncherSettings {
         mode: DeviceMode::CustomAosp,
         phone_tools_dir: None,
-        channel_manifest_url: Some("https://pub-test.r2.dev/serapis/channel-v2.json".to_owned()),
     };
     settings.save(&dir).unwrap();
-    settings.channel_manifest_url = None;
-    settings.save(&dir).unwrap();
-    assert_eq!(LauncherSettings::load(&dir), settings);
     let text = std::fs::read_to_string(dir.join("launcher-settings.json")).unwrap();
     assert!(!text.contains("channel_manifest_url"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -92,9 +96,6 @@ fn launcher_settings_can_be_saved_repeatedly_with_updated_fields() {
     settings.save(&dir).unwrap();
     settings.mode = DeviceMode::MyPhone;
     settings.phone_tools_dir = Some(dir.join("tools"));
-    settings.save(&dir).unwrap();
-    settings.channel_manifest_url =
-        Some("https://pub-test.r2.dev/serapis/channel-v2.json".to_owned());
     settings.save(&dir).unwrap();
     assert_eq!(LauncherSettings::load(&dir), settings);
     let _ = std::fs::remove_dir_all(&dir);
