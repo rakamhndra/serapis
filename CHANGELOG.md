@@ -6,16 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `0.x` versions mean no API
 is stable yet, and `-alpha` marks a build that runs but is not supported.
 
-## [Unreleased]
+## 0.5.0-alpha - 2026-12-24
+
+Prepared on `release/v0.5.0-alpha` from `main` after PR #64 and PR #66 and not tagged or published yet.
 
 ### Added
 
 - **AOSP CI mirror channel (ADR-0038):** Channel v2 accepts `aosp-ci-mirror` alongside `self-built-aosp` with mirror provenance validation, maps manifest and image HTTP 403/404 to `Channel unavailable` and `Image unavailable`, and adds mirror provenance flags and eligibility checks in `tools/m1` ([ADR-0038](docs/adr/0038-aosp-ci-mirror-vendor-zip-channel.md)).
-- **One-click Setup AOSP:** Setup AOSP now preflights disk space, safely extracts the exact nine vendor entries into same-volume staging, assembles `kernel.bin`, `initramfs.img`, `bootconfig.txt`, `super.raw`, `gpt.raw`, and `session.json` with live phase progress and cancellation, commits with rollback/recovery, and keeps the verified `images/<sha>.zip` archive. Import image reuses the same pipeline, and the pre-install preflight floor rises to 24 GiB.
+- **One-click Setup AOSP:** Setup AOSP downloads and verifies the vendor archive from GitHub Releases in `rakamhndra/serapis-images` via `https://github.com/rakamhndra/serapis-images/releases/latest/download/channel-v2.json`, preflights disk space, safely extracts the exact nine vendor entries into same-volume staging, assembles `kernel.bin`, `initramfs.img`, `bootconfig.txt`, `super.raw`, `gpt.raw`, and `session.json` with live phase progress and cancellation, commits with rollback/recovery, and keeps the verified `images/<sha>.zip` archive. Import image reuses the same pipeline, and the pre-install preflight floor rises to 24 GiB.
+- **Emerald M3 Expressive launcher (#60):** emerald and mint Stitch M3 Expressive landscape bento layout for Home and Settings, with [ADR-0032](docs/adr/0032-dual-backend-local-vm-and-adb-phone.md) recording the dual Custom AOSP and My Phone backends ([#60](https://github.com/rakamhndra/serapis/pull/60)).
+- **One-click phone tools and image import (#61):** one-click `scrcpy-win64-v5.1.zip` download with SHA-256 verification and `Locate folder`, Channel v2 download progress, and local `Import image` ([#61](https://github.com/rakamhndra/serapis/pull/61)).
+- **Live ADB and Material Symbols (#62):** Material Symbols Rounded font, live `adb_client.rs` device and app listing, Wired and Wireless connection modes, M3 audio volume slider, Home and Settings cleanup, and responsive snap layouts ([#62](https://github.com/rakamhndra/serapis/pull/62)).
+- **Unlimited phone windows and launcher polish (#63):** [ADR-0037](docs/adr/0037-scrcpy-multi-window-orchestrator.md) unlimited `scrcpy 5.1+` window orchestrator, official M3 Expressive motion tokens, M3 Error dialog, APK `Browse`, built-in channel default, and app search ([#63](https://github.com/rakamhndra/serapis/pull/63)).
+- **Live shortcut pinning and launch (#64):** live Windows `.lnk` Start Menu and Desktop pinning, automatic Custom AOSP Start Menu sync, and CLI `--launch-app` with `--backend` selection ([#64](https://github.com/rakamhndra/serapis/pull/64)).
 
 ### Changed
 
-- **Channel v2 default endpoint:** `DEFAULT_CHANNEL_V2_MANIFEST_URL` now points to GitHub Releases at `https://github.com/rakamhndra/serapis-images/releases/latest/download/channel-v2.json`, replacing the Cloudflare R2 plan because R2 requires an international payment card.
+- **Channel v2 default endpoint:** `DEFAULT_CHANNEL_V2_MANIFEST_URL` now points to GitHub Releases at `https://github.com/rakamhndra/serapis-images/releases/latest/download/channel-v2.json`, and the manifest and vendor archive are published in `rakamhndra/serapis-images` (ADR-0038).
+- **Release version:** workspace version bumped from `0.4.0-alpha` to `0.5.0-alpha`; the packaged README, preflight header, and PE version metadata follow the workspace version.
+- **Evidence:** added [v0.5.0-alpha package evidence](docs/evidence/2026-12-24-v0.5.0-alpha-package.md) for the portable zip, NSIS 3.10 installer, and smoke checks.
+
+### Fixed
+
+- **Inherited launcher status note:** removed the write-only launcher status-message field and its unused writes in `crates/serapis-shell/src/window.rs`, with no visible behavior change.
 
 ## 0.4.0-alpha - 2026-12-23
 
