@@ -6,16 +6,15 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <a href="https://github.com/rakamhndra/serapis/releases/tag/v0.4.0-alpha"><img alt="Release: v0.4.0-alpha" src="https://img.shields.io/badge/release-v0.4.0--alpha-blueviolet"></a>
+  <a href="https://github.com/rakamhndra/serapis/releases/tag/v0.5.0-alpha"><img alt="Release: v0.5.0-alpha" src="https://img.shields.io/badge/release-v0.5.0--alpha-blueviolet"></a>
   <a href="#platforms"><img alt="Platforms: Windows, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey"></a>
 </p>
 
 <p align="center">Runs Android apps as native windows on Windows 10/11 and Linux x64, from one codebase.</p>
 
 > [!IMPORTANT]
-> **Project stage: `v0.4.0-alpha` is tagged (`f67dbc344a9681f9b84201f20442ad8bba55fee8`) and published on 2026-12-23 as the latest published Windows x64 pre-release (commit `6a52093`, PRs #50-#58).**
-> **Prepared:** `v0.5.0-alpha` is prepared on `release/v0.5.0-alpha` from `main` after PR #66 and is not tagged or published yet; `v0.4.0-alpha` stays the latest published pre-release until that tag exists.
-> The [v0.4.0-alpha release page](https://github.com/rakamhndra/serapis/releases/tag/v0.4.0-alpha) ships an unsigned portable zip and per-user NSIS 3.10 installer with the M3 Expressive Launcher GUI, Roboto theme, final brand assets, `--setup` dual modes, BYO Phone tool status, and manifest-tracked shortcut cleanup.
+> **Project stage: `v0.5.0-alpha` is tagged (`6e13176`) and published on 2026-12-25 as the latest published Windows x64 pre-release (PRs #60-#66).**
+> The [v0.5.0-alpha release page](https://github.com/rakamhndra/serapis/releases/tag/v0.5.0-alpha) ships an unsigned portable zip and per-user NSIS 3.10 installer with PRs #60-#64 and PR #66: an emerald M3 Expressive launcher, live ADB pairing/apps and unlimited scrcpy 5.1+ phone windows, live Start Menu and Desktop shortcut pinning, and one-click **Setup AOSP** backed by GitHub Releases Channel v2 ([ADR-0038](docs/adr/0038-aosp-ci-mirror-vendor-zip-channel.md)) with SHA-256 verification, safe 9-entry extraction, local VM disk assembly, progress/cancel, and a `24 GiB` pre-install disk floor.
 > It has **Windows playback-only audio**: crosvm's automatic vhost-user `virtio-snd` + `win_audio`/WASAPI path plays 48 kHz stereo S16 PCM, the launcher Audio tile controls the Windows master playback volume, and microphone/capture and device picker are not implemented ([ADR-0028](docs/adr/0028-windows-audio-transport.md)).
 > The alpha also has no Play Services and no ARM, and it needs a WHPX-capable Windows 10 22H2+ or Windows 11 host (with no Python runtime requirement).
 > Start with the [quickstart](docs/alpha/quickstart.md) and read the [limitations](docs/alpha/limitations.md) first.
@@ -53,7 +52,7 @@ section explains why.
 
 ## Platforms
 
-- **Windows x64:** `v0.4.0-alpha` supports Windows 10 22H2+ and Windows 11 hosts with WHPX and the Microsoft Visual C++ 2015-2022 x64 Redistributable; no Python runtime is required.
+- **Windows x64:** `v0.5.0-alpha` supports Windows 10 22H2+ and Windows 11 hosts with WHPX and the Microsoft Visual C++ 2015-2022 x64 Redistributable; no Python runtime is required.
 - **Linux x64:** the M1 guest control plane is proven, but the shell, audio, and acceptance rows are paused until a non-nested KVM host with a GPU exists ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
 
 ## Why not "Wine for Android"
@@ -134,7 +133,7 @@ The full design, including the state machine and data flow, is in the
 | **M4** | Container backend on Linux | the same apps, lower CPU overhead |
 | **M5** | Distribution | the installer works on a clean machine |
 
-**M3** is complete for Windows/WHPX and shipped in [`v0.2.0-alpha`](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha); the latest published Windows x64 pre-release is [`v0.4.0-alpha`](https://github.com/rakamhndra/serapis/releases/tag/v0.4.0-alpha), which adds the M3 Expressive Launcher GUI, slim NSIS installer, channel v2, BYO Phone tool boundary, and shortcut cleanup ([M3 acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); the `v0.1.0-alpha` zip predates M3, and Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
+**M3** is complete for Windows/WHPX and shipped in [`v0.2.0-alpha`](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha); the latest published Windows x64 pre-release is [`v0.5.0-alpha`](https://github.com/rakamhndra/serapis/releases/tag/v0.5.0-alpha), which adds the emerald M3 Expressive launcher, live ADB and scrcpy phone windows, live shortcut pinning, and one-click Setup AOSP via GitHub Releases Channel v2 ([M3 acceptance](docs/evidence/2026-12-20-m3-acceptance.md)); the `v0.1.0-alpha` zip predates M3, and Linux/KVM stays paused ([ADR-0011](docs/adr/0011-m1-scope-after-m0.md)).
 
 **Execution order:** M0 → M1 → M3 → M4 → M5. M2 (Google layer) is off the critical path,
 because developers test their own APK and do not need the Play Store.
@@ -148,7 +147,7 @@ days, the Windows backend moves to QEMU; if gfxstream cannot be embedded, v1 shi
 Linux-only. The initial nested-host M0 result deferred Windows to v1.5, which is historical context
 in [design §2](docs/design/2026-12-01-serapis-design.md) and
 [ADR-0011](docs/adr/0011-m1-scope-after-m0.md); [ADR-0013](docs/adr/0013-windows-first-v0.1.0-alpha.md)
-later made Windows the first alpha target, and `v0.4.0-alpha` now ships M3 per-app windows with the Launcher GUI on Windows/WHPX.
+later made Windows the first alpha target, and `v0.5.0-alpha` now ships M3 per-app windows with the Launcher GUI on Windows/WHPX.
 
 Runnable plans live in [docs/plans/](docs/plans/). M0 and M1 are written down to the
 command, and M2-M5 are outlines with gates fixed in advance. The Linux x64 M1 resume point remains the
@@ -193,8 +192,8 @@ tools/            documentation checks, M0-M3 probes, and M1 image tools
 Crates that exist today: `serapis-hypervisor` (the `LaunchSpec` model, the GPT and image
 builders, and the M0 hypothesis classifier), `serapis-agent-protocol` (the `hvc` frame and RPC
 codec), `serapis-core` (profiles and the supervisor state machine), `serapis-supervisor`,
-`serapis-cli`, `serapis-shell` (the Material 3 Expressive Launcher GUI), `serapis-provision` (channel
-downloads and digests), `serapis-vmm-control`, and `xtask`. The guest agent is Kotlin under
+`serapis-cli`, `serapis-shell` (the Material 3 Expressive Launcher GUI), `serapis-provision` (Channel v2
+manifest validation, mirror provenance, verified downloads, and SHA-256 digests), `serapis-vmm-control`, and `xtask`. The guest agent is Kotlin under
 `guest/agent`. The M1 and M3 details are in the [M1 plan](docs/plans/2026-12-01-m1-single-window.md)
 and [M3 plan](docs/plans/2026-12-01-m3-per-app-windows.md).
 
@@ -216,7 +215,7 @@ and [M3 plan](docs/plans/2026-12-01-m3-per-app-windows.md).
 
 ## Contributing
 
-The project is an active Windows x64 `v0.4.0-alpha` pre-release. The most useful contributions right now are testing on Windows 10/11 with WHPX and clear bug reports, Linux x64 backend work, and fixes for the remaining alpha limitations listed in [docs/alpha/limitations.md](docs/alpha/limitations.md).
+The project is an active Windows x64 `v0.5.0-alpha` pre-release. The most useful contributions right now are testing on Windows 10/11 with WHPX and clear bug reports, Linux x64 backend work, and fixes for the remaining alpha limitations listed in [docs/alpha/limitations.md](docs/alpha/limitations.md).
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request. All
 participation falls under the [Code of Conduct](CODE_OF_CONDUCT.md).
