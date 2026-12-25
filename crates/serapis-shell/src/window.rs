@@ -248,7 +248,6 @@ pub struct App {
     state: Option<SessionRecord>,
     profile: Option<String>,
     package: String,
-    message: String,
     registry: TaskRegistry,
     launch_queue: VecDeque<String>,
     launch_pending: Option<std::sync::mpsc::Receiver<LaunchOutcome>>,
@@ -384,7 +383,6 @@ impl App {
             state: None,
             profile: None,
             package: String::new(),
-            message: String::new(),
             registry: TaskRegistry::default(),
             launch_queue: launches.into(),
             launch_pending: None,
@@ -451,11 +449,9 @@ impl App {
                 "APK request ignored ({source}, duplicate): {}",
                 path.display()
             );
-            self.message = "Duplicate APK ignored".to_owned();
             return;
         }
         self.launcher.install_path = path.display().to_string();
-        self.message = "APK queued".to_owned();
         crate::shell_log!("APK queued ({source}): {}", path.display());
     }
 
@@ -502,10 +498,6 @@ impl App {
         self.launcher.setup_choice = mode;
         self.launcher.setup_active = false;
         self.launcher.tab = LauncherTab::Home;
-        self.message = match mode {
-            LauncherMode::CustomAosp => "Setup complete".to_owned(),
-            LauncherMode::MyPhone => "Phone mode active".to_owned(),
-        };
         self.refresh_image_usage();
         if mode == LauncherMode::MyPhone {
             self.cleanup_aosp_shortcuts(ctx);
@@ -558,19 +550,14 @@ impl App {
                 if outcome.freed_bytes > 0 {
                     crate::shell_log!("image deleted: {}", format_freed_bytes(outcome.freed_bytes));
                 }
-                match outcome.error {
-                    Some(error) => {
-                        crate::shell_log!("image delete incomplete: {error}");
-                        let message = if outcome.freed_bytes > 0 {
-                            format!("Partial delete: {error}")
-                        } else {
-                            error.to_string()
-                        };
-                        self.report_error("Delete failed", message);
-                    }
-                    None => {
-                        self.message = "Image deleted".to_owned();
-                    }
+                if let Some(error) = outcome.error {
+                    crate::shell_log!("image delete incomplete: {error}");
+                    let message = if outcome.freed_bytes > 0 {
+                        format!("Partial delete: {error}")
+                    } else {
+                        error.to_string()
+                    };
+                    self.report_error("Delete failed", message);
                 }
             }
             Err(error) => {
@@ -641,7 +628,6 @@ impl App {
         }
         self.launcher.adb_busy = true;
         self.launcher.adb_error = None;
-        self.message = "Connecting...".to_owned();
         let host_port = host_port.trim().to_owned();
         let custom_dir = self.settings.phone_tools_dir.clone();
         crate::shell_log!("ADB connect requested");
@@ -658,7 +644,6 @@ impl App {
         }
         self.launcher.adb_busy = true;
         self.launcher.adb_error = None;
-        self.message = "Pairing...".to_owned();
         let host_port = host_port.trim().to_owned();
         let code = code.trim().to_owned();
         let custom_dir = self.settings.phone_tools_dir.clone();
@@ -676,7 +661,6 @@ impl App {
         }
         self.launcher.adb_busy = true;
         self.launcher.adb_error = None;
-        self.message = "Disconnecting...".to_owned();
         let serial = serial.trim().to_owned();
         let custom_dir = self.settings.phone_tools_dir.clone();
         crate::shell_log!("ADB disconnect requested");
@@ -947,7 +931,6 @@ impl App {
                     package,
                     window.is_media_owner
                 );
-                self.message = "Window launched".to_owned();
                 self.sync_scrcpy_windows();
             }
             Err(error) => {
@@ -962,7 +945,6 @@ impl App {
         match self.scrcpy.close(id) {
             Ok(()) => {
                 crate::shell_log!("scrcpy window {id} closed");
-                self.message = "Window closed".to_owned();
                 self.sync_scrcpy_windows();
             }
             Err(error) => {
@@ -1042,7 +1024,6 @@ impl App {
                         self.launcher.phone_tools_error = None;
                         self.launcher.adb_status = None;
                         self.launcher.scrcpy_status = None;
-                        self.message = "Tools folder saved".to_owned();
                         self.refresh_phone_tools(ctx);
                     }
                     Err(error) => {
@@ -1092,7 +1073,6 @@ impl App {
             total_bytes: None,
         });
         self.launcher.phone_tools_error = None;
-        self.message.clear();
         crate::shell_log!("starting scrcpy v5.1 download");
         let sender = self.launcher_events.clone();
         let ctx = ctx.clone();
@@ -1159,7 +1139,6 @@ impl App {
         });
         self.launcher.channel_error = None;
         self.launcher.image_import_error = None;
-        self.message = "Downloading...".to_owned();
         crate::shell_log!("starting channel v2 image setup");
         let sender = self.launcher_events.clone();
         let ctx = ctx.clone();
@@ -1389,7 +1368,6 @@ impl App {
         });
         self.launcher.channel_error = None;
         self.launcher.image_import_error = None;
-        self.message = "Importing...".to_owned();
         let sender = self.launcher_events.clone();
         let ctx = ctx.clone();
         let data_dir = self.data_dir.clone();
@@ -1661,7 +1639,6 @@ impl App {
         }
         self.launch_queue
             .push_back(std::mem::take(&mut self.package));
-        self.message = "launch queued".to_owned();
         ctx.request_repaint();
     }
 
@@ -1723,7 +1700,6 @@ impl App {
             worker_ctx.request_repaint();
         });
         self.launch_pending = Some(receiver);
-        self.message = format!("launching on display {display_id}...");
     }
 
     fn poll_launch(&mut self) {
@@ -1755,10 +1731,6 @@ impl App {
                             "registered {} as task {task_id} on display {}",
                             outcome.package,
                             outcome.display_id
-                        );
-                        self.message = format!(
-                            "launched {} as task {task_id} on display {}",
-                            outcome.package, outcome.display_id
                         );
                         self.attach_errors.remove(&task_id);
                     }
@@ -1997,7 +1969,6 @@ impl App {
         }
         if warnings.is_empty() {
             crate::shell_log!("closed task {task_id}");
-            self.message = format!("closed task {task_id}");
         } else {
             let warning = warnings.join("; ");
             crate::shell_log!("closed task {task_id} with window cleanup warnings: {warning}");
@@ -2684,7 +2655,6 @@ impl App {
             return;
         }
         self.launcher.busy.start_stop = true;
-        self.message = "starting Serapis...".to_owned();
         let data_dir = self.data_dir.clone();
         self.spawn_launcher_job(ctx, move || {
             let result = run_launcher_command(LauncherCommand::Start, &data_dir).map(|_| ());
@@ -2697,7 +2667,6 @@ impl App {
             return;
         }
         self.launcher.busy.start_stop = true;
-        self.message = "stopping Serapis...".to_owned();
         let data_dir = self.data_dir.clone();
         self.spawn_launcher_job(ctx, move || {
             let result = run_launcher_command(LauncherCommand::Stop, &data_dir).map(|_| ());
@@ -2725,7 +2694,6 @@ impl App {
             return;
         }
         self.launcher.busy.diagnostics = true;
-        self.message = "collecting diagnostics...".to_owned();
         let data_dir = absolute_data_dir(&self.data_dir);
         self.spawn_launcher_job(ctx, move || {
             let result = (|| {
@@ -2750,7 +2718,6 @@ impl App {
                 return;
             };
             self.launcher.busy.install = true;
-            self.message = format!("installing {}...", apk.display());
             self.install_in_flight = Some(self.apk_dedup.mark_pending_key(&apk, Instant::now()));
             crate::shell_log!("phone APK install started: {}", apk.display());
             let serial = device.serial;
@@ -2763,7 +2730,6 @@ impl App {
             return;
         }
         self.launcher.busy.install = true;
-        self.message = format!("installing {}...", apk.display());
         self.install_in_flight = Some(self.apk_dedup.mark_pending_key(&apk, Instant::now()));
         crate::shell_log!("APK install started: {}", apk.display());
         let data_dir = self.data_dir.clone();
@@ -2842,7 +2808,6 @@ impl App {
                 if !text.is_empty() {
                     ctx.copy_text(text);
                     crate::shell_log!("logs copied");
-                    self.message = "logs copied".to_owned();
                 }
             }
             LauncherIntent::ClearLogs => {
@@ -2853,7 +2818,6 @@ impl App {
                 self.launcher.setup_active = false;
                 self.launcher.setup_choice = self.launcher.mode;
                 self.launcher.tab = LauncherTab::Home;
-                self.message.clear();
                 crate::shell_log!("setup cancelled");
                 ctx.request_repaint();
             }
@@ -2883,7 +2847,6 @@ impl App {
                     match result {
                         Ok(()) => {
                             crate::shell_log!("session start requested");
-                            self.message = "session start requested".to_owned();
                             self.refresh_launcher_state(ctx);
                         }
                         Err(error) => {
@@ -2904,7 +2867,6 @@ impl App {
                     match result {
                         Ok(()) => {
                             crate::shell_log!("session stopped");
-                            self.message = "session stopped".to_owned();
                             self.refresh_launcher_state(ctx);
                         }
                         Err(error) => {
@@ -2939,7 +2901,6 @@ impl App {
                     match result {
                         Ok(_) => {
                             crate::shell_log!("APK installed");
-                            self.message = "APK installed".to_owned();
                             self.fetch_apps(ctx);
                         }
                         Err(error) => {
@@ -2950,15 +2911,8 @@ impl App {
                 }
                 LauncherEvent::Diagnostics(result) => {
                     self.launcher.busy.diagnostics = false;
-                    match result {
-                        Ok(output) => {
-                            self.message = format!(
-                                "saved {} ({} bytes)",
-                                output.output.display(),
-                                output.archive_bytes
-                            );
-                        }
-                        Err(error) => self.report_error("Action failed", error),
+                    if let Err(error) = result {
+                        self.report_error("Action failed", error);
                     }
                 }
                 LauncherEvent::PhoneTools((adb, scrcpy)) => {
@@ -2986,7 +2940,6 @@ impl App {
                                     self.launcher.phone_tools_error = None;
                                     self.launcher.phone_tools_dir_input =
                                         directory.to_string_lossy().into_owned();
-                                    self.message = "Phone tools ready".to_owned();
                                 }
                                 Err(error) => {
                                     self.settings.phone_tools_dir = previous;
@@ -3005,7 +2958,6 @@ impl App {
                             if error == "Download cancelled" {
                                 crate::shell_log!("phone tools setup cancelled");
                                 self.launcher.phone_tools_error = None;
-                                self.message = error;
                             } else {
                                 crate::shell_log!("phone tools setup failed: {error}");
                                 self.launcher.phone_tools_error = Some(error.clone());
@@ -3124,7 +3076,6 @@ impl App {
                         Ok(output) => {
                             self.launcher.adb_error = None;
                             self.launcher.adb_pairing_code_input.clear();
-                            self.message = "Pairing complete".to_owned();
                             crate::shell_log!("ADB pair succeeded: {}", log_excerpt(&output));
                         }
                         Err(error) => {
@@ -3141,7 +3092,6 @@ impl App {
                     match result {
                         Ok(output) => {
                             self.launcher.adb_error = None;
-                            self.message = "Phone connected".to_owned();
                             crate::shell_log!("ADB connect succeeded: {}", log_excerpt(&output));
                             self.refresh_adb_devices(ctx);
                         }
@@ -3163,7 +3113,6 @@ impl App {
                             self.launcher.phone_apps.clear();
                             self.launcher.phone_apps_error = None;
                             self.launcher.phone_apps_loading = false;
-                            self.message = "Phone disconnected".to_owned();
                             crate::shell_log!("ADB disconnect succeeded: {}", log_excerpt(&output));
                             self.refresh_adb_devices(ctx);
                         }
@@ -3208,7 +3157,6 @@ impl App {
                     match result {
                         Ok(output) => {
                             crate::shell_log!("phone APK installed: {}", log_excerpt(&output));
-                            self.message = "APK installed".to_owned();
                             self.refresh_phone_apps(ctx);
                         }
                         Err(error) => {
@@ -3263,19 +3211,16 @@ impl App {
                             crate::shell_log!("channel v2 image already ready");
                             self.launcher.channel_error = None;
                             self.launcher.image_import_error = None;
-                            self.message = "Image ready".to_owned();
                         }
                         ImageDownloadResult::Ready => {
                             crate::shell_log!("channel v2 image ready");
                             self.launcher.channel_error = None;
                             self.launcher.image_import_error = None;
-                            self.message = "Image ready".to_owned();
                         }
                         ImageDownloadResult::Cancelled(message) => {
                             crate::shell_log!("channel v2 image setup cancelled: {message}");
                             self.launcher.channel_error = None;
                             self.launcher.image_import_error = None;
-                            self.message = message;
                         }
                         ImageDownloadResult::Failed { label, detail } => {
                             crate::shell_log!("channel v2 image failed ({label}): {detail}");
@@ -3299,13 +3244,11 @@ impl App {
                             crate::shell_log!("image import complete ({} bytes)", outcome.bytes);
                             self.launcher.channel_error = None;
                             self.launcher.image_import_error = None;
-                            self.message = "Image imported".to_owned();
                         }
                         ImageImportResult::Cancelled(message) => {
                             crate::shell_log!("image import cancelled: {message}");
                             self.launcher.channel_error = None;
                             self.launcher.image_import_error = None;
-                            self.message = message;
                         }
                         ImageImportResult::Failed { label, detail } => {
                             crate::shell_log!("image import failed ({label}): {detail}");
@@ -3322,7 +3265,6 @@ impl App {
                         Ok(Some(path)) => {
                             if is_apk_path(&path) {
                                 self.launcher.install_path = path.display().to_string();
-                                self.message = "APK selected".to_owned();
                                 crate::shell_log!("APK path selected");
                             } else {
                                 crate::shell_log!("APK picker returned a non-APK path");
@@ -3731,9 +3673,6 @@ impl eframe::App for App {
             crate::shell_log!("scrcpy window {} ({}) closed", window.id, window.package);
             if window.is_media_owner {
                 crate::shell_log!("scrcpy audio and clipboard ownership released");
-            }
-            if self.message.is_empty() {
-                self.message = "Window closed".to_owned();
             }
         }
         if self.scrcpy.active_count() > 0 {

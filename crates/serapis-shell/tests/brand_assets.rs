@@ -12,8 +12,8 @@ fn build_scripts_no_op_for_non_windows_targets() {
 #[test]
 fn numeric_version_packs_four_u16_fields() {
     assert_eq!(
-        build_target::numeric_version("0.4.0-alpha"),
-        Some(0x0000_0004_0000_0000)
+        build_target::numeric_version("0.5.0-alpha"),
+        Some(0x0000_0005_0000_0000)
     );
     assert_eq!(
         build_target::numeric_version("1.2.3"),

@@ -224,18 +224,22 @@ pub fn remaining_assembly_floor() -> Result<u64, SetupError> {
         .ok_or(SetupError::Overflow)
 }
 
+fn check_space_available(required: u64, available_bytes: u64) -> Result<(), SetupError> {
+    if available_bytes < required {
+        return Err(SetupError::InsufficientSpace {
+            required,
+            available: available_bytes,
+        });
+    }
+    Ok(())
+}
+
 /// Check free space on the volume holding `data_dir`.
 pub fn check_space(data_dir: &Path, required: u64) -> Result<(), SetupError> {
     ensure_safe_data_dir(data_dir)?;
     let available = serapis_vmm_control::disk_free_bytes(data_dir)
         .map_err(|error| io_error(data_dir, error))?;
-    if available < required {
-        return Err(SetupError::InsufficientSpace {
-            required,
-            available,
-        });
-    }
-    Ok(())
+    check_space_available(required, available)
 }
 
 fn is_sha256_hex(value: &str) -> bool {
@@ -1145,16 +1149,17 @@ mod tests {
     #[test]
     fn disk_floor_boundary_is_exact() {
         let required = 24_498_578_304u64;
-        let dir = temp_dir("floor");
-        let available = serapis_vmm_control::disk_free_bytes(&dir).unwrap();
-        if available > required {
-            assert!(check_space(&dir, required).is_ok());
-            assert!(matches!(
-                check_space(&dir, available + 1).unwrap_err(),
-                SetupError::InsufficientSpace { .. }
-            ));
-        }
-        let _ = fs::remove_dir_all(&dir);
+        let below = required - 1;
+        let above = required + 1;
+        assert!(check_space_available(required, required).is_ok());
+        assert!(check_space_available(required, above).is_ok());
+        let error = check_space_available(required, below).unwrap_err();
+        assert!(matches!(
+            error,
+            SetupError::InsufficientSpace { required: got_required, available }
+                if got_required == required && available == below
+        ));
+        assert!(check_space_available(0, 0).is_ok());
     }
 
     #[test]
