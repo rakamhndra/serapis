@@ -5,7 +5,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use serapis_shell::single_instance::{
-    InstanceClaim, IpcCommand, MAX_LINE_BYTES, claim_or_bind, forward, handle_connection,
+    InstanceClaim, IpcCommand, IpcError, MAX_LINE_BYTES, claim_or_bind, forward, handle_connection,
     spawn_listener,
 };
 use serapis_shell::wake::{Wake, WakeSink};
@@ -80,6 +80,62 @@ fn install_apk_command_round_trips_over_ephemeral_port() {
         received.recv_timeout(Duration::from_secs(2)).unwrap(),
         IpcCommand::InstallApk(expected)
     );
+}
+
+#[test]
+fn launch_app_command_round_trips_over_ephemeral_port() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = spawn_listener(listener, listener_wake());
+    let command = IpcCommand::LaunchApp {
+        package: "com.example.app".to_owned(),
+    };
+    assert_eq!(
+        forward([port], &command, Duration::from_millis(250)).unwrap(),
+        Some(port)
+    );
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(2)).unwrap(),
+        command
+    );
+}
+
+#[test]
+fn launch_app_rejects_invalid_packages_on_encode() {
+    for package in ["", "nodot", "../evil", "com..bad"] {
+        let command = IpcCommand::LaunchApp {
+            package: package.to_owned(),
+        };
+        assert_eq!(
+            forward([], &command, Duration::from_millis(250)),
+            Err(IpcError::InvalidCommand),
+            "package {package:?} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn launch_app_invalid_line_is_rejected_by_handler() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client = TcpStream::connect(addr).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let handle = std::thread::spawn(move || handle_connection(server, Duration::from_millis(250)));
+    client
+        .write_all(b"SERAPIS_IPC_V1 LAUNCH_APP\t../evil\n")
+        .unwrap();
+    assert_eq!(handle.join().unwrap(), Err(IpcError::InvalidCommand));
+}
+
+#[test]
+fn launch_app_empty_package_is_rejected_by_handler() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client = TcpStream::connect(addr).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let handle = std::thread::spawn(move || handle_connection(server, Duration::from_millis(250)));
+    client.write_all(b"SERAPIS_IPC_V1 LAUNCH_APP\t\n").unwrap();
+    assert_eq!(handle.join().unwrap(), Err(IpcError::InvalidCommand));
 }
 
 #[test]

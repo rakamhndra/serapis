@@ -1,8 +1,9 @@
 //! Std-only loopback single-instance forwarding over a small fixed port range.
 //!
 //! Trust boundary: any process that can reach `127.0.0.1` on the fixed ports may send a command.
-//! The listener only focuses the shell, opens Setup, or stages an `.apk` path for user
-//! confirmation; it never installs or runs arbitrary work without that confirmation.
+//! The listener only focuses the shell, opens Setup, stages an `.apk` path for user
+//! confirmation, or requests launching a validated package name; it never installs or runs
+//! anything else without user confirmation.
 
 use std::fmt;
 use std::io::{Read, Write};
@@ -27,6 +28,10 @@ pub enum IpcCommand {
     Focus,
     Setup,
     InstallApk(PathBuf),
+    /// Launch one validated Android package in the running shell.
+    LaunchApp {
+        package: String,
+    },
 }
 
 /// Why a single-instance line or socket could not be handled.
@@ -75,6 +80,15 @@ impl IpcCommand {
                 }
                 Ok(line)
             }
+            Self::LaunchApp { package } => {
+                crate::shortcuts::app_user_model_id(package)
+                    .map_err(|_| IpcError::InvalidCommand)?;
+                let line = format!("{MAGIC} LAUNCH_APP\t{package}");
+                if line.len() > MAX_LINE_BYTES {
+                    return Err(IpcError::TooLong);
+                }
+                Ok(line)
+            }
         }
     }
 }
@@ -91,13 +105,22 @@ fn parse_line(line: &str) -> Result<IpcCommand, IpcError> {
     if command == "SETUP" {
         return Ok(IpcCommand::Setup);
     }
-    let Some(path) = command.strip_prefix("INSTALL_APK\t") else {
+    if let Some(path) = command.strip_prefix("INSTALL_APK\t") {
+        if path.is_empty() {
+            return Err(IpcError::InvalidCommand);
+        }
+        return Ok(IpcCommand::InstallApk(PathBuf::from(path)));
+    }
+    let Some(package) = command.strip_prefix("LAUNCH_APP\t") else {
         return Err(IpcError::InvalidCommand);
     };
-    if path.is_empty() {
+    if package.is_empty() {
         return Err(IpcError::InvalidCommand);
     }
-    Ok(IpcCommand::InstallApk(PathBuf::from(path)))
+    crate::shortcuts::app_user_model_id(package).map_err(|_| IpcError::InvalidCommand)?;
+    Ok(IpcCommand::LaunchApp {
+        package: package.to_owned(),
+    })
 }
 
 fn read_line_bounded(stream: &mut TcpStream, timeout: Duration) -> Result<String, IpcError> {

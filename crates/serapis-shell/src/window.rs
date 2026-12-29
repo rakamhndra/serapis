@@ -1560,6 +1560,10 @@ impl App {
                     crate::shell_log!("APK requested by another instance: {}", path.display());
                     self.queue_apk_request(path, "ipc");
                 }
+                // Launch forwarding is wired in Phase 3; the IPC command is accepted now.
+                IpcCommand::LaunchApp { package } => {
+                    crate::shell_log!("launch requested by another instance: {package}");
+                }
             }
         }
         effects
