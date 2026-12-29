@@ -169,10 +169,10 @@ pub fn resolve_tool_path(
     custom_dir: Option<&Path>,
     path_env: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    if let Some(directory) = custom_dir {
-        if let Some(path) = find_tool_in_dir(kind, directory) {
-            return Some(path);
-        }
+    if let Some(directory) = custom_dir
+        && let Some(path) = find_tool_in_dir(kind, directory)
+    {
+        return Some(path);
     }
     let path_env = path_env?;
     for directory in std::env::split_paths(path_env) {

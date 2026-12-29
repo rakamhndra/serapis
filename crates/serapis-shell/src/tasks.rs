@@ -435,10 +435,10 @@ impl TaskRegistry {
     /// Removes one task and frees its display slot; callers detach the guest window first.
     pub fn remove(&mut self, task_id: u64) -> Option<TaskEntry> {
         let entry = self.tasks.remove(&task_id)?;
-        if let Some(slot) = self.slots.get_mut(entry.scanout) {
-            if slot.occupant == Some(task_id) {
-                slot.occupant = None;
-            }
+        if let Some(slot) = self.slots.get_mut(entry.scanout)
+            && slot.occupant == Some(task_id)
+        {
+            slot.occupant = None;
         }
         Some(entry)
     }
@@ -447,10 +447,10 @@ impl TaskRegistry {
     pub fn clear(&mut self) -> Vec<TaskEntry> {
         let entries: Vec<TaskEntry> = self.tasks.values().cloned().collect();
         for entry in &entries {
-            if let Some(slot) = self.slots.get_mut(entry.scanout) {
-                if slot.occupant == Some(entry.task_id) {
-                    slot.occupant = None;
-                }
+            if let Some(slot) = self.slots.get_mut(entry.scanout)
+                && slot.occupant == Some(entry.task_id)
+            {
+                slot.occupant = None;
             }
         }
         self.tasks.clear();

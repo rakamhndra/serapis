@@ -590,16 +590,17 @@ impl AttachedWindow {
         }
         let width = self.original_rect.width();
         let height = self.original_rect.height();
-        if width > 0 && height > 0 {
-            if let Err(error) = move_window(
+        if width > 0
+            && height > 0
+            && let Err(error) = move_window(
                 self.child,
                 self.original_rect.left,
                 self.original_rect.top,
                 width,
                 height,
-            ) {
-                failures.push(format!("geometry: {error}"));
-            }
+            )
+        {
+            failures.push(format!("geometry: {error}"));
         }
         if failures.is_empty() {
             Ok(())
@@ -708,10 +709,11 @@ fn restore_window(
     if let Err(error) = refresh_frame(child) {
         failures.push(format!("frame refresh: {error}"));
     }
-    if rect.width() > 0 && rect.height() > 0 {
-        if let Err(error) = move_window(child, rect.left, rect.top, rect.width(), rect.height()) {
-            failures.push(format!("geometry: {error}"));
-        }
+    if rect.width() > 0
+        && rect.height() > 0
+        && let Err(error) = move_window(child, rect.left, rect.top, rect.width(), rect.height())
+    {
+        failures.push(format!("geometry: {error}"));
     }
     if failures.is_empty() {
         Ok(())
@@ -839,13 +841,13 @@ pub fn reparent(child: isize, parent: Option<isize>) -> io::Result<Option<isize>
     if !is_window(child) {
         return Err(io::Error::new(io::ErrorKind::NotFound, "the child is gone"));
     }
-    if let Some(parent) = parent {
-        if !is_window(parent) {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "the parent is gone",
-            ));
-        }
+    if let Some(parent) = parent
+        && !is_window(parent)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the parent is gone",
+        ));
     }
     let parent_handle = parent.map_or(std::ptr::null_mut(), |handle| handle as Handle);
     // SAFETY: both handles name live windows (checked above); the call only changes the parent
@@ -1037,17 +1039,17 @@ pub fn activate_window(host: isize, child: isize) -> io::Result<()> {
         return Err(win32_failure("SetForegroundWindow"));
     }
     if let Err(error) = focus_child(child) {
-        if let Some(previous) = previous {
-            if previous != host {
-                // SAFETY: the previous foreground window may have disappeared; failure is only
-                // used as restore detail.
-                let restored = unsafe { SetForegroundWindow(previous as Handle) } != 0;
-                if !restored {
-                    return Err(io::Error::new(
-                        error.kind(),
-                        format!("{error}; restoring the previous focus window failed"),
-                    ));
-                }
+        if let Some(previous) = previous
+            && previous != host
+        {
+            // SAFETY: the previous foreground window may have disappeared; failure is only
+            // used as restore detail.
+            let restored = unsafe { SetForegroundWindow(previous as Handle) } != 0;
+            if !restored {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{error}; restoring the previous focus window failed"),
+                ));
             }
         }
         return Err(error);

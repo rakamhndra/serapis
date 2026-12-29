@@ -1,7 +1,7 @@
 use serapis_shell::adb_client::PhoneApp;
 use serapis_shell::brand;
 use serapis_shell::launcher_settings::LauncherMode;
-use serapis_shell::launcher_ui::{
+use serapis_shell::launcher_state::{
     LauncherTab, LauncherView, UI_LABELS, app_matches_query, filter_aosp_apps, filter_phone_apps,
 };
 
@@ -237,11 +237,11 @@ fn app_search_matches_label_and_package_case_insensitively() {
 }
 
 #[test]
-fn brand_color_image_matches_the_embedded_icon_dimensions() {
-    let image = brand::color_image();
+fn brand_icon_rgba_matches_the_embedded_dimensions() {
+    assert_eq!(brand::ICON_WIDTH, 64);
+    assert_eq!(brand::ICON_HEIGHT, 64);
     assert_eq!(
-        image.size,
-        [brand::ICON_WIDTH as usize, brand::ICON_HEIGHT as usize]
+        brand::ICON_RGBA.len(),
+        (brand::ICON_WIDTH * brand::ICON_HEIGHT * 4) as usize
     );
-    assert_eq!(image.pixels.len(), 64 * 64);
 }

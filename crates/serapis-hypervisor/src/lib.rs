@@ -595,11 +595,11 @@ impl LaunchSpec {
             }
         }
         // `--shared-dir` only exists in Linux/Android builds.
-        if self.backend == Backend::Kvm {
-            if let Some(dir) = &self.shared_dir {
-                args.push("--shared-dir".into());
-                args.push(format!("{}:shared:type=fs", dir.display()).into());
-            }
+        if self.backend == Backend::Kvm
+            && let Some(dir) = &self.shared_dir
+        {
+            args.push("--shared-dir".into());
+            args.push(format!("{}:shared:type=fs", dir.display()).into());
         }
         // `--net` is deliberately not sent: crosvm only accepts TAP/host-ip, and the
         // flag does not exist in Windows builds. The network policy is decided in the

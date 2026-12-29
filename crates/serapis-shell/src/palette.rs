@@ -1,7 +1,6 @@
 //! Framework-neutral emerald/mint palette and WCAG contrast math.
 //!
-//! Colour roles match [`DESIGN.md`](../../../DESIGN.md) and are converted to
-//! `egui::Color32` by the `theme` module.
+//! Colour roles match [`DESIGN.md`](../../../DESIGN.md).
 
 /// An opaque 8-bit sRGB colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

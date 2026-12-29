@@ -457,14 +457,13 @@ fn find_makensis() -> Result<PathBuf, String> {
             path.display()
         ));
     }
-    if let Ok(output) = Command::new("makensis").arg("/VERSION").output() {
-        if output.status.success()
-            && String::from_utf8_lossy(&output.stdout)
-                .trim()
-                .starts_with('v')
-        {
-            return Ok(PathBuf::from("makensis"));
-        }
+    if let Ok(output) = Command::new("makensis").arg("/VERSION").output()
+        && output.status.success()
+        && String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .starts_with('v')
+    {
+        return Ok(PathBuf::from("makensis"));
     }
     for variable in ["ProgramFiles(x86)", "ProgramFiles"] {
         if let Some(base) = env::var_os(variable) {

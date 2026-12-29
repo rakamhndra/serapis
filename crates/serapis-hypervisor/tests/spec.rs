@@ -33,10 +33,10 @@ fn value_after<'a>(argv: &'a [String], flag: &str) -> Option<&'a String> {
 fn block_paths(argv: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for (index, arg) in argv.iter().enumerate() {
-        if arg == "--block" {
-            if let Some(value) = argv.get(index + 1) {
-                out.push(value.trim_start_matches("path=").to_owned());
-            }
+        if arg == "--block"
+            && let Some(value) = argv.get(index + 1)
+        {
+            out.push(value.trim_start_matches("path=").to_owned());
         }
     }
     out

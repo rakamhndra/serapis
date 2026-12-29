@@ -278,7 +278,7 @@ fn apk_drop_accepts_mixed_case_extension() {
 
 #[test]
 fn launcher_settings_keep_logs_hidden_by_default() {
-    let view = serapis_shell::launcher_ui::LauncherView::default();
+    let view = serapis_shell::launcher_state::LauncherView::default();
     assert!(!view.show_logs);
 }
 

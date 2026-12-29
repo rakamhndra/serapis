@@ -350,12 +350,11 @@ fn terminate_child(child: &mut Child, stage_error_log: &Path) -> Result<(), Setu
     {
         Some(_) => {}
         None => {
-            if let Err(error) = child.kill() {
-                if error.kind() != io::ErrorKind::InvalidInput
-                    && error.kind() != io::ErrorKind::NotFound
-                {
-                    return Err(io_error(stage_error_log, error));
-                }
+            if let Err(error) = child.kill()
+                && error.kind() != io::ErrorKind::InvalidInput
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(io_error(stage_error_log, error));
             }
             child
                 .wait()
@@ -496,10 +495,10 @@ fn cleanup_path(path: &Path, directory: bool) {
     } else {
         fs::remove_file(path)
     };
-    if let Err(error) = result {
-        if error.kind() != io::ErrorKind::NotFound {
-            eprintln!("warning: cannot clean {}: {error}", path.display());
-        }
+    if let Err(error) = result
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("warning: cannot clean {}: {error}", path.display());
     }
 }
 
@@ -660,13 +659,13 @@ fn rollback_entries(data_dir: &Path, entries: &[CommitEntry]) {
         if entry.backed_up {
             if entry.had_old {
                 if is_regular_file(&old) {
-                    if let Err(error) = fs::remove_file(&target) {
-                        if error.kind() != io::ErrorKind::NotFound {
-                            eprintln!(
-                                "warning: cannot remove failed commit {}: {error}",
-                                target.display()
-                            );
-                        }
+                    if let Err(error) = fs::remove_file(&target)
+                        && error.kind() != io::ErrorKind::NotFound
+                    {
+                        eprintln!(
+                            "warning: cannot remove failed commit {}: {error}",
+                            target.display()
+                        );
                     }
                     if let Err(error) = fs::rename(&old, &target) {
                         eprintln!("warning: cannot restore {}: {error}", target.display());

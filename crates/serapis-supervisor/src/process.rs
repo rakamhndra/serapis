@@ -127,10 +127,10 @@ pub fn spawn_with_bounded_stderr(
             // Keep the read end open rather than dropping it, which would break crosvm's next
             // stderr write and could kill the guest. Note: the pipe is never drained from here,
             // so crosvm can block once the pipe buffer fills.
-            if let Ok(mut slot) = reader.lock() {
-                if let Some(reader) = slot.take() {
-                    std::mem::forget(reader);
-                }
+            if let Ok(mut slot) = reader.lock()
+                && let Some(reader) = slot.take()
+            {
+                std::mem::forget(reader);
             }
             None
         }
@@ -160,16 +160,15 @@ fn drain_stderr(mut reader: impl Read, log_path: &Path, cap: u64, stop: &AtomicB
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => {
-                if let Some(active) = log.as_mut() {
-                    if let Err(error) = active.write(&buffer[..read]) {
-                        if !write_failure_reported {
-                            write_failure_reported = true;
-                            log_error(format_args!(
-                                "serapis-supervisor: cannot write crosvm stderr log {}: {error}",
-                                log_path.display()
-                            ));
-                        }
-                    }
+                if let Some(active) = log.as_mut()
+                    && let Err(error) = active.write(&buffer[..read])
+                    && !write_failure_reported
+                {
+                    write_failure_reported = true;
+                    log_error(format_args!(
+                        "serapis-supervisor: cannot write crosvm stderr log {}: {error}",
+                        log_path.display()
+                    ));
                 }
                 if stop.load(Ordering::Relaxed) {
                     std::mem::forget(reader);
@@ -209,14 +208,14 @@ impl BoundedLog {
         backup.push(".1");
         let backup = PathBuf::from(backup);
         let _ = fs::remove_file(&backup);
-        if let Err(error) = fs::rename(path, &backup) {
-            if error.kind() != io::ErrorKind::NotFound {
-                log_error(format_args!(
-                    "serapis-supervisor: cannot rotate {} to {}: {error}",
-                    path.display(),
-                    backup.display()
-                ));
-            }
+        if let Err(error) = fs::rename(path, &backup)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            log_error(format_args!(
+                "serapis-supervisor: cannot rotate {} to {}: {error}",
+                path.display(),
+                backup.display()
+            ));
         }
         let cap = cap.max(STDERR_TRUNCATION_MARKER.len() as u64);
         let file = OpenOptions::new()

@@ -387,10 +387,10 @@ fn create_entry_file(entry: &ShortcutEntry) -> Result<(), String> {
                     destination.display()
                 ));
             }
-            if let Err(error) = std::fs::remove_file(&destination) {
-                if error.kind() != io::ErrorKind::NotFound {
-                    return Err(format!("cannot replace existing shortcut: {error}"));
-                }
+            if let Err(error) = std::fs::remove_file(&destination)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(format!("cannot replace existing shortcut: {error}"));
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}

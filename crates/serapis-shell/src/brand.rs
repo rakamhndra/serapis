@@ -1,9 +1,5 @@
 //! Brand assets embedded in the shell binary.
 
-use std::sync::{Arc, OnceLock};
-
-use eframe::egui::{ColorImage, Context, IconData, TextureHandle, TextureOptions};
-
 /// Edge length of the embedded RGBA application icon.
 pub const ICON_WIDTH: u32 = 64;
 
@@ -13,29 +9,8 @@ pub const ICON_HEIGHT: u32 = 64;
 /// Raw top-down RGBA pixels for the application icon.
 pub const ICON_RGBA: &[u8] = include_bytes!("../../../assets/brand/serapis-icon-64.rgba");
 
-/// Build the egui viewport icon once from the committed RGBA asset.
-pub fn icon_data() -> Arc<IconData> {
-    static ICON: OnceLock<Arc<IconData>> = OnceLock::new();
-    Arc::clone(ICON.get_or_init(|| {
-        Arc::new(IconData {
-            rgba: ICON_RGBA.to_vec(),
-            width: ICON_WIDTH,
-            height: ICON_HEIGHT,
-        })
-    }))
-}
-
-/// Convert the embedded RGBA icon into an egui color image without an image decoder crate.
-pub fn color_image() -> ColorImage {
-    let width = usize::try_from(ICON_WIDTH).unwrap_or(64);
-    let height = usize::try_from(ICON_HEIGHT).unwrap_or(64);
-    ColorImage::from_rgba_unmultiplied([width, height], ICON_RGBA)
-}
-
-/// Upload the embedded brand icon once for the launcher header.
-pub fn texture(ctx: &Context) -> TextureHandle {
-    ctx.load_texture("serapis-brand-icon", color_image(), TextureOptions::LINEAR)
-}
+/// Multi-resolution ICO bytes for the WinUI tray and window icons.
+pub const ICON_ICO: &[u8] = include_bytes!("../../../assets/brand/serapis.ico");
 
 #[cfg(test)]
 mod tests {
@@ -66,18 +41,18 @@ mod tests {
     #[test]
     fn embedded_icon_contains_non_transparent_pixels() {
         assert!(
-            ICON_RGBA.chunks_exact(4).any(|pixel| pixel[3] != 0),
+            ICON_RGBA
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] != 0),
             "the icon must have visible pixels"
         );
     }
 
     #[test]
-    fn icon_data_matches_the_embedded_asset() {
-        let icon = icon_data();
-        assert_eq!(icon.width, ICON_WIDTH);
-        assert_eq!(icon.height, ICON_HEIGHT);
-        assert_eq!(icon.rgba.as_slice(), ICON_RGBA);
-        assert!(Arc::ptr_eq(&icon, &icon_data()));
+    fn ico_asset_starts_with_an_ico_header() {
+        assert_eq!(ICON_ICO.get(..4), Some(&[0, 0, 1, 0][..]));
     }
 
     #[test]

@@ -360,7 +360,7 @@ pub enum LauncherIntent {
 
 const ERROR_DIALOG_QUEUE_LIMIT: usize = 8;
 
-/// One dismissible Material 3 AlertDialog error message.
+/// One dismissible error dialog message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorDialog {
     pub title: String,
@@ -382,7 +382,7 @@ impl ErrorDialog {
     }
 }
 
-/// Outcome of one frame of the Material 3 error dialog.
+/// Outcome of one frame of the error dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorDialogAction {
     Copy(String),
@@ -500,7 +500,15 @@ pub struct LauncherView {
     error_dialog_queue: VecDeque<ErrorDialog>,
     pub app_search_input: String,
     pub phone_app_search_input: String,
+    #[expect(
+        dead_code,
+        reason = "the WinUI 3 logs dock adapter lands in the next slice"
+    )]
     pub(crate) logs_generation: u64,
+    #[expect(
+        dead_code,
+        reason = "the WinUI 3 logs dock adapter lands in the next slice"
+    )]
     pub(crate) logs_text: String,
 }
 
@@ -598,7 +606,7 @@ impl LauncherView {
         matches!(self.scrcpy_status.as_ref(), Some(ToolStatus::Ready { .. }))
     }
 
-    /// Open a dismissible Material 3 error dialog for an action failure.
+    /// Open a dismissible error dialog for an action failure.
     pub fn open_error_dialog(&mut self, title: impl Into<String>, message: impl Into<String>) {
         let dialog = ErrorDialog::new(title, message);
         if self.error_dialog.as_ref() == Some(&dialog) || self.error_dialog_queue.contains(&dialog)

@@ -11,6 +11,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=../../tools/windows/build_target.rs");
     #[cfg(windows)]
     if build_target::is_windows_target(env::var("CARGO_CFG_TARGET_OS").ok().as_deref()) {
+        windows_reactor_setup::as_self_contained();
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:api-ms-win-appmodel-runtime-l1-1-5.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
         embed_resource()?;
     }
     Ok(())

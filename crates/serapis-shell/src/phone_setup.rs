@@ -239,13 +239,13 @@ where
         return Err("Download cancelled".to_owned());
     }
     let staging = tools_root.join(format!(".scrcpy-stage-{}", std::process::id()));
-    if staging.exists() {
-        if let Err(error) = std::fs::remove_dir_all(&staging) {
-            crate::shell_log!("scrcpy staging cleanup failed: {error}");
-            let cleanup = remove_file_if_exists(&archive);
-            cleanup?;
-            return Err("Cleanup failed".to_owned());
-        }
+    if staging.exists()
+        && let Err(error) = std::fs::remove_dir_all(&staging)
+    {
+        crate::shell_log!("scrcpy staging cleanup failed: {error}");
+        let cleanup = remove_file_if_exists(&archive);
+        cleanup?;
+        return Err("Cleanup failed".to_owned());
     }
     if let Err(error) = std::fs::create_dir_all(&staging) {
         crate::shell_log!("scrcpy staging creation failed: {error}");
@@ -437,10 +437,10 @@ fn read_content_length(headers: &Path) -> Option<u64> {
             length = None;
             continue;
         }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse::<u64>().ok();
-            }
+        if let Some((name, value)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse::<u64>().ok();
         }
     }
     length
@@ -649,34 +649,28 @@ fn install_directory(source: &Path, destination: &Path) -> Result<(), String> {
         return Err("Install failed".to_owned());
     }
     let backup = parent.join(format!(".scrcpy-backup-{}", std::process::id()));
-    if backup.exists() {
-        if let Err(error) = std::fs::remove_dir_all(&backup) {
-            crate::shell_log!("scrcpy backup cleanup failed: {error}");
-            return Err("Cleanup failed".to_owned());
-        }
+    if backup.exists()
+        && let Err(error) = std::fs::remove_dir_all(&backup)
+    {
+        crate::shell_log!("scrcpy backup cleanup failed: {error}");
+        return Err("Cleanup failed".to_owned());
     }
     let had_existing = destination.exists();
-    if had_existing {
-        if let Err(error) = std::fs::rename(destination, &backup) {
-            crate::shell_log!("scrcpy old install move failed: {error}");
-            return Err("Install failed".to_owned());
-        }
+    if had_existing && let Err(error) = std::fs::rename(destination, &backup) {
+        crate::shell_log!("scrcpy old install move failed: {error}");
+        return Err("Install failed".to_owned());
     }
     match std::fs::rename(source, destination) {
         Ok(()) => {
-            if had_existing {
-                if let Err(error) = std::fs::remove_dir_all(&backup) {
-                    crate::shell_log!("scrcpy backup cleanup failed: {error}");
-                }
+            if had_existing && let Err(error) = std::fs::remove_dir_all(&backup) {
+                crate::shell_log!("scrcpy backup cleanup failed: {error}");
             }
             Ok(())
         }
         Err(error) => {
             crate::shell_log!("scrcpy install rename failed: {error}");
-            if had_existing {
-                if let Err(restore) = std::fs::rename(&backup, destination) {
-                    crate::shell_log!("scrcpy backup restore failed: {restore}");
-                }
+            if had_existing && let Err(restore) = std::fs::rename(&backup, destination) {
+                crate::shell_log!("scrcpy backup restore failed: {restore}");
             }
             Err("Install failed".to_owned())
         }

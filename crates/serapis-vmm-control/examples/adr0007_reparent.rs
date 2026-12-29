@@ -741,12 +741,12 @@ mod spike {
 
     impl Drop for RestoreGuard {
         fn drop(&mut self) {
-            if self.armed {
-                if let Err(error) = self.restore() {
-                    eprintln!(
-                        "critical: cannot restore the guest window: {error}; process shutdown may still destroy the host HWND"
-                    );
-                }
+            if self.armed
+                && let Err(error) = self.restore()
+            {
+                eprintln!(
+                    "critical: cannot restore the guest window: {error}; process shutdown may still destroy the host HWND"
+                );
             }
         }
     }

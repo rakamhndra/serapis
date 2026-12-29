@@ -1,5 +1,10 @@
 //! The one host window: the guest surface plus pointer mapping.
 
+#![expect(
+    dead_code,
+    reason = "the WinUI 3 adapter lands in the next slice and will drive this controller"
+)]
+
 /// Guest surface size the window maps onto. This is the `--gpu` window size
 /// (`displays=[[mode=windowed[720,1280]]]`), not the profile resolution: the `phone` profile is
 /// 1080x2400, and deriving the surface from the profile is part of the shell transport work.
@@ -10,9 +15,6 @@ pub const GUEST_HEIGHT: u16 = 1280;
 pub const LAUNCHER_DEFAULT_SIZE: [f32; 2] = [1024.0, 680.0];
 /// Minimum landscape launcher window size, narrow enough for snapped layouts.
 pub const LAUNCHER_MIN_SIZE: [f32; 2] = [640.0, 520.0];
-
-mod egui_adapter;
-pub use egui_adapter::map_pointer;
 
 pub(super) enum IpcUiEffect {
     ShowLauncher,
@@ -55,7 +57,7 @@ use crate::launcher::{
     current_target_os, folder_open_command, is_apk_path, parse_app_list, parse_diagnostics_output,
 };
 use crate::launcher_settings::{LauncherMode, LauncherSettings, validate_channel_manifest_url};
-use crate::launcher_ui::{
+use crate::launcher_state::{
     AdbConnectionMode, ImageTransferKind, ImageTransferProgress, LauncherIntent, LauncherTab,
     LauncherView,
 };
@@ -867,7 +869,7 @@ impl App {
                 }
                 if let Some(device) = self.launcher.selected_connected_device().cloned() {
                     self.pending_launch_app = None;
-                    let label = crate::launcher_ui::display_app_label(&request.package);
+                    let label = crate::launcher_state::display_app_label(&request.package);
                     self.launch_phone_app(device.serial, request.package, label);
                 } else if self.launcher.adb_devices_loaded && !self.launcher.adb_busy {
                     self.pending_launch_app = None;
@@ -902,7 +904,7 @@ impl App {
                 }
             };
         let label = if label.trim().is_empty() {
-            crate::launcher_ui::display_app_label(&package)
+            crate::launcher_state::display_app_label(&package)
         } else {
             label
         };
@@ -1194,22 +1196,23 @@ impl App {
                 match verify_file(&target, manifest.size, &manifest.sha256) {
                     Ok(()) => archive_ready = true,
                     Err(DownloadError::DigestMismatch) => {
-                        if let Err(error) = std::fs::remove_file(&target) {
-                            if error.kind() != std::io::ErrorKind::NotFound {
-                                crate::shell_log!("cannot remove stale image: {error}");
-                                let label = "Download failed".to_owned();
-                                let detail = format!("cannot remove stale archive: {error}");
-                                if sender
-                                    .send(LauncherEvent::ImageDownload(
-                                        ImageDownloadResult::Failed { label, detail },
-                                    ))
-                                    .is_err()
-                                {
-                                    crate::shell_log!("image download result was not delivered");
-                                }
-                                wake.wake();
-                                return;
+                        if let Err(error) = std::fs::remove_file(&target)
+                            && error.kind() != std::io::ErrorKind::NotFound
+                        {
+                            crate::shell_log!("cannot remove stale image: {error}");
+                            let label = "Download failed".to_owned();
+                            let detail = format!("cannot remove stale archive: {error}");
+                            if sender
+                                .send(LauncherEvent::ImageDownload(ImageDownloadResult::Failed {
+                                    label,
+                                    detail,
+                                }))
+                                .is_err()
+                            {
+                                crate::shell_log!("image download result was not delivered");
                             }
+                            wake.wake();
+                            return;
                         }
                     }
                     Err(error) => {
@@ -1896,12 +1899,11 @@ impl App {
         self.registry.remove(task_id);
         self.attach_errors.remove(&task_id);
         self.icon_pending.remove(&task_id);
-        if let Some(icon) = self.icons.remove(&task_id) {
-            if let Err(error) = crate::native::clear_window_icon(icon) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    warnings.push(format!("icon clear failed: {error}"));
-                }
-            }
+        if let Some(icon) = self.icons.remove(&task_id)
+            && let Err(error) = crate::native::clear_window_icon(icon)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            warnings.push(format!("icon clear failed: {error}"));
         }
         crate::shell_log!(
             "task {task_id} icon released; icons_remaining={}",
@@ -1914,10 +1916,9 @@ impl App {
         if host.is_some() && self.last_foreground == host {
             self.last_foreground = None;
         }
-        if was_focused {
-            if let Some(survivor) = focus_handoff_survivor(&self.registry, &self.closing) {
-                self.focus_handoff = Some(survivor);
-            }
+        if was_focused && let Some(survivor) = focus_handoff_survivor(&self.registry, &self.closing)
+        {
+            self.focus_handoff = Some(survivor);
         }
         if warnings.is_empty() {
             crate::shell_log!("closed task {task_id}");
@@ -2202,12 +2203,11 @@ impl App {
                         .registry
                         .task(task_id)
                         .and_then(|entry| entry.guest_window)
+                        && let Err(error) = crate::native::focus_child(guest)
                     {
-                        if let Err(error) = crate::native::focus_child(guest) {
-                            crate::shell_log!(
-                                "keyboard focus handoff failed for task {task_id}: {error}"
-                            );
-                        }
+                        crate::shell_log!(
+                            "keyboard focus handoff failed for task {task_id}: {error}"
+                        );
                     }
                 } else {
                     let host_changed = self.focus.host_task() != Some(state.task_id);
@@ -2239,23 +2239,21 @@ impl App {
                         entry.host_window == Some(handle) && !self.closing.contains(&entry.task_id)
                     })
                     .map(|entry| entry.task_id);
-                if let Some(task_id) = task {
-                    if let Some(FocusAction::SendFocus(target)) =
+                if let Some(task_id) = task
+                    && let Some(FocusAction::SendFocus(target)) =
                         self.focus.foreground_changed(task_id)
+                {
+                    if let Some(guest) = self
+                        .registry
+                        .task(task_id)
+                        .and_then(|entry| entry.guest_window)
+                        && let Err(error) = crate::native::focus_child(guest)
                     {
-                        if let Some(guest) = self
-                            .registry
-                            .task(task_id)
-                            .and_then(|entry| entry.guest_window)
-                        {
-                            if let Err(error) = crate::native::focus_child(guest) {
-                                crate::shell_log!(
-                                    "keyboard focus handoff failed for task {task_id}: {error}"
-                                );
-                            }
-                        }
-                        self.dispatch_focus(Some(target));
+                        crate::shell_log!(
+                            "keyboard focus handoff failed for task {task_id}: {error}"
+                        );
                     }
+                    self.dispatch_focus(Some(target));
                 }
             }
         }
@@ -2535,10 +2533,10 @@ impl App {
         self.guest_windows = None;
         self.icon_pending.clear();
         for (_, icon) in self.icons.drain() {
-            if let Err(error) = crate::native::clear_window_icon(icon) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    crate::shell_log!("task icon clear failed: {error}");
-                }
+            if let Err(error) = crate::native::clear_window_icon(icon)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::shell_log!("task icon clear failed: {error}");
             }
         }
         crate::shell_log!("task icons released; icons_remaining={}", self.icons.len());
@@ -3320,15 +3318,15 @@ fn absolute_data_dir(path: &Path) -> PathBuf {
 
 fn display_data_dir(path: &Path) -> String {
     let absolute = absolute_data_dir(path);
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        if let Ok(relative) = absolute.strip_prefix(PathBuf::from(local)) {
-            let relative = relative.to_string_lossy().replace('/', "\\");
-            return if relative.is_empty() {
-                "%LOCALAPPDATA%".to_owned()
-            } else {
-                format!("%LOCALAPPDATA%\\{relative}")
-            };
-        }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA")
+        && let Ok(relative) = absolute.strip_prefix(PathBuf::from(local))
+    {
+        let relative = relative.to_string_lossy().replace('/', "\\");
+        return if relative.is_empty() {
+            "%LOCALAPPDATA%".to_owned()
+        } else {
+            format!("%LOCALAPPDATA%\\{relative}")
+        };
     }
     absolute
         .file_name()
@@ -3388,12 +3386,12 @@ fn preflight_script() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("SERAPIS_PREFLIGHT") {
         return Some(PathBuf::from(path));
     }
-    if let Ok(executable) = std::env::current_exe() {
-        if let Some(parent) = executable.parent() {
-            let candidate = parent.join("preflight-windows.ps1");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
+    if let Ok(executable) = std::env::current_exe()
+        && let Some(parent) = executable.parent()
+    {
+        let candidate = parent.join("preflight-windows.ps1");
+        if candidate.is_file() {
+            return Some(candidate);
         }
     }
     let candidate = PathBuf::from("tools")
@@ -3528,7 +3526,7 @@ fn aosp_shortcut_desired_apps(packages: &[String]) -> Vec<(String, String)> {
             crate::shell_log!("skipping invalid AOSP shortcut package: {package}");
             continue;
         }
-        let display = crate::launcher_ui::display_app_label(package);
+        let display = crate::launcher_state::display_app_label(package);
         let candidates = [
             display.clone(),
             format!("{display} ({package})"),

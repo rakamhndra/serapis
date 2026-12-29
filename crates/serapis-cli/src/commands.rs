@@ -762,13 +762,13 @@ fn install_from_channel(data: &Path, reference: &str) -> Result<PathBuf, Failure
         "size": entry.size,
     });
     if let Err(error) = std::fs::write(dir.join(CHANNEL_MARKER), marker.to_string()) {
-        if let Err(cleanup) = std::fs::remove_dir_all(&dir) {
-            if cleanup.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "warning: cannot clean incomplete channel directory {}: {cleanup}",
-                    dir.display()
-                );
-            }
+        if let Err(cleanup) = std::fs::remove_dir_all(&dir)
+            && cleanup.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "warning: cannot clean incomplete channel directory {}: {cleanup}",
+                dir.display()
+            );
         }
         return Err(Failure::new(
             AppError::Prerequisite,
@@ -995,14 +995,12 @@ fn run_status(cli: &Cli) -> Result<(), Failure> {
         value["pid"] = serde_json::json!(record.pid);
         value["updated_ms"] = serde_json::json!(record.updated_ms);
     }
-    if state == Some(State::Ready) {
-        if let Ok(response) = call(&control_path(cli), &status_request(1)) {
-            if let Ok(result) = payload(&response) {
-                if let Ok(agent) = serde_json::from_str::<serde_json::Value>(result) {
-                    value["agent"] = agent;
-                }
-            }
-        }
+    if state == Some(State::Ready)
+        && let Ok(response) = call(&control_path(cli), &status_request(1))
+        && let Ok(result) = payload(&response)
+        && let Ok(agent) = serde_json::from_str::<serde_json::Value>(result)
+    {
+        value["agent"] = agent;
     }
 
     if cli.json {

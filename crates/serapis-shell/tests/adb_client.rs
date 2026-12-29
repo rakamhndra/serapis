@@ -1,12 +1,10 @@
 use std::path::Path;
 
-use eframe::egui::FontFamily;
 use serapis_shell::adb_client::{
     AdbDeviceState, AdbTransport, connect_device, disconnect_device, install_apk,
     list_user_packages, pair_device, parse_devices_output, parse_pm_packages,
 };
-use serapis_shell::launcher_ui::UI_LABELS;
-use serapis_shell::theme;
+use serapis_shell::launcher_state::UI_LABELS;
 
 fn assert_registered(label: &str) {
     let words = label.split_whitespace().count();
@@ -182,39 +180,4 @@ fn removed_owner_and_capacity_placeholders_stay_out_of_ui_labels() {
             "removed label still registered: {removed}"
         );
     }
-}
-
-#[test]
-fn material_symbols_font_is_embedded_and_registered_once() {
-    assert!(!theme::MATERIAL_SYMBOLS.is_empty());
-    assert!(theme::MATERIAL_SYMBOLS.len() > 4_000);
-    assert_eq!(
-        theme::MATERIAL_SYMBOLS.get(..4),
-        Some(&[0, 1, 0, 0][..]),
-        "expected a static TrueType font"
-    );
-
-    let fonts = theme::font_definitions();
-    assert!(
-        fonts.font_data.contains_key(theme::FONT_ICONS),
-        "icon font is missing from FontDefinitions"
-    );
-    assert_eq!(
-        fonts
-            .font_data
-            .keys()
-            .filter(|key| key.as_str() == theme::FONT_ICONS)
-            .count(),
-        1,
-        "icon font must be registered exactly once"
-    );
-    let icon_family = FontFamily::Name(theme::FAMILY_ICONS.into());
-    assert_eq!(
-        fonts
-            .families
-            .get(&icon_family)
-            .map(|family| family.as_slice()),
-        Some(&[theme::FONT_ICONS.to_owned()][..])
-    );
-    assert_eq!(theme::font_family_icons(), icon_family);
 }

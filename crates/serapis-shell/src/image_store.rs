@@ -133,10 +133,10 @@ fn allowed_image_paths(data_root: &Path) -> Result<Vec<PathBuf>, ImageStoreError
                 }
                 let path = entry.path();
                 validate_image_path(data_root, &path)?;
-                if let Ok(metadata) = std::fs::symlink_metadata(&path) {
-                    if metadata.file_type().is_file() {
-                        paths.push(path);
-                    }
+                if let Ok(metadata) = std::fs::symlink_metadata(&path)
+                    && metadata.file_type().is_file()
+                {
+                    paths.push(path);
                 }
             }
         }
@@ -410,18 +410,14 @@ fn commit_import(temp: &Path, target: &Path) -> Result<(), ImageImportError> {
     }
     match std::fs::rename(temp, target) {
         Ok(()) => {
-            if had_existing {
-                if let Err(error) = std::fs::remove_file(&backup) {
-                    crate::shell_log!("import backup cleanup failed: {error}");
-                }
+            if had_existing && let Err(error) = std::fs::remove_file(&backup) {
+                crate::shell_log!("import backup cleanup failed: {error}");
             }
             Ok(())
         }
         Err(source) => {
-            if had_existing {
-                if let Err(error) = std::fs::rename(&backup, target) {
-                    crate::shell_log!("import backup restore failed: {error}");
-                }
+            if had_existing && let Err(error) = std::fs::rename(&backup, target) {
+                crate::shell_log!("import backup restore failed: {error}");
             }
             Err(ImageImportError::Io {
                 path: target.display().to_string(),
