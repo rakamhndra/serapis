@@ -174,7 +174,7 @@ These limits are stated in the UI and the FAQ, so users do not have to discover 
 ## Repository layout
 
 ```
-DESIGN.md         Material 3 Expressive host UI design contract
+DESIGN.md         native host UI design contract
 assets/brand/     identity assets (SVG + PNG)
 crates/           Rust workspace: hypervisor, agent protocol, supervisor, CLI, shell, and supporting crates across M1-M3
 guest/            Guest Agent (Kotlin) and M3 window bridge across M1-M3
@@ -192,7 +192,7 @@ tools/            documentation checks, M0-M3 probes, and M1 image tools
 Crates that exist today: `serapis-hypervisor` (the `LaunchSpec` model, the GPT and image
 builders, and the M0 hypothesis classifier), `serapis-agent-protocol` (the `hvc` frame and RPC
 codec), `serapis-core` (profiles and the supervisor state machine), `serapis-supervisor`,
-`serapis-cli`, `serapis-shell` (the Material 3 Expressive Launcher GUI), `serapis-provision` (Channel v2
+`serapis-cli`, `serapis-shell` (native WinUI 3 launcher and toolkit-neutral controller), `serapis-provision` (Channel v2
 manifest validation, mirror provenance, verified downloads, and SHA-256 digests), `serapis-vmm-control`, and `xtask`. The guest agent is Kotlin under
 `guest/agent`. The M1 and M3 details are in the [M1 plan](docs/plans/2026-12-01-m1-single-window.md)
 and [M3 plan](docs/plans/2026-12-01-m3-per-app-windows.md).
@@ -201,7 +201,7 @@ and [M3 plan](docs/plans/2026-12-01-m3-per-app-windows.md).
 
 | Document | Contents |
 |---|---|
-| [Design direction](DESIGN.md) | Material 3 Expressive host UI contract and anti-slop delivery gate |
+| [Design direction](DESIGN.md) | native host UI design contract and anti-slop delivery gate |
 | [Technical design](docs/design/2026-12-01-serapis-design.md) | architecture, roadmap, test strategy, licence and distribution |
 | [Per-milestone plans](docs/plans/) | M0-M5 steps, gates, and closing rules |
 | [ADRs](docs/adr/) | the decisions taken so far |
