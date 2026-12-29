@@ -23,6 +23,7 @@ pub mod single_instance;
 pub mod tasks;
 pub mod theme;
 pub mod ui_components;
+pub mod wake;
 pub mod window;
 
 pub use window::App;

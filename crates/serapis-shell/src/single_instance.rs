@@ -268,15 +268,12 @@ impl Drop for InflightGuard {
     }
 }
 
-/// Serve valid commands on a background thread, waking the GUI when its context is ready.
+/// Serve valid commands on a background thread, waking the UI through `wake`.
 ///
 /// Each accepted connection gets a short-lived worker thread so a slow local peer cannot stall
 /// the accept loop. Transient accept errors are logged with a short backoff, and concurrent
 /// workers are bounded so a connect flood cannot exhaust threads.
-pub fn spawn_listener(
-    listener: TcpListener,
-    ctx: std::sync::Arc<std::sync::OnceLock<eframe::egui::Context>>,
-) -> Receiver<IpcCommand> {
+pub fn spawn_listener(listener: TcpListener, wake: crate::wake::Wake) -> Receiver<IpcCommand> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         loop {
@@ -302,7 +299,7 @@ pub fn spawn_listener(
             }
             let guard = InflightGuard;
             let sender = sender.clone();
-            let ctx = std::sync::Arc::clone(&ctx);
+            let wake = wake.clone();
             let spawned = std::thread::Builder::new()
                 .name("serapis-ipc-worker".to_owned())
                 .spawn(move || {
@@ -318,9 +315,7 @@ pub fn spawn_listener(
                         crate::shell_log!("single-instance listener stopped: receiver closed");
                         return;
                     }
-                    if let Some(ctx) = ctx.get() {
-                        ctx.request_repaint();
-                    }
+                    wake.wake();
                 });
             if let Err(error) = spawned {
                 crate::shell_log!("single-instance worker spawn failed: {error}");

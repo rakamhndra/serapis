@@ -2,9 +2,24 @@
 //! The `serapis-shell` binary: open the management window and any requested task windows.
 
 use std::process::ExitCode;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::time::Duration;
 
 use serapis_shell::single_instance::{self, IpcCommand};
+use serapis_shell::wake::{Wake, WakeSink};
+
+#[derive(Debug)]
+struct EguiWakeSink(eframe::egui::Context);
+
+impl WakeSink for EguiWakeSink {
+    fn wake(&self) {
+        self.0.request_repaint();
+    }
+
+    fn wake_after(&self, delay: Duration) {
+        self.0.request_repaint_after(delay);
+    }
+}
 
 fn report_pre_gui(message: &str) {
     serapis_shell::shell_log!("{message}");
@@ -74,14 +89,11 @@ fn main() -> ExitCode {
             None => single_instance::InstanceClaim::Exhausted,
         }
     };
-    let ipc_ctx = Arc::new(OnceLock::new());
+    let ipc_wake = Wake::deferred();
     let ipc_receiver = match claim {
         single_instance::InstanceClaim::Bound(listener, port) => {
             serapis_shell::shell_log!("listening for single-instance IPC on 127.0.0.1:{port}");
-            Some(single_instance::spawn_listener(
-                listener,
-                Arc::clone(&ipc_ctx),
-            ))
+            Some(single_instance::spawn_listener(listener, ipc_wake.clone()))
         }
         single_instance::InstanceClaim::Forwarded(port) => {
             serapis_shell::shell_log!("forwarded race winner on port {port}");
@@ -120,8 +132,10 @@ fn main() -> ExitCode {
             // would draw a heading before the families exist.
             serapis_shell::theme::install_fonts(&cc.egui_ctx);
             serapis_shell::theme::apply(&cc.egui_ctx, true);
-            match ipc_ctx.set(cc.egui_ctx.clone()) {
-                Ok(()) | Err(_) => {}
+            if !ipc_wake.attach(Arc::new(EguiWakeSink(cc.egui_ctx.clone()))) {
+                serapis_shell::shell_log!(
+                    "single-instance wake sink already attached, keeping the first"
+                );
             }
             Ok(Box::new(
                 serapis_shell::window::App::with_ipc_receiver_setup_and_launch(
