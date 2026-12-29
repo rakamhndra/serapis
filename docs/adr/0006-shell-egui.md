@@ -2,6 +2,7 @@
 
 - **Date:** 2026-12-01
 - **Status:** Accepted
+- **Superseded by:** [0039](0039-windows-winui3-shell.md) and [0040](0040-linux-relm4-gtk4-ui.md)
 - **Decides:** the toolkit for component 1 (Shell) in design document §1
 
 ## Context

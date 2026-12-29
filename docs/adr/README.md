@@ -15,7 +15,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0003](0003-developer-first.md) | First user: developer | Accepted |
 | [0004](0004-hvc-control-channel.md) | Control channel uses virtio-console, not vsock | Accepted |
 | [0005](0005-snapshot-as-separate-mode.md) | Snapshot as a separate mode | Accepted |
-| [0006](0006-shell-egui.md) | Shell uses egui, not Tauri | Accepted |
+| [0006](0006-shell-egui.md) | Shell uses egui, not Tauri | Superseded by [0039](0039-windows-winui3-shell.md) and [0040](0040-linux-relm4-gtk4-ui.md) |
 | [0007](0007-window-ownership.md) | Guest window ownership | Accepted for Windows/WHPX (Path A + 2D presenter); Linux/KVM undecided |
 | [0008](0008-network-mechanism.md) | User-mode networking mechanism for v1 | Accepted for the Linux path; Q2, Q4, Q6 deferred to v1.5; Windows path stays closed |
 | [0009](0009-host-sensors-service.md) | Host sensors service for the Cuttlefish guest | Proposed; M0 implementation reaches `sys.boot_completed` |
@@ -32,7 +32,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0020](0020-m3-close-task.md) | M3 close task and window cleanup | Accepted |
 | [0021](0021-m3-taskbar-icons.md) | M3 taskbar identity and per-app window icons | Accepted |
 | [0022](0022-m3-runtime-stats.md) | M3 runtime stats and surface leak telemetry | Accepted |
-| [0023](0023-launcher-gui-egui-shell.md) | Launcher GUI uses egui and lives in serapis-shell | Accepted |
+| [0023](0023-launcher-gui-egui-shell.md) | Launcher GUI uses egui and lives in serapis-shell | Superseded by [0039](0039-windows-winui3-shell.md) and [0040](0040-linux-relm4-gtk4-ui.md) |
 | [0024](0024-diagnostics-bundle-contract.md) | Diagnostics bundle contract | Accepted |
 | [0025](0025-guest-image-repack-provenance.md) | Official guest image repack, provenance, and filesystem | Accepted |
 | [0026](0026-per-user-nsis-windows-installer.md) | Per-user NSIS Windows installer | Accepted |
@@ -44,6 +44,8 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0036](0036-shortcut-ownership-and-cleanup.md) | Shortcut ownership contract, manifest-tracked planner, and safe cleanup | Accepted |
 | [0037](0037-scrcpy-multi-window-orchestrator.md) | Scrcpy 5.1+ multi-window orchestrator and launcher UX contract | Accepted |
 | [0038](0038-aosp-ci-mirror-vendor-zip-channel.md) | AOSP CI mirror vendor zip channel | Accepted |
+| [0039](0039-windows-winui3-shell.md) | Windows host UI uses WinUI 3 through windows-reactor with Win32 task windows and a self-contained runtime | Accepted |
+| [0040](0040-linux-relm4-gtk4-ui.md) | Linux host UI uses relm4 0.11 with gtk4 0.11.5 and libadwaita 0.9.2 | Accepted |
 
 ## Creating a new ADR
 
