@@ -132,22 +132,25 @@ fn main() -> ExitCode {
             // would draw a heading before the families exist.
             serapis_shell::theme::install_fonts(&cc.egui_ctx);
             serapis_shell::theme::apply(&cc.egui_ctx, true);
-            if !ipc_wake.attach(Arc::new(EguiWakeSink(cc.egui_ctx.clone()))) {
+            let wake_sink: Arc<dyn WakeSink> = Arc::new(EguiWakeSink(cc.egui_ctx.clone()));
+            if !ipc_wake.attach(wake_sink.clone()) {
                 serapis_shell::shell_log!(
                     "single-instance wake sink already attached, keeping the first"
                 );
             }
-            Ok(Box::new(
-                serapis_shell::window::App::with_ipc_receiver_setup_and_launch(
-                    data_dir,
-                    launches,
-                    install_apk,
-                    ipc_receiver,
-                    setup,
-                    launch_app,
-                    launch_backend,
-                ),
-            ))
+            let app = serapis_shell::window::App::with_ipc_receiver_setup_and_launch(
+                data_dir,
+                launches,
+                install_apk,
+                ipc_receiver,
+                setup,
+                launch_app,
+                launch_backend,
+            );
+            if !app.attach_wake(wake_sink) {
+                serapis_shell::shell_log!("window wake sink already attached, keeping the first");
+            }
+            Ok(Box::new(app))
         }),
     );
     match result {

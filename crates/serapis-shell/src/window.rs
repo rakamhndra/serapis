@@ -181,7 +181,7 @@ struct ResizeJob {
     task_id: u64,
     display_id: u32,
     target: ResizeTarget,
-    ctx: egui::Context,
+    wake: crate::wake::Wake,
 }
 
 #[derive(Debug)]
@@ -232,7 +232,7 @@ fn spawn_resize_worker() -> ResizeWorker {
                 target: job.target,
                 result,
             });
-            job.ctx.request_repaint();
+            job.wake.wake();
         }
     });
     ResizeWorker { sender, receiver }
@@ -277,6 +277,7 @@ pub struct App {
     apk_dedup: ApkDedup,
     install_in_flight: Option<String>,
     ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
+    wake: crate::wake::Wake,
     logs_notifier_active: bool,
     image_check_running: bool,
     phone_tools_running: bool,
@@ -411,6 +412,7 @@ impl App {
             apk_dedup: ApkDedup::default(),
             install_in_flight: None,
             ipc_receiver,
+            wake: crate::wake::Wake::deferred(),
             logs_notifier_active: false,
             image_check_running: false,
             phone_tools_running: false,
@@ -429,6 +431,10 @@ impl App {
             app.queue_apk_request(path, "startup");
         }
         app
+    }
+
+    pub fn attach_wake(&self, sink: std::sync::Arc<dyn crate::wake::WakeSink>) -> bool {
+        self.wake.attach(sink)
     }
 
     fn queue_apk_request(&mut self, path: PathBuf, source: &str) {
@@ -490,7 +496,7 @@ impl App {
         }
     }
 
-    fn finish_setup(&mut self, ctx: &egui::Context, mode: LauncherMode) {
+    fn finish_setup(&mut self, mode: LauncherMode) {
         if !self.persist_mode(mode) {
             return;
         }
@@ -500,49 +506,49 @@ impl App {
         self.launcher.tab = LauncherTab::Home;
         self.refresh_image_usage();
         if mode == LauncherMode::MyPhone {
-            self.cleanup_aosp_shortcuts(ctx);
+            self.cleanup_aosp_shortcuts();
         }
         if mode == LauncherMode::CustomAosp && !has_local_image(&self.data_dir) {
-            self.start_image_download(ctx);
+            self.start_image_download();
         }
-        ctx.request_repaint();
+        self.wake.wake();
     }
 
-    fn set_mode(&mut self, ctx: &egui::Context, mode: LauncherMode) {
+    fn set_mode(&mut self, mode: LauncherMode) {
         if mode == self.launcher.mode {
             self.launcher.setup_choice = mode;
             return;
         }
         let previous = self.launcher.mode;
         if !self.persist_mode(mode) {
-            ctx.request_repaint();
+            self.wake.wake();
             return;
         }
         self.launcher.mode = mode;
         self.launcher.setup_choice = mode;
         self.package.clear();
         if previous == LauncherMode::CustomAosp && mode == LauncherMode::MyPhone {
-            self.cleanup_aosp_shortcuts(ctx);
+            self.cleanup_aosp_shortcuts();
         }
         if mode == LauncherMode::CustomAosp && !has_local_image(&self.data_dir) {
-            self.start_image_download(ctx);
+            self.start_image_download();
         }
-        ctx.request_repaint();
+        self.wake.wake();
     }
 
-    fn delete_image(&mut self, ctx: &egui::Context) {
+    fn delete_image(&mut self) {
         if self.launcher.phase != LauncherPhase::Stopped {
             crate::shell_log!("image delete refused while session is active");
             self.report_error("Action failed", "Stop session first");
             self.launcher.image_confirm = false;
-            ctx.request_repaint();
+            self.wake.wake();
             return;
         }
         if self.image_check_running || self.image_transfer_cancel.is_some() {
             crate::shell_log!("image delete refused while image setup is running");
             self.report_error("Action failed", "Stop image setup first");
             self.launcher.image_confirm = false;
-            ctx.request_repaint();
+            self.wake.wake();
             return;
         }
         match delete_image_files(&self.data_dir) {
@@ -570,12 +576,12 @@ impl App {
         self.launcher.image_import_error = None;
         self.refresh_image_usage();
         if !has_local_image(&self.data_dir) {
-            self.cleanup_aosp_shortcuts(ctx);
+            self.cleanup_aosp_shortcuts();
         }
-        ctx.request_repaint();
+        self.wake.wake();
     }
 
-    fn refresh_phone_tools(&mut self, ctx: &egui::Context) {
+    fn refresh_phone_tools(&mut self) {
         if self.phone_tools_running {
             return;
         }
@@ -586,7 +592,7 @@ impl App {
         self.launcher.adb_error = None;
         crate::shell_log!("checking configured phone tools");
         let custom_dir = self.settings.phone_tools_dir.clone();
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             LauncherEvent::PhoneTools(probe_phone_tools_in_dir(custom_dir.as_deref()))
         });
     }
@@ -607,7 +613,7 @@ impl App {
         self.launcher.scrcpy_status = Some(scrcpy);
     }
 
-    fn refresh_adb_devices(&mut self, ctx: &egui::Context) {
+    fn refresh_adb_devices(&mut self) {
         if self.launcher.adb_busy {
             return;
         }
@@ -615,14 +621,14 @@ impl App {
         self.launcher.adb_error = None;
         let custom_dir = self.settings.phone_tools_dir.clone();
         crate::shell_log!("refreshing ADB devices");
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = adb_client::resolve_adb_path(custom_dir.as_deref())
                 .and_then(|adb| adb_client::list_devices(&adb));
             LauncherEvent::AdbDevices(result)
         });
     }
 
-    fn connect_phone(&mut self, ctx: &egui::Context, host_port: String) {
+    fn connect_phone(&mut self, host_port: String) {
         if self.launcher.adb_busy {
             return;
         }
@@ -631,14 +637,14 @@ impl App {
         let host_port = host_port.trim().to_owned();
         let custom_dir = self.settings.phone_tools_dir.clone();
         crate::shell_log!("ADB connect requested");
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = adb_client::resolve_adb_path(custom_dir.as_deref())
                 .and_then(|adb| adb_client::connect_device(&adb, &host_port));
             LauncherEvent::AdbConnect(result)
         });
     }
 
-    fn pair_phone(&mut self, ctx: &egui::Context, host_port: String, code: String) {
+    fn pair_phone(&mut self, host_port: String, code: String) {
         if self.launcher.adb_busy {
             return;
         }
@@ -648,14 +654,14 @@ impl App {
         let code = code.trim().to_owned();
         let custom_dir = self.settings.phone_tools_dir.clone();
         crate::shell_log!("ADB pair requested");
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = adb_client::resolve_adb_path(custom_dir.as_deref())
                 .and_then(|adb| adb_client::pair_device(&adb, &host_port, &code));
             LauncherEvent::AdbPair(result)
         });
     }
 
-    fn disconnect_phone(&mut self, ctx: &egui::Context, serial: String) {
+    fn disconnect_phone(&mut self, serial: String) {
         if self.launcher.adb_busy {
             return;
         }
@@ -664,14 +670,14 @@ impl App {
         let serial = serial.trim().to_owned();
         let custom_dir = self.settings.phone_tools_dir.clone();
         crate::shell_log!("ADB disconnect requested");
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = adb_client::resolve_adb_path(custom_dir.as_deref())
                 .and_then(|adb| adb_client::disconnect_device(&adb, &serial));
             LauncherEvent::AdbDisconnect(result)
         });
     }
 
-    fn select_adb_device(&mut self, ctx: &egui::Context, serial: String) {
+    fn select_adb_device(&mut self, serial: String) {
         if self.launcher.adb_selected_serial.as_deref() == Some(serial.as_str()) {
             return;
         }
@@ -690,12 +696,12 @@ impl App {
         self.launcher.phone_apps_loading = false;
         self.launcher.adb_error = None;
         if device.is_connected() {
-            self.refresh_phone_apps(ctx);
+            self.refresh_phone_apps();
         }
-        ctx.request_repaint();
+        self.wake.wake();
     }
 
-    fn refresh_phone_apps(&mut self, ctx: &egui::Context) {
+    fn refresh_phone_apps(&mut self) {
         if self.launcher.phone_apps_loading {
             return;
         }
@@ -709,26 +715,26 @@ impl App {
         let serial = device.serial;
         let custom_dir = self.settings.phone_tools_dir.clone();
         crate::shell_log!("refreshing phone apps");
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = adb_client::resolve_adb_path(custom_dir.as_deref())
                 .and_then(|adb| adb_client::list_user_packages(&adb, &serial));
             LauncherEvent::PhoneApps { serial, result }
         });
     }
 
-    fn refresh_audio_volume(&mut self, ctx: &egui::Context) {
+    fn refresh_audio_volume(&mut self) {
         crate::shell_log!("checking host playback volume");
-        self.spawn_launcher_job(ctx, || {
+        self.spawn_launcher_job(|| {
             let result = audio_volume::current_volume();
             LauncherEvent::AudioVolume(result)
         });
     }
 
-    fn set_audio_volume(&mut self, ctx: &egui::Context, percent: u8) {
+    fn set_audio_volume(&mut self, percent: u8) {
         let percent = percent.min(100);
         self.launcher.audio_volume = percent;
         crate::shell_log!("setting host playback volume: {percent}%");
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = audio_volume::set_volume(percent);
             LauncherEvent::AudioVolumeSet(result)
         });
@@ -757,7 +763,6 @@ impl App {
 
     fn set_phone_shortcut(
         &mut self,
-        ctx: &egui::Context,
         package: String,
         label: String,
         location: ShortcutLocation,
@@ -774,14 +779,14 @@ impl App {
             location,
             pinned,
         };
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result =
                 shortcuts_win::set_phone_shortcut(&data_dir, location, &package, &label, pinned);
             LauncherEvent::Shortcuts(ShortcutJobEvent { kind, result })
         });
     }
 
-    fn sync_aosp_shortcuts(&mut self, ctx: &egui::Context) {
+    fn sync_aosp_shortcuts(&mut self) {
         if !shortcuts_win::is_supported() {
             crate::shell_log!("AOSP shortcut sync skipped: Windows only");
             return;
@@ -789,7 +794,7 @@ impl App {
         let apps = aosp_shortcut_desired_apps(&self.launcher.apps);
         crate::shell_log!("syncing {} AOSP Start Menu shortcuts", apps.len());
         let data_dir = self.data_dir.clone();
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let desired: Vec<(&str, &str)> = apps
                 .iter()
                 .map(|(package, label)| (package.as_str(), label.as_str()))
@@ -802,14 +807,14 @@ impl App {
         });
     }
 
-    fn cleanup_aosp_shortcuts(&mut self, ctx: &egui::Context) {
+    fn cleanup_aosp_shortcuts(&mut self) {
         if !shortcuts_win::is_supported() {
             crate::shell_log!("AOSP shortcut cleanup skipped: Windows only");
             return;
         }
         crate::shell_log!("cleaning up Custom AOSP Start Menu shortcuts");
         let data_dir = self.data_dir.clone();
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = shortcuts_win::cleanup_aosp_shortcuts(&data_dir);
             LauncherEvent::Shortcuts(ShortcutJobEvent {
                 kind: ShortcutJobKind::AospCleanup,
@@ -818,7 +823,7 @@ impl App {
         });
     }
 
-    fn drive_pending_launch_app(&mut self, ctx: &egui::Context) {
+    fn drive_pending_launch_app(&mut self) {
         let Some(request) = self.pending_launch_app.clone() else {
             return;
         };
@@ -826,26 +831,26 @@ impl App {
             let previous = self.launcher.mode;
             if !self.persist_mode(request.backend) {
                 self.pending_launch_app = None;
-                ctx.request_repaint();
+                self.wake.wake();
                 return;
             }
             self.launcher.mode = request.backend;
             self.launcher.setup_choice = request.backend;
             if previous == LauncherMode::CustomAosp && request.backend == LauncherMode::MyPhone {
-                self.cleanup_aosp_shortcuts(ctx);
+                self.cleanup_aosp_shortcuts();
             }
         }
         match request.backend {
             LauncherMode::CustomAosp => match self.launcher.phase {
                 LauncherPhase::Stopped | LauncherPhase::Error => {
                     if !self.launcher.busy.start_stop {
-                        self.start_session(ctx);
+                        self.start_session();
                     }
                 }
                 LauncherPhase::Ready => {
                     self.pending_launch_app = None;
                     self.package = request.package;
-                    self.launch(ctx);
+                    self.launch();
                 }
                 LauncherPhase::Booting => {}
             },
@@ -879,7 +884,7 @@ impl App {
                 if let Some(device) = self.launcher.selected_connected_device().cloned() {
                     self.pending_launch_app = None;
                     let label = crate::launcher_ui::display_app_label(&request.package);
-                    self.launch_phone_app(ctx, device.serial, request.package, label);
+                    self.launch_phone_app(device.serial, request.package, label);
                 } else if self.launcher.adb_devices_loaded && !self.launcher.adb_busy {
                     self.pending_launch_app = None;
                     self.report_error("Action failed", "Device required");
@@ -891,13 +896,7 @@ impl App {
         }
     }
 
-    fn launch_phone_app(
-        &mut self,
-        ctx: &egui::Context,
-        serial: String,
-        package: String,
-        label: String,
-    ) {
+    fn launch_phone_app(&mut self, serial: String, package: String, label: String) {
         let connected = self
             .launcher
             .adb_devices
@@ -905,7 +904,7 @@ impl App {
             .any(|device| device.serial == serial && device.is_connected());
         if !connected {
             self.report_error("Action failed", "Device required");
-            ctx.request_repaint();
+            self.wake.wake();
             return;
         }
         let scrcpy_path =
@@ -914,7 +913,7 @@ impl App {
                 Err(error) => {
                     crate::shell_log!("scrcpy path resolution failed: {error}");
                     self.report_error("Action failed", error.to_string());
-                    ctx.request_repaint();
+                    self.wake.wake();
                     return;
                 }
             };
@@ -938,10 +937,10 @@ impl App {
                 self.report_error("Action failed", error.to_string());
             }
         }
-        ctx.request_repaint();
+        self.wake.wake();
     }
 
-    fn close_phone_window(&mut self, ctx: &egui::Context, id: u64) {
+    fn close_phone_window(&mut self, id: u64) {
         match self.scrcpy.close(id) {
             Ok(()) => {
                 crate::shell_log!("scrcpy window {id} closed");
@@ -952,26 +951,26 @@ impl App {
                 self.report_error("Action failed", error.to_string());
             }
         }
-        ctx.request_repaint();
+        self.wake.wake();
     }
 
-    fn browse_apk(&mut self, ctx: &egui::Context) {
+    fn browse_apk(&mut self) {
         if self.apk_picker_running {
             return;
         }
         self.apk_picker_running = true;
         let sender = self.launcher_events.clone();
-        let ctx = ctx.clone();
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             let event = LauncherEvent::ApkPicked(crate::image_store::pick_apk_file());
             if sender.send(event).is_err() {
                 crate::shell_log!("APK picker result was not delivered");
             }
-            ctx.request_repaint();
+            wake.wake();
         });
     }
 
-    fn set_adb_connection_mode(&mut self, ctx: &egui::Context, mode: AdbConnectionMode) {
+    fn set_adb_connection_mode(&mut self, mode: AdbConnectionMode) {
         if self.launcher.adb_connection_mode == mode {
             return;
         }
@@ -1006,13 +1005,13 @@ impl App {
             self.launcher.phone_apps_error = None;
             self.launcher.phone_apps_loading = false;
             if next_connected {
-                self.refresh_phone_apps(ctx);
+                self.refresh_phone_apps();
             }
         }
-        ctx.request_repaint();
+        self.wake.wake();
     }
 
-    fn apply_phone_tools_dir(&mut self, ctx: &egui::Context, directory: PathBuf) {
+    fn apply_phone_tools_dir(&mut self, directory: PathBuf) {
         match validate_tools_folder(&directory) {
             Ok(()) => {
                 let previous = self.settings.phone_tools_dir.clone();
@@ -1024,7 +1023,7 @@ impl App {
                         self.launcher.phone_tools_error = None;
                         self.launcher.adb_status = None;
                         self.launcher.scrcpy_status = None;
-                        self.refresh_phone_tools(ctx);
+                        self.refresh_phone_tools();
                     }
                     Err(error) => {
                         self.settings.phone_tools_dir = previous;
@@ -1043,26 +1042,26 @@ impl App {
                 self.report_error("Action failed", error);
             }
         }
-        ctx.request_repaint();
+        self.wake.wake();
     }
 
-    fn locate_phone_tools_folder(&mut self, ctx: &egui::Context) {
+    fn locate_phone_tools_folder(&mut self) {
         if self.phone_tools_picker_running {
             return;
         }
         self.phone_tools_picker_running = true;
         let sender = self.launcher_events.clone();
-        let ctx = ctx.clone();
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             let event = LauncherEvent::PhoneToolsFolderPicked(pick_phone_tools_folder());
             if sender.send(event).is_err() {
                 crate::shell_log!("phone tools folder picker result was not delivered");
             }
-            ctx.request_repaint();
+            wake.wake();
         });
     }
 
-    fn start_phone_tools_setup(&mut self, ctx: &egui::Context) {
+    fn start_phone_tools_setup(&mut self) {
         if self.phone_tools_setup_cancel.is_some() {
             return;
         }
@@ -1075,11 +1074,11 @@ impl App {
         self.launcher.phone_tools_error = None;
         crate::shell_log!("starting scrcpy v5.1 download");
         let sender = self.launcher_events.clone();
-        let ctx = ctx.clone();
+        let wake = self.wake.clone();
         let data_dir = self.data_dir.clone();
         std::thread::spawn(move || {
             let progress_sender = sender.clone();
-            let progress_ctx = ctx.clone();
+            let progress_wake = wake.clone();
             let result = setup_phone_tools(&data_dir, &cancel, move |progress| {
                 if progress_sender
                     .send(LauncherEvent::PhoneToolsProgress(progress))
@@ -1087,7 +1086,7 @@ impl App {
                 {
                     crate::shell_log!("phone tools progress was not delivered");
                 }
-                progress_ctx.request_repaint();
+                progress_wake.wake();
             });
             let event = match result {
                 Ok(directory) => {
@@ -1099,7 +1098,7 @@ impl App {
             if sender.send(event).is_err() {
                 crate::shell_log!("phone tools setup result was not delivered");
             }
-            ctx.request_repaint();
+            wake.wake();
         });
     }
 
@@ -1110,7 +1109,7 @@ impl App {
         }
     }
 
-    fn start_image_download(&mut self, ctx: &egui::Context) {
+    fn start_image_download(&mut self) {
         if self.image_check_running || self.image_transfer_cancel.is_some() {
             crate::shell_log!("image download already running");
             return;
@@ -1141,7 +1140,7 @@ impl App {
         self.launcher.image_import_error = None;
         crate::shell_log!("starting channel v2 image setup");
         let sender = self.launcher_events.clone();
-        let ctx = ctx.clone();
+        let wake = self.wake.clone();
         let data_dir = self.data_dir.clone();
         std::thread::spawn(move || {
             if image_setup::image_status(&data_dir) == ImageStatus::Ready {
@@ -1151,7 +1150,7 @@ impl App {
                 {
                     crate::shell_log!("image download result was not delivered");
                 }
-                ctx.request_repaint();
+                wake.wake();
                 return;
             }
             let manifest = match ChannelV2Manifest::load(&url) {
@@ -1169,7 +1168,7 @@ impl App {
                     {
                         crate::shell_log!("image download result was not delivered");
                     }
-                    ctx.request_repaint();
+                    wake.wake();
                     return;
                 }
             };
@@ -1187,7 +1186,7 @@ impl App {
                 {
                     crate::shell_log!("image download result was not delivered");
                 }
-                ctx.request_repaint();
+                wake.wake();
                 return;
             }
             let target = data_dir
@@ -1207,7 +1206,7 @@ impl App {
                 {
                     crate::shell_log!("image progress was not delivered");
                 }
-                ctx.request_repaint();
+                wake.wake();
                 match verify_file(&target, manifest.size, &manifest.sha256) {
                     Ok(()) => archive_ready = true,
                     Err(DownloadError::DigestMismatch) => {
@@ -1224,7 +1223,7 @@ impl App {
                                 {
                                     crate::shell_log!("image download result was not delivered");
                                 }
-                                ctx.request_repaint();
+                                wake.wake();
                                 return;
                             }
                         }
@@ -1242,14 +1241,14 @@ impl App {
                         {
                             crate::shell_log!("image download result was not delivered");
                         }
-                        ctx.request_repaint();
+                        wake.wake();
                         return;
                     }
                 }
             }
             if !archive_ready {
                 let progress_sender = sender.clone();
-                let progress_ctx = ctx.clone();
+                let progress_wake = wake.clone();
                 let cancel_for_download = Arc::clone(&cancel);
                 let result = download_resumable_with_progress(
                     &manifest,
@@ -1264,7 +1263,7 @@ impl App {
                         if progress_sender.send(event).is_err() {
                             crate::shell_log!("image download progress was not delivered");
                         }
-                        progress_ctx.request_repaint();
+                        progress_wake.wake();
                     },
                     move || cancel_for_download.load(Ordering::SeqCst),
                 );
@@ -1279,7 +1278,7 @@ impl App {
                         if sender.send(LauncherEvent::ImageDownload(outcome)).is_err() {
                             crate::shell_log!("image download result was not delivered");
                         }
-                        ctx.request_repaint();
+                        wake.wake();
                         return;
                     }
                     Err(DownloadError::DigestMismatch) => {
@@ -1292,7 +1291,7 @@ impl App {
                         if sender.send(LauncherEvent::ImageDownload(outcome)).is_err() {
                             crate::shell_log!("image download result was not delivered");
                         }
-                        ctx.request_repaint();
+                        wake.wake();
                         return;
                     }
                     Err(error) => {
@@ -1304,20 +1303,20 @@ impl App {
                         if sender.send(LauncherEvent::ImageDownload(outcome)).is_err() {
                             crate::shell_log!("image download result was not delivered");
                         }
-                        ctx.request_repaint();
+                        wake.wake();
                         return;
                     }
                 }
             }
             let progress_sender = sender.clone();
-            let progress_ctx = ctx.clone();
+            let progress_wake = wake.clone();
             let cancel_for_setup = Arc::clone(&cancel);
             let mut on_progress = move |progress: SetupProgress| {
                 let event = LauncherEvent::ImageTransferProgress(transfer_from_setup(progress));
                 if progress_sender.send(event).is_err() {
                     crate::shell_log!("image setup progress was not delivered");
                 }
-                progress_ctx.request_repaint();
+                progress_wake.wake();
             };
             let result = image_setup::assemble_from_archive(
                 &data_dir,
@@ -1347,11 +1346,11 @@ impl App {
             if sender.send(LauncherEvent::ImageDownload(outcome)).is_err() {
                 crate::shell_log!("image download result was not delivered");
             }
-            ctx.request_repaint();
+            wake.wake();
         });
     }
 
-    fn start_image_import(&mut self, ctx: &egui::Context) {
+    fn start_image_import(&mut self) {
         if self.image_check_running || self.image_transfer_cancel.is_some() {
             crate::shell_log!("image import already running");
             return;
@@ -1369,7 +1368,7 @@ impl App {
         self.launcher.channel_error = None;
         self.launcher.image_import_error = None;
         let sender = self.launcher_events.clone();
-        let ctx = ctx.clone();
+        let wake = self.wake.clone();
         let data_dir = self.data_dir.clone();
         std::thread::spawn(move || {
             let event = match pick_image_file() {
@@ -1396,7 +1395,7 @@ impl App {
                     } else {
                         crate::shell_log!("starting local image import");
                         let progress_sender = sender.clone();
-                        let progress_ctx = ctx.clone();
+                        let progress_wake = wake.clone();
                         let result = import_image_with_progress(
                             &data_dir,
                             &path,
@@ -1411,7 +1410,7 @@ impl App {
                                 if progress_sender.send(event).is_err() {
                                     crate::shell_log!("image import progress was not delivered");
                                 }
-                                progress_ctx.request_repaint();
+                                progress_wake.wake();
                             },
                             || cancel.load(Ordering::SeqCst),
                         );
@@ -1441,7 +1440,7 @@ impl App {
                                         .unwrap_or("")
                                         .to_owned();
                                     let progress_sender = sender.clone();
-                                    let progress_ctx = ctx.clone();
+                                    let progress_wake = wake.clone();
                                     let cancel_for_setup = Arc::clone(&cancel);
                                     let mut on_progress = move |progress: SetupProgress| {
                                         let event = LauncherEvent::ImageTransferProgress(
@@ -1452,7 +1451,7 @@ impl App {
                                                 "image setup progress was not delivered"
                                             );
                                         }
-                                        progress_ctx.request_repaint();
+                                        progress_wake.wake();
                                     };
                                     let assembled = image_setup::assemble_from_archive(
                                         &data_dir,
@@ -1534,7 +1533,7 @@ impl App {
             if sender.send(event).is_err() {
                 crate::shell_log!("image import result was not delivered");
             }
-            ctx.request_repaint();
+            wake.wake();
         });
     }
 
@@ -1572,7 +1571,7 @@ impl App {
                     self.launcher.tab = LauncherTab::Home;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 IpcCommand::InstallApk(path) => {
                     crate::shell_log!("APK requested by another instance: {}", path.display());
@@ -1633,16 +1632,16 @@ impl App {
         serapis_cli::commands::control_path_for_data_dir(&self.data_dir)
     }
 
-    fn launch(&mut self, ctx: &egui::Context) {
+    fn launch(&mut self) {
         if self.package.trim().is_empty() {
             return;
         }
         self.launch_queue
             .push_back(std::mem::take(&mut self.package));
-        ctx.request_repaint();
+        self.wake.wake();
     }
 
-    fn start_next_launch(&mut self, ctx: &egui::Context) {
+    fn start_next_launch(&mut self) {
         if self.launch_pending.is_some() {
             return;
         }
@@ -1684,7 +1683,7 @@ impl App {
         let display_id = slot.display_id;
         let request = serapis_cli::commands::launch_request(1, &package, Some(display_id));
         let (sender, receiver) = std::sync::mpsc::channel();
-        let worker_ctx = ctx.clone();
+        let worker_wake = self.wake.clone();
         crate::shell_log!("shell launch worker started for {package} on display {display_id}");
         std::thread::spawn(move || {
             let result = match serapis_cli::client::call(&control, &request) {
@@ -1697,7 +1696,7 @@ impl App {
                 display_id,
                 result,
             });
-            worker_ctx.request_repaint();
+            worker_wake.wake();
         });
         self.launch_pending = Some(receiver);
     }
@@ -1793,7 +1792,7 @@ impl App {
         (pending, close_requests)
     }
 
-    fn handle_close_requests(&mut self, ctx: &egui::Context, requests: Vec<u64>) {
+    fn handle_close_requests(&mut self, requests: Vec<u64>) {
         for task_id in requests {
             if self.closing.contains(&task_id) {
                 continue;
@@ -1821,7 +1820,7 @@ impl App {
                 }
             };
             let (sender, receiver) = std::sync::mpsc::channel();
-            let worker_ctx = ctx.clone();
+            let worker_wake = self.wake.clone();
             crate::shell_log!("shell close worker started for task {task_id} ({package})");
             std::thread::spawn(move || {
                 let outcome = match serapis_cli::client::call(&control, &request) {
@@ -1863,12 +1862,12 @@ impl App {
                     }
                 };
                 let _ = sender.send(CloseOutcome { result, fallback });
-                worker_ctx.request_repaint();
+                worker_wake.wake();
             });
             self.closing.insert(task_id);
             self.close_pending.insert(task_id, receiver);
             self.forget_task_resize(task_id);
-            ctx.request_repaint();
+            self.wake.wake();
         }
     }
 
@@ -1979,7 +1978,7 @@ impl App {
         }
     }
 
-    fn try_attach_pending(&mut self, ctx: &egui::Context, tasks: &[(u64, String, usize)]) {
+    fn try_attach_pending(&mut self, tasks: &[(u64, String, usize)]) {
         if self.guest_windows.is_none()
             && self
                 .registry
@@ -2042,7 +2041,7 @@ impl App {
                             .task(*task_id)
                             .map(|entry| entry.package.clone())
                             .unwrap_or_default();
-                        self.apply_task_identity(ctx, *task_id, host, &package);
+                        self.apply_task_identity(*task_id, host, &package);
                         let now_ms = self.resize_now_ms();
                         match crate::native::client_size(host) {
                             Ok((width, height)) if width > 0 && height > 0 => {
@@ -2089,7 +2088,7 @@ impl App {
             .tasks()
             .any(|entry| entry.state == crate::tasks::WindowState::Pending)
         {
-            ctx.request_repaint_after(Duration::from_millis(100));
+            self.wake.wake_after(Duration::from_millis(100));
         }
     }
 
@@ -2097,13 +2096,7 @@ impl App {
     ///
     /// The identity and the icon are best-effort: a failure is logged once and the window keeps
     /// the default shell identity or icon, so the task still appears and stays usable.
-    fn apply_task_identity(
-        &mut self,
-        ctx: &egui::Context,
-        task_id: u64,
-        host: isize,
-        package: &str,
-    ) {
+    fn apply_task_identity(&mut self, task_id: u64, host: isize, package: &str) {
         match crate::native::set_app_user_model_id(host, package) {
             Ok(()) => {
                 crate::shell_log!("task {task_id} uses taskbar identity Serapis.App.{package}")
@@ -2124,7 +2117,7 @@ impl App {
         };
         let control = self.control();
         let (sender, receiver) = std::sync::mpsc::channel();
-        let worker_ctx = ctx.clone();
+        let worker_wake = self.wake.clone();
         std::thread::spawn(move || {
             let outcome = match serapis_cli::client::call(&control, &request) {
                 Ok(response) if response.ok => parse_app_icon(response.result.as_deref()),
@@ -2134,7 +2127,7 @@ impl App {
                 Err(error) => Err(error.to_string()),
             };
             let _ = sender.send(outcome);
-            worker_ctx.request_repaint();
+            worker_wake.wake();
         });
         self.icon_pending.insert(task_id, receiver);
     }
@@ -2185,14 +2178,14 @@ impl App {
         }
     }
 
-    fn dispatch_focus(&mut self, ctx: &egui::Context, task_id: Option<u64>) {
+    fn dispatch_focus(&mut self, task_id: Option<u64>) {
         if self.focus_pending.is_some() {
             return;
         }
         let control = self.control();
         let request = serapis_cli::commands::focus_request(7, task_id);
         let (sender, receiver) = std::sync::mpsc::channel();
-        let worker_ctx = ctx.clone();
+        let worker_wake = self.wake.clone();
         std::thread::spawn(move || {
             let result = match serapis_cli::client::call(&control, &request) {
                 Ok(response) if response.ok => parse_focus_state(response.result.as_deref()),
@@ -2200,7 +2193,7 @@ impl App {
                 Err(error) => Err(error.to_string()),
             };
             let _ = sender.send(result);
-            worker_ctx.request_repaint();
+            worker_wake.wake();
         });
         self.focus_pending = Some((task_id, receiver));
     }
@@ -2219,7 +2212,7 @@ impl App {
         }
     }
 
-    fn poll_focus(&mut self, ctx: &egui::Context) {
+    fn poll_focus(&mut self) {
         let outcome = match self
             .focus_pending
             .as_ref()
@@ -2277,11 +2270,11 @@ impl App {
                 self.log_runtime_error(&message);
             }
         }
-        ctx.request_repaint();
+        self.wake.wake();
     }
 
-    fn sync_focus(&mut self, ctx: &egui::Context) {
-        self.poll_focus(ctx);
+    fn sync_focus(&mut self) {
+        self.poll_focus();
         let foreground = crate::native::foreground_window();
         if foreground != self.last_foreground && self.focus_pending.is_none() {
             self.last_foreground = foreground;
@@ -2308,7 +2301,7 @@ impl App {
                                 );
                             }
                         }
-                        self.dispatch_focus(ctx, Some(target));
+                        self.dispatch_focus(Some(target));
                     }
                 }
             }
@@ -2322,13 +2315,13 @@ impl App {
                 && self.last_focus_poll.elapsed() >= Duration::from_millis(700)
             {
                 self.last_focus_poll = Instant::now();
-                self.dispatch_focus(ctx, None);
+                self.dispatch_focus(None);
             }
-            ctx.request_repaint_after(Duration::from_millis(250));
+            self.wake.wake_after(Duration::from_millis(250));
         }
     }
 
-    fn apply_focus_handoff(&mut self, ctx: &egui::Context) {
+    fn apply_focus_handoff(&mut self) {
         if self.focus_pending.is_some() {
             return;
         }
@@ -2342,7 +2335,7 @@ impl App {
         };
         if let Some(task_id) = survivor {
             crate::shell_log!("focus handoff to surviving task {task_id}");
-            self.dispatch_focus(ctx, Some(task_id));
+            self.dispatch_focus(Some(task_id));
         }
     }
 
@@ -2350,7 +2343,7 @@ impl App {
         u64::try_from(self.resize_clock.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    fn poll_resize_outcomes(&mut self, ctx: &egui::Context) {
+    fn poll_resize_outcomes(&mut self) {
         let mut outcomes = Vec::new();
         let mut disconnected = false;
         loop {
@@ -2364,7 +2357,7 @@ impl App {
             }
         }
         for outcome in outcomes {
-            self.apply_resize_outcome(ctx, outcome);
+            self.apply_resize_outcome(outcome);
         }
         if disconnected {
             self.log_runtime_error("the resize worker stopped before answering");
@@ -2401,7 +2394,7 @@ impl App {
         self.child_sizes.remove(&task_id);
     }
 
-    fn apply_resize_outcome(&mut self, ctx: &egui::Context, outcome: ResizeOutcome) {
+    fn apply_resize_outcome(&mut self, outcome: ResizeOutcome) {
         self.resize_in_flight.remove(&outcome.task_id);
         let attached = self.registry.task(outcome.task_id).is_some_and(|entry| {
             entry.state == crate::tasks::WindowState::Attached
@@ -2437,7 +2430,7 @@ impl App {
                         outcome.task_id
                     );
                     self.retry_resize(outcome.task_id);
-                    ctx.request_repaint();
+                    self.wake.wake();
                     return;
                 }
                 self.resize_retries.remove(&outcome.task_id);
@@ -2456,7 +2449,7 @@ impl App {
                 self.retry_resize(outcome.task_id);
             }
         }
-        ctx.request_repaint();
+        self.wake.wake();
     }
 
     fn track_host_sizes(&mut self) {
@@ -2522,7 +2515,7 @@ impl App {
         }
     }
 
-    fn dispatch_due_resizes(&mut self, ctx: &egui::Context) {
+    fn dispatch_due_resizes(&mut self) {
         let now = self.resize_now_ms();
         let due = self.resize.due(now);
         for (task_id, target) in due {
@@ -2546,7 +2539,7 @@ impl App {
                 task_id,
                 display_id,
                 target,
-                ctx: ctx.clone(),
+                wake: self.wake.clone(),
             };
             match self.resize_worker.sender.send(job) {
                 Ok(()) => {
@@ -2567,14 +2560,15 @@ impl App {
             }
         }
         if self.resize.pending() || !self.resize_in_flight.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(RESIZE_DEBOUNCE_MS));
+            self.wake
+                .wake_after(Duration::from_millis(RESIZE_DEBOUNCE_MS));
         }
     }
 
-    fn sync_resizes(&mut self, ctx: &egui::Context) {
-        self.poll_resize_outcomes(ctx);
+    fn sync_resizes(&mut self) {
+        self.poll_resize_outcomes();
         self.track_host_sizes();
-        self.dispatch_due_resizes(ctx);
+        self.dispatch_due_resizes();
     }
 
     fn cleanup_tasks(&mut self) {
@@ -2607,7 +2601,7 @@ impl App {
         self.focus_handoff = None;
     }
 
-    fn refresh_launcher_state(&mut self, ctx: &egui::Context) {
+    fn refresh_launcher_state(&mut self) {
         let previous = self.launcher.phase;
         self.refresh();
         self.launcher_polled = Instant::now();
@@ -2615,38 +2609,36 @@ impl App {
             && previous != LauncherPhase::Ready
             && !self.launcher.busy.apps
         {
-            self.fetch_apps(ctx);
+            self.fetch_apps();
         }
     }
 
-    fn spawn_launcher_job<F>(&self, ctx: &egui::Context, work: F)
+    fn spawn_launcher_job<F>(&self, work: F)
     where
         F: FnOnce() -> LauncherEvent + Send + 'static,
     {
         let sender = self.launcher_events.clone();
-        let ctx = ctx.clone();
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             let event = work();
             if sender.send(event).is_err() {
                 crate::shell_log!("launcher job result was not delivered");
             }
-            ctx.request_repaint();
+            wake.wake();
         });
     }
 
-    fn dispatch_preflight(&mut self, ctx: &egui::Context) {
+    fn dispatch_preflight(&mut self) {
         if self.launcher.busy.preflight {
             return;
         }
         self.launcher.busy.preflight = true;
         self.launcher.preflight_running = true;
         let data_dir = self.data_dir.clone();
-        self.spawn_launcher_job(ctx, move || {
-            LauncherEvent::Preflight(run_preflight(&data_dir))
-        });
+        self.spawn_launcher_job(move || LauncherEvent::Preflight(run_preflight(&data_dir)));
     }
 
-    fn start_session(&mut self, ctx: &egui::Context) {
+    fn start_session(&mut self) {
         if self.launcher.busy.start_stop {
             return;
         }
@@ -2656,25 +2648,25 @@ impl App {
         }
         self.launcher.busy.start_stop = true;
         let data_dir = self.data_dir.clone();
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = run_launcher_command(LauncherCommand::Start, &data_dir).map(|_| ());
             LauncherEvent::Start(result)
         });
     }
 
-    fn stop_session(&mut self, ctx: &egui::Context) {
+    fn stop_session(&mut self) {
         if self.launcher.busy.start_stop {
             return;
         }
         self.launcher.busy.start_stop = true;
         let data_dir = self.data_dir.clone();
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = run_launcher_command(LauncherCommand::Stop, &data_dir).map(|_| ());
             LauncherEvent::Stop(result)
         });
     }
 
-    fn fetch_apps(&mut self, ctx: &egui::Context) {
+    fn fetch_apps(&mut self) {
         if self.launcher.busy.apps || self.launcher.phase != LauncherPhase::Ready {
             return;
         }
@@ -2682,20 +2674,20 @@ impl App {
         self.launcher.apps_loading = true;
         self.launcher.apps_error = None;
         let data_dir = self.data_dir.clone();
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = run_launcher_command(LauncherCommand::AppList, &data_dir)
                 .and_then(|output| parse_app_list(&output));
             LauncherEvent::Apps(result)
         });
     }
 
-    fn collect_diagnostics(&mut self, ctx: &egui::Context) {
+    fn collect_diagnostics(&mut self) {
         if self.launcher.busy.diagnostics {
             return;
         }
         self.launcher.busy.diagnostics = true;
         let data_dir = absolute_data_dir(&self.data_dir);
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = (|| {
                 std::fs::create_dir_all(&data_dir)
                     .map_err(|error| format!("cannot create data folder: {error}"))?;
@@ -2706,7 +2698,7 @@ impl App {
         });
     }
 
-    fn install_apk(&mut self, ctx: &egui::Context, apk: PathBuf) {
+    fn install_apk(&mut self, apk: PathBuf) {
         if self.launcher.busy.install || !is_apk_path(&apk) {
             return;
         }
@@ -2714,7 +2706,7 @@ impl App {
             let Some(device) = self.launcher.selected_connected_device().cloned() else {
                 crate::shell_log!("phone APK install blocked: no connected device");
                 self.report_error("Action failed", "Device required");
-                ctx.request_repaint();
+                self.wake.wake();
                 return;
             };
             self.launcher.busy.install = true;
@@ -2722,7 +2714,7 @@ impl App {
             crate::shell_log!("phone APK install started: {}", apk.display());
             let serial = device.serial;
             let custom_dir = self.settings.phone_tools_dir.clone();
-            self.spawn_launcher_job(ctx, move || {
+            self.spawn_launcher_job(move || {
                 let result = adb_client::resolve_adb_path(custom_dir.as_deref())
                     .and_then(|adb| adb_client::install_apk(&adb, &serial, &apk));
                 LauncherEvent::PhoneInstall(result)
@@ -2733,7 +2725,7 @@ impl App {
         self.install_in_flight = Some(self.apk_dedup.mark_pending_key(&apk, Instant::now()));
         crate::shell_log!("APK install started: {}", apk.display());
         let data_dir = self.data_dir.clone();
-        self.spawn_launcher_job(ctx, move || {
+        self.spawn_launcher_job(move || {
             let result = (|| {
                 std::fs::create_dir_all(&data_dir)
                     .map_err(|error| format!("cannot create data folder: {error}"))?;
@@ -2762,42 +2754,42 @@ impl App {
 
     fn handle_launcher_intent(&mut self, ctx: &egui::Context, intent: LauncherIntent) {
         match intent {
-            LauncherIntent::Start => self.start_session(ctx),
-            LauncherIntent::Stop => self.stop_session(ctx),
-            LauncherIntent::CollectDiagnostics => self.collect_diagnostics(ctx),
+            LauncherIntent::Start => self.start_session(),
+            LauncherIntent::Stop => self.stop_session(),
+            LauncherIntent::CollectDiagnostics => self.collect_diagnostics(),
             LauncherIntent::OpenDataFolder => self.open_data_folder(),
-            LauncherIntent::RecheckPreflight => self.dispatch_preflight(ctx),
-            LauncherIntent::RefreshApps => self.fetch_apps(ctx),
-            LauncherIntent::RefreshPhoneApps => self.refresh_phone_apps(ctx),
-            LauncherIntent::RefreshAdbDevices => self.refresh_adb_devices(ctx),
-            LauncherIntent::ConnectPhone(host_port) => self.connect_phone(ctx, host_port),
+            LauncherIntent::RecheckPreflight => self.dispatch_preflight(),
+            LauncherIntent::RefreshApps => self.fetch_apps(),
+            LauncherIntent::RefreshPhoneApps => self.refresh_phone_apps(),
+            LauncherIntent::RefreshAdbDevices => self.refresh_adb_devices(),
+            LauncherIntent::ConnectPhone(host_port) => self.connect_phone(host_port),
             LauncherIntent::PairPhone { host_port, code } => {
-                self.pair_phone(ctx, host_port, code);
+                self.pair_phone(host_port, code);
             }
-            LauncherIntent::DisconnectPhone(serial) => self.disconnect_phone(ctx, serial),
-            LauncherIntent::SelectAdbDevice(serial) => self.select_adb_device(ctx, serial),
+            LauncherIntent::DisconnectPhone(serial) => self.disconnect_phone(serial),
+            LauncherIntent::SelectAdbDevice(serial) => self.select_adb_device(serial),
             LauncherIntent::SetAdbConnectionMode(mode) => {
-                self.set_adb_connection_mode(ctx, mode);
+                self.set_adb_connection_mode(mode);
             }
-            LauncherIntent::SetAudioVolume(percent) => self.set_audio_volume(ctx, percent),
-            LauncherIntent::InstallApk(apk) => self.install_apk(ctx, apk),
+            LauncherIntent::SetAudioVolume(percent) => self.set_audio_volume(percent),
+            LauncherIntent::InstallApk(apk) => self.install_apk(apk),
             LauncherIntent::LaunchApp(package) => {
                 self.package = package;
-                self.launch(ctx);
+                self.launch();
             }
             LauncherIntent::LaunchPhoneApp {
                 serial,
                 package,
                 label,
-            } => self.launch_phone_app(ctx, serial, package, label),
+            } => self.launch_phone_app(serial, package, label),
             LauncherIntent::SetPhoneShortcut {
                 package,
                 label,
                 location,
                 pinned,
-            } => self.set_phone_shortcut(ctx, package, label, location, pinned),
-            LauncherIntent::ClosePhoneWindow(id) => self.close_phone_window(ctx, id),
-            LauncherIntent::BrowseApk => self.browse_apk(ctx),
+            } => self.set_phone_shortcut(package, label, location, pinned),
+            LauncherIntent::ClosePhoneWindow(id) => self.close_phone_window(id),
+            LauncherIntent::BrowseApk => self.browse_apk(),
             LauncherIntent::ToggleTheme => {
                 self.launcher.dark = !self.launcher.dark;
                 self.dark = self.launcher.dark;
@@ -2813,28 +2805,28 @@ impl App {
             LauncherIntent::ClearLogs => {
                 crate::log_buffer::clear();
             }
-            LauncherIntent::SetupContinue(mode) => self.finish_setup(ctx, mode),
+            LauncherIntent::SetupContinue(mode) => self.finish_setup(mode),
             LauncherIntent::SetupCancel => {
                 self.launcher.setup_active = false;
                 self.launcher.setup_choice = self.launcher.mode;
                 self.launcher.tab = LauncherTab::Home;
                 crate::shell_log!("setup cancelled");
-                ctx.request_repaint();
+                self.wake.wake();
             }
-            LauncherIntent::SetMode(mode) => self.set_mode(ctx, mode),
-            LauncherIntent::DeleteImage => self.delete_image(ctx),
-            LauncherIntent::RefreshPhoneTools => self.refresh_phone_tools(ctx),
-            LauncherIntent::SetupPhoneTools => self.start_phone_tools_setup(ctx),
+            LauncherIntent::SetMode(mode) => self.set_mode(mode),
+            LauncherIntent::DeleteImage => self.delete_image(),
+            LauncherIntent::RefreshPhoneTools => self.refresh_phone_tools(),
+            LauncherIntent::SetupPhoneTools => self.start_phone_tools_setup(),
             LauncherIntent::CancelPhoneToolsSetup => self.cancel_phone_tools_setup(),
-            LauncherIntent::LocatePhoneToolsFolder => self.locate_phone_tools_folder(ctx),
-            LauncherIntent::SetPhoneToolsDir(path) => self.apply_phone_tools_dir(ctx, path),
-            LauncherIntent::SetupAospImage => self.start_image_download(ctx),
+            LauncherIntent::LocatePhoneToolsFolder => self.locate_phone_tools_folder(),
+            LauncherIntent::SetPhoneToolsDir(path) => self.apply_phone_tools_dir(path),
+            LauncherIntent::SetupAospImage => self.start_image_download(),
             LauncherIntent::CancelImageTransfer => self.cancel_image_transfer(),
-            LauncherIntent::ImportImage => self.start_image_import(ctx),
+            LauncherIntent::ImportImage => self.start_image_import(),
         }
     }
 
-    fn poll_launcher_events(&mut self, ctx: &egui::Context) {
+    fn poll_launcher_events(&mut self) {
         while let Ok(event) = self.launcher_receiver.try_recv() {
             match event {
                 LauncherEvent::Preflight(summary) => {
@@ -2847,7 +2839,7 @@ impl App {
                     match result {
                         Ok(()) => {
                             crate::shell_log!("session start requested");
-                            self.refresh_launcher_state(ctx);
+                            self.refresh_launcher_state();
                         }
                         Err(error) => {
                             crate::shell_log!("session start failed: {error}");
@@ -2867,7 +2859,7 @@ impl App {
                     match result {
                         Ok(()) => {
                             crate::shell_log!("session stopped");
-                            self.refresh_launcher_state(ctx);
+                            self.refresh_launcher_state();
                         }
                         Err(error) => {
                             crate::shell_log!("session stop failed: {error}");
@@ -2884,7 +2876,7 @@ impl App {
                             self.launcher.apps = apps;
                             self.launcher.apps_error = None;
                             if self.launcher.mode == LauncherMode::CustomAosp {
-                                self.sync_aosp_shortcuts(ctx);
+                                self.sync_aosp_shortcuts();
                             }
                         }
                         Err(error) => {
@@ -2901,7 +2893,7 @@ impl App {
                     match result {
                         Ok(_) => {
                             crate::shell_log!("APK installed");
-                            self.fetch_apps(ctx);
+                            self.fetch_apps();
                         }
                         Err(error) => {
                             crate::shell_log!("APK install failed: {error}");
@@ -2965,12 +2957,12 @@ impl App {
                             }
                         }
                     }
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::PhoneToolsFolderPicked(result) => {
                     self.phone_tools_picker_running = false;
                     match result {
-                        Ok(Some(path)) => self.apply_phone_tools_dir(ctx, path),
+                        Ok(Some(path)) => self.apply_phone_tools_dir(path),
                         Ok(None) => {}
                         Err(error) => {
                             crate::shell_log!("phone tools folder picker failed: {error}");
@@ -2981,7 +2973,7 @@ impl App {
                                 "Picker failed"
                             };
                             self.report_error(title, error);
-                            ctx.request_repaint();
+                            self.wake.wake();
                         }
                     }
                 }
@@ -3057,7 +3049,7 @@ impl App {
                                 self.launcher.phone_apps_error = None;
                                 self.launcher.phone_apps_loading = false;
                                 if next_connected {
-                                    self.refresh_phone_apps(ctx);
+                                    self.refresh_phone_apps();
                                 }
                             }
                         }
@@ -3068,7 +3060,7 @@ impl App {
                             self.report_error(label, error.to_string());
                         }
                     }
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::AdbPair(result) => {
                     self.launcher.adb_busy = false;
@@ -3085,7 +3077,7 @@ impl App {
                             self.report_error(label, error.to_string());
                         }
                     }
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::AdbConnect(result) => {
                     self.launcher.adb_busy = false;
@@ -3093,7 +3085,7 @@ impl App {
                         Ok(output) => {
                             self.launcher.adb_error = None;
                             crate::shell_log!("ADB connect succeeded: {}", log_excerpt(&output));
-                            self.refresh_adb_devices(ctx);
+                            self.refresh_adb_devices();
                         }
                         Err(error) => {
                             let label = adb_error_label(&error, "Connect failed");
@@ -3102,7 +3094,7 @@ impl App {
                             self.report_error(label, error.to_string());
                         }
                     }
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::AdbDisconnect(result) => {
                     self.launcher.adb_busy = false;
@@ -3114,7 +3106,7 @@ impl App {
                             self.launcher.phone_apps_error = None;
                             self.launcher.phone_apps_loading = false;
                             crate::shell_log!("ADB disconnect succeeded: {}", log_excerpt(&output));
-                            self.refresh_adb_devices(ctx);
+                            self.refresh_adb_devices();
                         }
                         Err(error) => {
                             let label = adb_error_label(&error, "Disconnect failed");
@@ -3123,7 +3115,7 @@ impl App {
                             self.report_error(label, error.to_string());
                         }
                     }
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::PhoneApps { serial, result } => {
                     if self.launcher.adb_selected_serial.as_deref() != Some(serial.as_str()) {
@@ -3147,7 +3139,7 @@ impl App {
                             }
                         }
                     }
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::PhoneInstall(result) => {
                     self.launcher.busy.install = false;
@@ -3157,7 +3149,7 @@ impl App {
                     match result {
                         Ok(output) => {
                             crate::shell_log!("phone APK installed: {}", log_excerpt(&output));
-                            self.refresh_phone_apps(ctx);
+                            self.refresh_phone_apps();
                         }
                         Err(error) => {
                             let label = adb_error_label(&error, "Install failed");
@@ -3165,7 +3157,7 @@ impl App {
                             self.report_error(label, error.to_string());
                         }
                     }
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::AudioVolume(result) => {
                     match result {
@@ -3182,7 +3174,7 @@ impl App {
                             self.report_error(label, error.to_string());
                         }
                     }
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::AudioVolumeSet(result) => {
                     match result {
@@ -3199,7 +3191,7 @@ impl App {
                             self.report_error(label, error.to_string());
                         }
                     }
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::ImageDownload(result) => {
                     self.image_check_running = false;
@@ -3229,7 +3221,7 @@ impl App {
                         }
                     }
                     self.refresh_image_usage();
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::ImageTransferProgress(progress) => {
                     self.launcher.image_transfer = Some(progress);
@@ -3257,7 +3249,7 @@ impl App {
                         }
                     }
                     self.refresh_image_usage();
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::ApkPicked(result) => {
                     self.apk_picker_running = false;
@@ -3282,7 +3274,7 @@ impl App {
                             self.report_error(title, error);
                         }
                     }
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
                 LauncherEvent::Shortcuts(event) => {
                     match event.result {
@@ -3351,7 +3343,7 @@ impl App {
                             }
                         },
                     }
-                    ctx.request_repaint();
+                    self.wake.wake();
                 }
             }
         }
@@ -3652,23 +3644,23 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             crate::theme::apply(ctx, self.dark);
             self.theme_applied = true;
-            self.refresh_launcher_state(ctx);
+            self.refresh_launcher_state();
         }
         let show_logs = self.launcher.show_logs;
         if show_logs != self.logs_notifier_active {
             self.logs_notifier_active = show_logs;
             if show_logs {
-                let ctx = ctx.clone();
+                let wake = self.wake.clone();
                 crate::log_buffer::set_repaint_notifier(Some(std::sync::Arc::new(move || {
-                    ctx.request_repaint();
+                    wake.wake();
                 })));
             } else {
                 crate::log_buffer::set_repaint_notifier(None);
             }
         }
-        self.poll_launcher_events(ctx);
+        self.poll_launcher_events();
         self.poll_ipc(ctx);
-        self.drive_pending_launch_app(ctx);
+        self.drive_pending_launch_app();
         for window in self.scrcpy.reap_exited() {
             crate::shell_log!("scrcpy window {} ({}) closed", window.id, window.package);
             if window.is_media_owner {
@@ -3676,35 +3668,35 @@ impl eframe::App for App {
             }
         }
         if self.scrcpy.active_count() > 0 {
-            ctx.request_repaint_after(Duration::from_millis(300));
+            self.wake.wake_after(Duration::from_millis(300));
         }
         if !self.audio_volume_started {
             self.audio_volume_started = true;
-            self.refresh_audio_volume(ctx);
+            self.refresh_audio_volume();
         }
         if (self.launcher.mode == LauncherMode::MyPhone || self.launcher.setup_active)
             && self.launcher.adb_status.is_none()
             && !self.phone_tools_running
         {
-            self.refresh_phone_tools(ctx);
+            self.refresh_phone_tools();
         }
         if self.launcher.mode == LauncherMode::MyPhone
             && self.launcher.adb_ready()
             && !self.launcher.adb_devices_loaded
             && !self.launcher.adb_busy
         {
-            self.refresh_adb_devices(ctx);
+            self.refresh_adb_devices();
         }
         if self.launcher.preflight.is_none() && !self.launcher.busy.preflight {
-            self.dispatch_preflight(ctx);
+            self.dispatch_preflight();
         }
         if self.launcher.phase == LauncherPhase::Booting
             && self.launcher_polled.elapsed() >= Duration::from_secs(1)
         {
-            self.refresh_launcher_state(ctx);
+            self.refresh_launcher_state();
         }
         if self.launcher.phase == LauncherPhase::Booting {
-            ctx.request_repaint_after(Duration::from_secs(1));
+            self.wake.wake_after(Duration::from_secs(1));
         }
         let dropped_apk = ctx.input(|input| {
             input
@@ -3718,20 +3710,20 @@ impl eframe::App for App {
             self.queue_apk_request(path, "drop");
         }
         self.poll_launch();
-        self.start_next_launch(ctx);
+        self.start_next_launch();
         let (tasks, close_requests) = self.show_task_viewports(ctx);
-        self.handle_close_requests(ctx, close_requests);
+        self.handle_close_requests(close_requests);
         self.poll_close_outcomes();
-        self.apply_focus_handoff(ctx);
-        self.try_attach_pending(ctx, &tasks);
+        self.apply_focus_handoff();
+        self.try_attach_pending(&tasks);
         self.poll_icon_outcomes();
-        self.sync_resizes(ctx);
-        self.sync_focus(ctx);
+        self.sync_resizes();
+        self.sync_focus();
         if !self.close_pending.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(100));
+            self.wake.wake_after(Duration::from_millis(100));
         }
         if self.launch_pending.is_some() || !self.launch_queue.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(100));
+            self.wake.wake_after(Duration::from_millis(100));
         }
 
         self.launcher.image_check_running = self.image_check_running;
