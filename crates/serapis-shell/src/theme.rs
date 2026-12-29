@@ -14,6 +14,8 @@ use eframe::egui::{
     Margin, Painter, Pos2, Rect, Stroke, TextStyle, Vec2, Visuals,
 };
 
+use crate::palette;
+
 /// Roboto Regular (Apache-2.0, static TrueType, weight 400).
 pub const ROBOTO_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Roboto-Regular.ttf");
 /// Roboto Medium (Apache-2.0, static TrueType, weight 500).
@@ -39,8 +41,13 @@ pub const FAMILY_MEDIUM: &str = "Roboto Medium";
 /// Named family for emphasized bold-weight roles.
 pub const FAMILY_BOLD: &str = "Roboto Bold";
 
+#[cfg(test)]
 const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+const fn color(rgb: palette::Rgb) -> Color32 {
+    Color32::from_rgb(rgb.r, rgb.g, rgb.b)
 }
 
 /// M3-style colour roles used by the host UI.
@@ -71,59 +78,39 @@ pub struct Roles {
     pub on_error_container: Color32,
 }
 
+const fn to_egui_roles(roles: palette::Roles) -> Roles {
+    Roles {
+        primary: color(roles.primary),
+        on_primary: color(roles.on_primary),
+        primary_container: color(roles.primary_container),
+        on_primary_container: color(roles.on_primary_container),
+        secondary: color(roles.secondary),
+        on_secondary: color(roles.on_secondary),
+        secondary_container: color(roles.secondary_container),
+        on_secondary_container: color(roles.on_secondary_container),
+        surface: color(roles.surface),
+        on_surface: color(roles.on_surface),
+        on_surface_variant: color(roles.on_surface_variant),
+        surface_variant: color(roles.surface_variant),
+        surface_container_lowest: color(roles.surface_container_lowest),
+        surface_container_low: color(roles.surface_container_low),
+        surface_container: color(roles.surface_container),
+        surface_container_high: color(roles.surface_container_high),
+        surface_container_highest: color(roles.surface_container_highest),
+        outline: color(roles.outline),
+        outline_variant: color(roles.outline_variant),
+        error: color(roles.error),
+        on_error: color(roles.on_error),
+        error_container: color(roles.error_container),
+        on_error_container: color(roles.on_error_container),
+    }
+}
+
 /// Light scheme: Stitch emerald, mint, and soft mint paper.
-pub const LIGHT: Roles = Roles {
-    primary: rgb(0x006D3B),
-    on_primary: rgb(0xFFFFFF),
-    primary_container: rgb(0x8CF8B9),
-    on_primary_container: rgb(0x00210F),
-    secondary: rgb(0x2B6A48),
-    on_secondary: rgb(0xFFFFFF),
-    secondary_container: rgb(0xC9F2D7),
-    on_secondary_container: rgb(0x072113),
-    surface: rgb(0xF5FAF7),
-    on_surface: rgb(0x111A15),
-    on_surface_variant: rgb(0x3B4A42),
-    surface_variant: rgb(0xD3E2DA),
-    surface_container_lowest: rgb(0xFFFFFF),
-    surface_container_low: rgb(0xEFF6F2),
-    surface_container: rgb(0xE8F1EC),
-    surface_container_high: rgb(0xE0EBE5),
-    surface_container_highest: rgb(0xD7E4DD),
-    outline: rgb(0x55665D),
-    outline_variant: rgb(0xBCCAC2),
-    error: rgb(0xBA1A1A),
-    on_error: rgb(0xFFFFFF),
-    error_container: rgb(0xFFDAD6),
-    on_error_container: rgb(0x410002),
-};
+pub const LIGHT: Roles = to_egui_roles(palette::LIGHT);
 
 /// Dark scheme: Stitch mint on deep charcoal.
-pub const DARK: Roles = Roles {
-    primary: rgb(0x5DF2A5),
-    on_primary: rgb(0x00391C),
-    primary_container: rgb(0x064E2B),
-    on_primary_container: rgb(0x8CF8B9),
-    secondary: rgb(0x8CD7A8),
-    on_secondary: rgb(0x07381F),
-    secondary_container: rgb(0x144029),
-    on_secondary_container: rgb(0xC9F2D7),
-    surface: rgb(0x070B09),
-    on_surface: rgb(0xF0F6F2),
-    on_surface_variant: rgb(0xB4C5BC),
-    surface_variant: rgb(0x2B3B33),
-    surface_container_lowest: rgb(0x030504),
-    surface_container_low: rgb(0x0D1310),
-    surface_container: rgb(0x121A16),
-    surface_container_high: rgb(0x19241E),
-    surface_container_highest: rgb(0x223029),
-    outline: rgb(0x7A8E83),
-    outline_variant: rgb(0x2B3B33),
-    error: rgb(0xFFB4AB),
-    on_error: rgb(0x690005),
-    error_container: rgb(0x93000A),
-    on_error_container: rgb(0xFFDAD6),
-};
+pub const DARK: Roles = to_egui_roles(palette::DARK);
 
 /// Official Material 3 Expressive spring descriptor.
 ///
@@ -454,10 +441,12 @@ pub fn relative_luminance(color: Color32) -> f64 {
 
 /// WCAG contrast ratio between two opaque colours.
 pub fn contrast_ratio(a: Color32, b: Color32) -> f64 {
-    let a = relative_luminance(a);
-    let b = relative_luminance(b);
-    let (lighter, darker) = if a >= b { (a, b) } else { (b, a) };
-    (lighter + 0.05) / (darker + 0.05)
+    debug_assert_eq!(a.a(), 255, "contrast is only defined for opaque colours");
+    debug_assert_eq!(b.a(), 255, "contrast is only defined for opaque colours");
+    palette::contrast_ratio(
+        palette::Rgb::new(a.r(), a.g(), a.b()),
+        palette::Rgb::new(b.r(), b.g(), b.b()),
+    )
 }
 
 /// Apply an alpha fraction to an opaque role colour.
