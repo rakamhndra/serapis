@@ -5,6 +5,9 @@
     reason = "the WinUI 3 adapter lands in the next slice and will drive this controller"
 )]
 
+#[cfg(windows)]
+pub mod windows_adapter;
+
 /// Guest surface size the window maps onto. This is the `--gpu` window size
 /// (`displays=[[mode=windowed[720,1280]]]`), not the profile resolution: the `phone` profile is
 /// 1080x2400, and deriving the surface from the profile is part of the shell transport work.
