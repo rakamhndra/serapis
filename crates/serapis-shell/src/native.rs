@@ -5,12 +5,16 @@ mod imp {
     use std::io;
 
     use serapis_vmm_control::win32_window::{
-        AttachedWindow, OwnedIcon, activate_window as win32_activate_window, attach_window,
-        client_rect, create_task_window as win32_create_task_window,
-        destroy_task_window as win32_destroy_task_window, find_unique_by_title,
+        AttachedWindow, OwnedIcon, activate_window as win32_activate_window,
+        allow_window_close as win32_allow_window_close, attach_window, client_rect,
+        create_task_window as win32_create_task_window,
+        destroy_task_window as win32_destroy_task_window,
+        disable_close_button as win32_disable_close_button, find_unique_by_title,
         focus_child as win32_focus_child, foreground_window as win32_foreground_window,
         guest_windows_by_area, hide_window as win32_hide_window, move_window,
-        set_app_user_model_id as win32_set_app_id, set_window_icon as win32_set_window_icon,
+        prevent_window_close as win32_prevent_window_close,
+        set_app_user_model_id as win32_set_app_id, set_foreground as win32_set_foreground,
+        set_window_icon as win32_set_window_icon, show_window as win32_show_window,
         take_task_window_close_requests as win32_take_task_window_close_requests,
         task_app_user_model_id, windows_for_process, windows_with_class_prefix,
     };
@@ -86,6 +90,26 @@ mod imp {
 
     pub fn hide_window(guest: isize) -> io::Result<()> {
         win32_hide_window(guest)
+    }
+
+    pub fn show_window(handle: isize) -> io::Result<()> {
+        win32_show_window(handle)
+    }
+
+    pub fn set_foreground(handle: isize) -> io::Result<bool> {
+        win32_set_foreground(handle)
+    }
+
+    pub fn disable_close_button(handle: isize) -> io::Result<()> {
+        win32_disable_close_button(handle)
+    }
+
+    pub fn prevent_window_close(handle: isize) -> io::Result<()> {
+        win32_prevent_window_close(handle)
+    }
+
+    pub fn allow_window_close(handle: isize) -> io::Result<()> {
+        win32_allow_window_close(handle)
     }
 
     pub fn attach(title: &str, guest: isize) -> io::Result<Attachment> {
@@ -215,6 +239,41 @@ mod imp {
         ))
     }
 
+    pub fn show_window(_handle: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window showing is implemented for Windows only",
+        ))
+    }
+
+    pub fn set_foreground(_handle: isize) -> io::Result<bool> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window focus is implemented for Windows only",
+        ))
+    }
+
+    pub fn disable_close_button(_handle: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window frame styles are implemented for Windows only",
+        ))
+    }
+
+    pub fn prevent_window_close(_handle: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window close guards are implemented for Windows only",
+        ))
+    }
+
+    pub fn allow_window_close(_handle: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window close guards are implemented for Windows only",
+        ))
+    }
+
     pub fn attach(_title: &str, _guest: isize) -> io::Result<Attachment> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -242,8 +301,9 @@ mod imp {
 }
 
 pub use imp::{
-    Attachment, IconHandle, activate_window, attach, clear_window_icon, client_size,
-    create_task_window, destroy_task_window, focus_child, foreground_window, guest_windows,
-    hide_window, resize_child, set_app_user_model_id, set_launcher_app_user_model_id,
-    set_window_icon, take_task_window_close_requests,
+    Attachment, IconHandle, activate_window, allow_window_close, attach, clear_window_icon,
+    client_size, create_task_window, destroy_task_window, disable_close_button, focus_child,
+    foreground_window, guest_windows, hide_window, prevent_window_close, resize_child,
+    set_app_user_model_id, set_foreground, set_launcher_app_user_model_id, set_window_icon,
+    show_window, take_task_window_close_requests,
 };

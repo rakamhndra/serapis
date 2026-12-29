@@ -1,10 +1,5 @@
 //! The one host window: the guest surface plus pointer mapping.
 
-#![expect(
-    dead_code,
-    reason = "the WinUI 3 adapter lands in the next slice and will drive this controller"
-)]
-
 #[cfg(windows)]
 pub mod windows_adapter;
 

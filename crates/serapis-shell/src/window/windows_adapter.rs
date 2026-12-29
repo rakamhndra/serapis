@@ -1,6 +1,6 @@
 //! WinUI 3 host adapter for the launcher controller.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -45,6 +45,10 @@ impl AtomicWake {
     pub fn wake_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.flag)
     }
+
+    pub fn take(&self) -> bool {
+        self.flag.swap(false, Ordering::Relaxed)
+    }
 }
 
 impl Default for AtomicWake {
@@ -66,11 +70,48 @@ impl crate::wake::WakeSink for AtomicWake {
 type SharedShell = Rc<RefCell<App>>;
 
 #[derive(Clone)]
-struct ShellHandle(SharedShell);
+struct ShellHandle {
+    app: SharedShell,
+    window: Rc<Cell<isize>>,
+    ui_wake: AtomicWake,
+}
+
+impl ShellHandle {
+    fn new(app: App, ui_wake: AtomicWake) -> Self {
+        Self {
+            app: Rc::new(RefCell::new(app)),
+            window: Rc::new(Cell::new(0)),
+            ui_wake,
+        }
+    }
+}
 
 impl PartialEq for ShellHandle {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.app, &other.app)
+    }
+}
+
+fn restore_launcher_window(handle: isize) {
+    if handle == 0 {
+        return;
+    }
+    if let Err(error) = crate::native::show_window(handle) {
+        crate::shell_log!("cannot show launcher window: {error}");
+    }
+    match crate::native::set_foreground(handle) {
+        Ok(true) => {}
+        Ok(false) => crate::shell_log!("launcher foreground request was refused"),
+        Err(error) => crate::shell_log!("cannot focus launcher window: {error}"),
+    }
+}
+
+fn hide_launcher_window(handle: isize) {
+    if handle == 0 {
+        return;
+    }
+    if let Err(error) = crate::native::hide_window(handle) {
+        crate::shell_log!("cannot hide launcher window: {error}");
     }
 }
 
@@ -93,9 +134,9 @@ fn ensure_icon(data_dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// Run the WinUI 3 application until every window and the tray icon close.
-pub fn run(app: App, _ui_wake: AtomicWake) -> Result<(), String> {
+pub fn run(app: App, ui_wake: AtomicWake) -> Result<(), String> {
     let icon_path = ensure_icon(&app.data_dir)?;
-    let shell = ShellHandle(Rc::new(RefCell::new(app)));
+    let shell = ShellHandle::new(app, ui_wake);
     let input = ShellAppInput {
         shell,
         icon_path: icon_path.to_string_lossy().into_owned(),
@@ -128,12 +169,26 @@ impl Application for ShellApplication {
 
     fn update(&mut self, message: AppMessage, context: &ApplicationContext<Self>) {
         match message {
-            AppMessage::OpenLauncher => context.show_window("main"),
+            AppMessage::OpenLauncher => {
+                restore_launcher_window(self.shell.window.get());
+                context.show_window("main");
+            }
             AppMessage::Menu(key) => match key.as_str() {
-                Some("open") => context.show_window("main"),
+                Some("open") => {
+                    restore_launcher_window(self.shell.window.get());
+                    context.show_window("main");
+                }
                 Some("start") => dispatch_intent(&self.shell, LauncherIntent::Start),
                 Some("stop") => dispatch_intent(&self.shell, LauncherIntent::Stop),
-                Some("quit") => context.exit(),
+                Some("quit") => {
+                    let handle = self.shell.window.get();
+                    if handle != 0
+                        && let Err(error) = crate::native::allow_window_close(handle)
+                    {
+                        crate::shell_log!("cannot allow launcher close: {error}");
+                    }
+                    context.exit();
+                }
                 _ => {}
             },
         }
@@ -254,12 +309,13 @@ fn hint_text(target: &str) -> &'static str {
         "diagnostics" => "Collects logs and config",
         "data_folder" => "Opens the data folder",
         "delete_image" => "Removes the AOSP image files",
+        "hide" => "Hides to the tray",
         _ => "",
     }
 }
 
 fn dispatch_intent(shell: &ShellHandle, intent: LauncherIntent) {
-    let mut app = shell.0.borrow_mut();
+    let mut app = shell.app.borrow_mut();
     if let Some(effect) = app.handle_launcher_intent(intent) {
         match effect {
             LauncherUiEffect::ApplyTheme => {}
@@ -320,6 +376,8 @@ enum Message {
     DeleteStart,
     DeleteCancel,
     DismissError,
+    WindowReady(isize),
+    HideWindow,
     Drop(DroppedData),
     HintEnter(&'static str),
     HintLeave,
@@ -337,13 +395,15 @@ struct Launcher {
     hint_target: Option<&'static str>,
     hint_visible: Option<&'static str>,
     hint_timer: Option<ComponentTimer>,
+    error_open: bool,
+    shown_error: Option<ErrorDialog>,
     epoch: Instant,
 }
 
 impl Launcher {
     fn refresh(&mut self, shell: &ShellHandle) {
         let snapshot = {
-            let app = shell.0.borrow();
+            let app = shell.app.borrow();
             Snapshot::from_controller(&app)
         };
         self.apply_snapshot(snapshot);
@@ -357,6 +417,16 @@ impl Launcher {
         if self.was_setup_active && !snapshot.setup_active {
             self.tab = LauncherTab::Home;
         }
+        let dialog = snapshot.error_dialog.clone();
+        if dialog != self.shown_error {
+            if dialog.is_some() {
+                self.error_open = true;
+            }
+            self.shown_error = dialog;
+        }
+        if self.shown_error.is_none() {
+            self.error_open = false;
+        }
         self.was_setup_active = snapshot.setup_active;
         self.snapshot = snapshot;
     }
@@ -366,7 +436,7 @@ impl Launcher {
             .severity(InfoBarSeverity::Error)
             .title(dialog.title.clone())
             .message(dialog.message.clone())
-            .is_open(true)
+            .is_open(self.error_open && self.snapshot.error_dialog.is_some())
             .is_closable(true)
             .on_closed(context.callback(|()| Message::DismissError))
             .into()
@@ -817,12 +887,17 @@ impl Component for Launcher {
 
     fn create(input: &ShellHandle, context: &ComponentContext<Self>) -> Self {
         let snapshot = {
-            let app = input.0.borrow();
+            let app = input.app.borrow();
             Snapshot::from_controller(&app)
         };
         let setup_choice = snapshot.setup_choice;
         let was_setup_active = snapshot.setup_active;
+        let shown_error = snapshot.error_dialog.clone();
+        let error_open = shown_error.is_some();
         let timer = Some(context.set_timeout(TICK_INTERVAL, Message::Tick));
+        if !context.run_window(|window| Message::WindowReady(window.as_raw() as isize)) {
+            crate::shell_log!("launcher window capture was not staged");
+        }
         Self {
             snapshot,
             tab: LauncherTab::Home,
@@ -834,6 +909,8 @@ impl Component for Launcher {
             hint_target: None,
             hint_visible: None,
             hint_timer: None,
+            error_open,
+            shown_error,
             epoch: Instant::now(),
         }
     }
@@ -841,19 +918,39 @@ impl Component for Launcher {
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         match message {
             Message::Tick => {
-                let snapshot = {
-                    let mut app = context.input().0.borrow_mut();
+                let _ = context.input().ui_wake.take();
+                let (snapshot, effects) = {
+                    let mut app = context.input().app.borrow_mut();
                     let effects = app.tick(None);
-                    for effect in effects {
-                        match effect {
-                            IpcUiEffect::ShowLauncher => {}
+                    let snapshot = Snapshot::from_controller(&app);
+                    (snapshot, effects)
+                };
+                for effect in effects {
+                    match effect {
+                        IpcUiEffect::ShowLauncher => {
+                            restore_launcher_window(context.input().window.get());
+                            let _ = context.activate_window();
                         }
                     }
-                    Snapshot::from_controller(&app)
-                };
+                }
+                if context.input().window.get() == 0
+                    && !context.run_window(|window| Message::WindowReady(window.as_raw() as isize))
+                {
+                    crate::shell_log!("launcher window capture was not staged");
+                }
                 self.apply_snapshot(snapshot);
                 self.timer = Some(context.set_timeout(TICK_INTERVAL, Message::Tick));
             }
+            Message::WindowReady(handle) => {
+                context.input().window.set(handle);
+                if let Err(error) = crate::native::disable_close_button(handle) {
+                    crate::shell_log!("cannot disable launcher close button: {error}");
+                }
+                if let Err(error) = crate::native::prevent_window_close(handle) {
+                    crate::shell_log!("cannot guard launcher window close: {error}");
+                }
+            }
+            Message::HideWindow => hide_launcher_window(context.input().window.get()),
             Message::Tab(tab) => {
                 self.tab = tab;
                 self.delete_confirm = false;
@@ -879,7 +976,7 @@ impl Component for Launcher {
             Message::ApkPicked(Some(path)) => {
                 if is_apk_path(&path) {
                     {
-                        let mut app = context.input().0.borrow_mut();
+                        let mut app = context.input().app.borrow_mut();
                         app.launcher.install_path = path.display().to_string();
                         app.wake.wake();
                     }
@@ -892,7 +989,7 @@ impl Component for Launcher {
             Message::PickerFailed(error) => {
                 crate::shell_log!("APK picker failed: {error}");
                 {
-                    let mut app = context.input().0.borrow_mut();
+                    let mut app = context.input().app.borrow_mut();
                     app.report_error("Picker failed", error);
                 }
                 self.refresh(context.input());
@@ -900,11 +997,11 @@ impl Component for Launcher {
             Message::DeleteStart => self.delete_confirm = true,
             Message::DeleteCancel => self.delete_confirm = false,
             Message::DismissError => {
+                self.error_open = false;
                 {
-                    let mut app = context.input().0.borrow_mut();
+                    let mut app = context.input().app.borrow_mut();
                     app.launcher.dismiss_error_dialog();
                 }
-                self.refresh(context.input());
             }
             Message::Drop(data) => {
                 if let DroppedData::StorageItems(items) = data
@@ -913,7 +1010,11 @@ impl Component for Launcher {
                         .map(|item| PathBuf::from(item.path))
                         .find(|path| is_apk_path(path))
                 {
-                    dispatch_intent(context.input(), LauncherIntent::InstallApk(path));
+                    {
+                        let mut app = context.input().app.borrow_mut();
+                        app.queue_apk_request(path, "drop");
+                        app.wake.wake();
+                    }
                     self.refresh(context.input());
                 }
             }
@@ -947,6 +1048,7 @@ impl Component for Launcher {
     }
 
     fn view(&self, _input: &ShellHandle, context: &mut ViewContext<Self>) -> View {
+        context.window_title(crate::launcher::LAUNCHER_WINDOW_TITLE);
         context.window_visuals(
             WindowVisuals::new()
                 .theme(WindowTheme::Dark)
@@ -980,11 +1082,26 @@ impl Component for Launcher {
             .text(self.hint_visible.map(hint_text).unwrap_or(""))
             .height(20.0)
             .foreground(MUTED)
-            .text_wrapping(TextWrapping::Wrap);
+            .text_wrapping(TextWrapping::Wrap)
+            .vertical_alignment(VerticalAlignment::Center);
+        let footer = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                hint_line,
+                hinted_at(
+                    context,
+                    "hide",
+                    1,
+                    Button::new()
+                        .content("Hide")
+                        .on_click(context.callback(|()| Message::HideWindow)),
+                ),
+            ));
         let layout = Grid::new()
             .rows([GridLength::STAR, GridLength::Auto])
             .row_spacing(8.0)
-            .children((body.grid_row(0), hint_line.grid_row(1)));
+            .children((body.grid_row(0), footer.grid_row(1)));
         Border::new()
             .background(SURFACE)
             .padding(Thickness::uniform(16.0))
@@ -994,7 +1111,7 @@ impl Component for Launcher {
                 ),
             )
             .on_drop(context.callback(Message::Drop))
-            .content(context.window_frame(crate::launcher::LAUNCHER_WINDOW_TITLE, layout))
+            .content(layout)
             .into()
     }
 }

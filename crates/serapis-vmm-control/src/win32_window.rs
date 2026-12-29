@@ -79,8 +79,8 @@ const GW_HWNDPREV: u32 = 3;
 const SW_HIDE: i32 = 0;
 /// `SW_SHOW`: show the window and activate it.
 const SW_SHOW: i32 = 5;
-/// `SW_SHOWNA`: show the window without changing foreground activation.
-const SW_SHOWNA: i32 = 8;
+/// `SW_SHOWNOACTIVATE`: show or restore the window without changing foreground activation.
+const SW_SHOWNOACTIVATE: i32 = 4;
 /// `WS_OVERLAPPEDWINDOW`: caption, sizing border, system menu, minimize and maximize buttons.
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 /// `CW_USEDEFAULT`: let Windows pick the initial position.
@@ -89,6 +89,10 @@ const CW_USEDEFAULT: i32 = i32::MIN;
 const WM_CLOSE: Uint = 0x0010;
 /// `WM_GETMINMAXINFO`: the system asks for the window's sizing constraints.
 const WM_GETMINMAXINFO: Uint = 0x0024;
+/// `WM_NCDESTROY`: the window has been destroyed and the guard can be removed.
+const WM_NCDESTROY: Uint = 0x0082;
+/// `GWLP_WNDPROC`: the window procedure slot.
+const GWLP_WNDPROC: i32 = -4;
 /// The system arrow cursor resource id.
 const IDC_ARROW: usize = 32512;
 /// `COLOR_WINDOW` background brush index.
@@ -161,6 +165,15 @@ unsafe extern "system" {
     fn GetWindow(window: Handle, command: Uint) -> Handle;
     fn GetWindowLongW(window: Handle, index: i32) -> Long;
     fn SetWindowLongW(window: Handle, index: i32, value: Long) -> Long;
+    fn GetWindowLongPtrW(window: Handle, index: i32) -> isize;
+    fn SetWindowLongPtrW(window: Handle, index: i32, value: isize) -> isize;
+    fn CallWindowProcW(
+        previous: isize,
+        window: Handle,
+        message: Uint,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
     fn SetWindowPos(
         window: Handle,
         insert_after: Handle,
@@ -309,7 +322,7 @@ pub fn hide_window(handle: isize) -> io::Result<()> {
     Ok(())
 }
 
-/// Shows a live window without changing foreground activation.
+/// Shows a live window, restoring it if minimized, without changing foreground activation.
 ///
 /// `ShowWindow` returns the previous visibility state rather than a success code, so this checks
 /// the handle names a live window first and treats the visibility change itself as infallible.
@@ -318,7 +331,7 @@ pub fn show_window(handle: isize) -> io::Result<()> {
     // SAFETY: `handle` passed `IsWindow` just above, and `ShowWindow` only changes its visibility
     // state; it does not dereference or retain the Rust-side token.
     unsafe {
-        ShowWindow(handle as Handle, SW_SHOWNA);
+        ShowWindow(handle as Handle, SW_SHOWNOACTIVATE);
     }
     Ok(())
 }
@@ -872,6 +885,145 @@ pub fn set_style_bits(handle: isize, style: u32, ex_style: u32) -> io::Result<()
                  window may still carry the new style"
             ),
         ));
+    }
+    Ok(())
+}
+
+struct CloseGuard {
+    window: isize,
+    previous: isize,
+    allow: bool,
+}
+
+static CLOSE_GUARDS: OnceLock<Mutex<Vec<CloseGuard>>> = OnceLock::new();
+
+fn close_guards() -> &'static Mutex<Vec<CloseGuard>> {
+    CLOSE_GUARDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn close_guard_for(handle: isize) -> Option<(isize, bool)> {
+    let guards = match close_guards().lock() {
+        Ok(guards) => guards,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guards
+        .iter()
+        .find(|guard| guard.window == handle)
+        .map(|guard| (guard.previous, guard.allow))
+}
+
+fn remove_close_guard(handle: isize) {
+    let mut guards = match close_guards().lock() {
+        Ok(guards) => guards,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guards.retain(|guard| guard.window != handle);
+}
+
+/// Ignores `WM_CLOSE` for `handle` until [`allow_window_close`] is called.
+///
+/// This prevents Alt+F4 and taskbar close requests from destroying a window whose component drives
+/// a tray-resident pump; the shell still closes it cleanly through the application exit path.
+pub fn prevent_window_close(handle: isize) -> io::Result<()> {
+    require_window(handle)?;
+    {
+        let guards = match close_guards().lock() {
+            Ok(guards) => guards,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guards.iter().any(|guard| guard.window == handle) {
+            return Ok(());
+        }
+    }
+    // SAFETY: `handle` names a live window; the call only reads its procedure pointer.
+    let previous = unsafe { GetWindowLongPtrW(handle as Handle, GWLP_WNDPROC) };
+    if previous == 0 {
+        return Err(win32_failure("GetWindowLongPtrW"));
+    }
+    // SAFETY: `handle` names a live window and `close_guard_proc` is a valid WNDPROC that forwards
+    // every message except a disallowed `WM_CLOSE` to the previous procedure.
+    let replaced = unsafe {
+        SetWindowLongPtrW(
+            handle as Handle,
+            GWLP_WNDPROC,
+            close_guard_proc as *const () as usize as isize,
+        )
+    };
+    if replaced == 0 {
+        return Err(win32_failure("SetWindowLongPtrW"));
+    }
+    let mut guards = match close_guards().lock() {
+        Ok(guards) => guards,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guards.push(CloseGuard {
+        window: handle,
+        previous,
+        allow: false,
+    });
+    Ok(())
+}
+
+/// Lets a window guarded by [`prevent_window_close`] process `WM_CLOSE` again.
+pub fn allow_window_close(handle: isize) -> io::Result<()> {
+    let mut guards = match close_guards().lock() {
+        Ok(guards) => guards,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    match guards.iter_mut().find(|guard| guard.window == handle) {
+        Some(guard) => {
+            guard.allow = true;
+            Ok(())
+        }
+        None => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the window has no close guard",
+        )),
+    }
+}
+
+unsafe extern "system" fn close_guard_proc(
+    window: Handle,
+    message: Uint,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    let handle = window as isize;
+    let guard = close_guard_for(handle);
+    if message == WM_NCDESTROY {
+        remove_close_guard(handle);
+    }
+    if message == WM_CLOSE && !guard.is_some_and(|(_, allow)| allow) {
+        return 0;
+    }
+    match guard {
+        Some((previous, _)) => {
+            // SAFETY: `previous` was the window procedure replaced by `prevent_window_close`, and
+            // all arguments are the system-supplied values forwarded unchanged.
+            unsafe { CallWindowProcW(previous, window, message, wparam, lparam) }
+        }
+        None => {
+            // SAFETY: `DefWindowProcW` is the default handler and all arguments come from the
+            // system unchanged.
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
+    }
+}
+
+/// Clears `WS_SYSMENU` so the window has no system menu or close button.
+///
+/// The window keeps its caption, sizing bits and frame style; the non-client frame is refreshed so
+/// the removed close button disappears immediately. If the refresh fails, the previous style is
+/// restored before the error is returned.
+pub fn disable_close_button(handle: isize) -> io::Result<()> {
+    let (style, ex_style) = style_bits(handle)?;
+    if style & WS_SYSMENU == 0 {
+        return Ok(());
+    }
+    set_style_bits(handle, style & !WS_SYSMENU, ex_style)?;
+    if let Err(error) = refresh_frame(handle) {
+        let rollback = set_style_bits(handle, style, ex_style);
+        return Err(with_rollback(error, "style rollback", rollback));
     }
     Ok(())
 }
@@ -1951,6 +2103,8 @@ pub fn set_window_icon(
 mod tests {
     use super::*;
 
+    static CLOSE_QUEUE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     fn window(handle: isize, visible: bool, width: i32, height: i32) -> WindowInfo {
         WindowInfo {
             handle,
@@ -2199,11 +2353,96 @@ mod tests {
     }
 
     #[test]
+    fn disable_close_button_clears_system_menu_and_keeps_other_style_bits() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        assert!(disable_close_button(0).is_err());
+        let title = format!(
+            "Serapis close-button test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 320, 480).expect("create host window");
+        let _guard = TaskWindowGuard(handle);
+        let (before, ex_before) = style_bits(handle).expect("style bits");
+        assert_ne!(before & WS_SYSMENU, 0);
+        disable_close_button(handle).expect("disable close button");
+        let (after, ex_after) = style_bits(handle).expect("style bits after change");
+        assert_eq!(after & WS_SYSMENU, 0);
+        assert_eq!(after & !WS_SYSMENU, before & !WS_SYSMENU);
+        assert_eq!(ex_after, ex_before);
+        disable_close_button(handle).expect("second call is a no-op");
+    }
+
+    #[test]
+    fn close_guard_swallows_close_until_the_window_is_allowed_to_close() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        let _serial = CLOSE_QUEUE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(prevent_window_close(0).is_err());
+        assert!(allow_window_close(0).is_err());
+        let title = format!(
+            "Serapis close-guard test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 320, 480).expect("create host window");
+        let _guard = TaskWindowGuard(handle);
+        let _ = take_task_window_close_requests();
+        prevent_window_close(handle).expect("install close guard");
+        // SAFETY: `handle` is live and `WM_CLOSE` carries no pointer arguments.
+        unsafe {
+            SendMessageW(handle as Handle, WM_CLOSE, 0, 0);
+        }
+        assert!(
+            is_window(handle),
+            "guarded WM_CLOSE must not close the window"
+        );
+        assert!(
+            !take_task_window_close_requests().contains(&handle),
+            "guarded WM_CLOSE must not reach the task window procedure"
+        );
+        allow_window_close(handle).expect("allow close");
+        // SAFETY: `handle` is still live and `WM_CLOSE` carries no pointer arguments.
+        unsafe {
+            SendMessageW(handle as Handle, WM_CLOSE, 0, 0);
+        }
+        assert!(is_window(handle));
+        assert!(
+            take_task_window_close_requests().contains(&handle),
+            "allowed WM_CLOSE must reach the previous window procedure"
+        );
+    }
+
+    #[test]
     fn task_window_close_is_queued_and_destroy_clears_a_live_window() {
         use std::sync::atomic::{AtomicU32, Ordering};
 
         static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
 
+        let _serial = CLOSE_QUEUE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         struct TaskWindowGuard(isize);
         impl Drop for TaskWindowGuard {
             fn drop(&mut self) {
