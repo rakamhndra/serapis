@@ -27,6 +27,7 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::io;
+use std::sync::{Mutex, OnceLock};
 
 /// A Win32 `HWND`. Opaque: this module never dereferences it.
 pub type Handle = *mut c_void;
@@ -76,8 +77,25 @@ const GA_PARENT: u32 = 1;
 const GW_HWNDPREV: u32 = 3;
 /// `SW_HIDE`: hide the window without destroying it.
 const SW_HIDE: i32 = 0;
+/// `SW_SHOW`: show the window and activate it.
+const SW_SHOW: i32 = 5;
 /// `SW_SHOWNA`: show the window without changing foreground activation.
 const SW_SHOWNA: i32 = 8;
+/// `WS_OVERLAPPEDWINDOW`: caption, sizing border, system menu, minimize and maximize buttons.
+const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+/// `CW_USEDEFAULT`: let Windows pick the initial position.
+const CW_USEDEFAULT: i32 = i32::MIN;
+/// `WM_CLOSE`: the user asked to close the window.
+const WM_CLOSE: Uint = 0x0010;
+/// `WM_GETMINMAXINFO`: the system asks for the window's sizing constraints.
+const WM_GETMINMAXINFO: Uint = 0x0024;
+/// The system arrow cursor resource id.
+const IDC_ARROW: usize = 32512;
+/// `COLOR_WINDOW` background brush index.
+const COLOR_WINDOW: usize = 5;
+const TASK_WINDOW_CLASS_NAME: &str = "SerapisTaskWindow";
+const TASK_WINDOW_MIN_WIDTH: i32 = 320;
+const TASK_WINDOW_MIN_HEIGHT: i32 = 480;
 
 /// A point in physical pixels.
 #[repr(C)]
@@ -97,6 +115,31 @@ struct NativeRect {
     top: i32,
     right: i32,
     bottom: i32,
+}
+
+#[repr(C)]
+struct WndClassExW {
+    size: Uint,
+    style: Uint,
+    wnd_proc: unsafe extern "system" fn(Handle, Uint, usize, isize) -> isize,
+    class_extra: i32,
+    window_extra: i32,
+    instance: Handle,
+    icon: Handle,
+    cursor: Handle,
+    background: Handle,
+    menu_name: *const u16,
+    class_name: *const u16,
+    small_icon: Handle,
+}
+
+#[repr(C)]
+struct MinMaxInfo {
+    _reserved: Point,
+    _max_size: Point,
+    _max_position: Point,
+    min_track_size: Point,
+    _max_track_size: Point,
 }
 
 #[link(name = "user32")]
@@ -132,6 +175,27 @@ unsafe extern "system" {
     fn AttachThreadInput(attach: Dword, attach_to: Dword, do_attach: Bool) -> Bool;
     fn SetFocus(window: Handle) -> Handle;
     fn ShowWindow(window: Handle, command: i32) -> Bool;
+    fn RegisterClassExW(class: *const WndClassExW) -> u16;
+    fn CreateWindowExW(
+        ex_style: Dword,
+        class_name: *const u16,
+        window_name: *const u16,
+        style: Dword,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        parent: Handle,
+        menu: Handle,
+        instance: Handle,
+        param: *mut c_void,
+    ) -> Handle;
+    fn DestroyWindow(window: Handle) -> Bool;
+    fn DefWindowProcW(window: Handle, message: Uint, wparam: usize, lparam: isize) -> isize;
+    fn UpdateWindow(window: Handle) -> Bool;
+    fn AdjustWindowRectEx(rect: *mut NativeRect, style: Dword, menu: Bool, ex_style: Dword)
+    -> Bool;
+    fn LoadCursorW(instance: Handle, name: *const u16) -> Handle;
 }
 
 #[link(name = "kernel32")]
@@ -139,6 +203,7 @@ unsafe extern "system" {
     fn GetLastError() -> Dword;
     fn SetLastError(error: Dword);
     fn GetCurrentThreadId() -> Dword;
+    fn GetModuleHandleW(module_name: *const u16) -> Handle;
 }
 
 /// A window rectangle in physical pixels.
@@ -1088,6 +1153,197 @@ unsafe extern "system" {
     fn ReleaseDC(window: Handle, dc: Handle) -> i32;
 }
 
+static TASK_WINDOW_CLASS: OnceLock<Result<u16, String>> = OnceLock::new();
+static CLOSE_REQUESTS: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+
+fn wide_string(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn module_handle() -> io::Result<Handle> {
+    // SAFETY: a null module name asks for this process's executable module and the call takes no
+    // other pointers.
+    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    if instance.is_null() {
+        Err(win32_failure("GetModuleHandleW"))
+    } else {
+        Ok(instance)
+    }
+}
+
+fn push_close_request(handle: isize) {
+    let queue = CLOSE_REQUESTS.get_or_init(|| Mutex::new(Vec::new()));
+    match queue.lock() {
+        Ok(mut queue) => queue.push(handle),
+        Err(poisoned) => poisoned.into_inner().push(handle),
+    }
+}
+
+/// Keeps the host window alive until the user closes it through the shell controller.
+///
+/// `WM_CLOSE` is intercepted and queued instead of letting `DefWindowProcW` destroy the window:
+/// the controller owns the close handshake with the guest task and destroys the window itself.
+unsafe extern "system" fn task_window_proc(
+    window: Handle,
+    message: Uint,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    if message == WM_CLOSE {
+        push_close_request(window as isize);
+        return 0;
+    }
+    if message == WM_GETMINMAXINFO && lparam != 0 {
+        // SAFETY: for `WM_GETMINMAXINFO` the system passes a writable `MINMAXINFO` in `lparam`
+        // for the duration of this call.
+        let info = unsafe { &mut *(lparam as *mut MinMaxInfo) };
+        // SAFETY: `window` is the window this message is for; the call only reads its DPI and
+        // reports 0 when the window is no longer valid.
+        let dpi = unsafe { GetDpiForWindow(window) };
+        let dpi = i64::from(dpi.max(96));
+        let min_width = i64::from(TASK_WINDOW_MIN_WIDTH) * dpi / 96;
+        let min_height = i64::from(TASK_WINDOW_MIN_HEIGHT) * dpi / 96;
+        info.min_track_size = Point {
+            x: i32::try_from(min_width).unwrap_or(i32::MAX),
+            y: i32::try_from(min_height).unwrap_or(i32::MAX),
+        };
+        return 0;
+    }
+    // SAFETY: `DefWindowProcW` is the default handler for messages this procedure does not
+    // handle; all arguments come from the system unchanged.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+fn register_task_window_class() -> Result<u16, String> {
+    let instance = module_handle().map_err(|error| error.to_string())?;
+    let class_name = wide_string(TASK_WINDOW_CLASS_NAME);
+    // SAFETY: a null instance with an integer resource id names a system cursor; the call does
+    // not retain the pointer.
+    let cursor = unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW as *const u16) };
+    let size = u32::try_from(std::mem::size_of::<WndClassExW>())
+        .map_err(|_| "WNDCLASSEXW is too large".to_owned())?;
+    let class = WndClassExW {
+        size,
+        style: 0,
+        wnd_proc: task_window_proc,
+        class_extra: 0,
+        window_extra: 0,
+        instance,
+        icon: std::ptr::null_mut(),
+        cursor,
+        background: (COLOR_WINDOW + 1) as Handle,
+        menu_name: std::ptr::null(),
+        class_name: class_name.as_ptr(),
+        small_icon: std::ptr::null_mut(),
+    };
+    // SAFETY: `class` is a fully initialized `WNDCLASSEXW` whose size matches its layout, and
+    // `RegisterClassExW` copies the class name rather than retaining the pointer.
+    let atom = unsafe { RegisterClassExW(&class) };
+    if atom == 0 {
+        return Err(win32_failure("RegisterClassExW").to_string());
+    }
+    Ok(atom)
+}
+
+fn task_window_class_atom() -> io::Result<u16> {
+    match TASK_WINDOW_CLASS.get_or_init(register_task_window_class) {
+        Ok(atom) => Ok(*atom),
+        Err(message) => Err(io::Error::other(message.clone())),
+    }
+}
+
+/// Creates a visible top-level host window for one guest task.
+///
+/// The window uses the once-registered `SerapisTaskWindow` class and an overlapped frame; `width`
+/// and `height` are the requested client size and the outer size is grown by
+/// `AdjustWindowRectEx`. `WM_CLOSE` is queued for [`take_task_window_close_requests`] instead of
+/// destroying the window, so the shell controller decides when it is torn down.
+pub fn create_task_window(title: &str, width: i32, height: i32) -> io::Result<isize> {
+    if width <= 0 || height <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the task window size must be positive",
+        ));
+    }
+    let class_atom = task_window_class_atom()?;
+    let instance = module_handle()?;
+    let title = wide_string(title);
+    let mut rect = NativeRect {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    // SAFETY: `rect` is a valid in/out rectangle and the style arguments are plain constants.
+    if unsafe { AdjustWindowRectEx(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0) } == 0 {
+        return Err(win32_failure("AdjustWindowRectEx"));
+    }
+    let outer_width = rect.right.saturating_sub(rect.left).max(width);
+    let outer_height = rect.bottom.saturating_sub(rect.top).max(height);
+    // SAFETY: `class_atom` is a class registered by this module, `title` is a null-terminated
+    // wide string that outlives the call, `instance` is this process's module handle, and the
+    // remaining handles are intentionally null.
+    let window = unsafe {
+        CreateWindowExW(
+            0,
+            class_atom as usize as *const u16,
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            outer_width,
+            outer_height,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null_mut(),
+        )
+    };
+    if window.is_null() {
+        return Err(win32_failure("CreateWindowExW"));
+    }
+    // SAFETY: `window` is a live window just created by this thread; `ShowWindow` only changes
+    // visibility and `UpdateWindow` only repaints its client area.
+    unsafe {
+        ShowWindow(window, SW_SHOW);
+        if UpdateWindow(window) == 0 {
+            let error = win32_failure("UpdateWindow");
+            let _ = DestroyWindow(window);
+            return Err(error);
+        }
+    }
+    Ok(window as isize)
+}
+
+/// Destroys a live task host window.
+///
+/// Fails closed on a stale or invalid handle (`NotFound` from the pre-check) and removes any
+/// queued close request for the destroyed handle.
+pub fn destroy_task_window(handle: isize) -> io::Result<()> {
+    require_window(handle)?;
+    // SAFETY: `handle` passed `IsWindow` just above; `DestroyWindow` only acts on this process's
+    // window and does not retain the Rust-side token.
+    if unsafe { DestroyWindow(handle as Handle) } == 0 {
+        return Err(win32_failure("DestroyWindow"));
+    }
+    if let Some(queue) = CLOSE_REQUESTS.get() {
+        match queue.lock() {
+            Ok(mut queue) => queue.retain(|queued| *queued != handle),
+            Err(poisoned) => poisoned.into_inner().retain(|queued| *queued != handle),
+        }
+    }
+    Ok(())
+}
+
+/// Drains the task host window close requests queued by `WM_CLOSE`.
+pub fn take_task_window_close_requests() -> Vec<isize> {
+    let queue = CLOSE_REQUESTS.get_or_init(|| Mutex::new(Vec::new()));
+    match queue.lock() {
+        Ok(mut queue) => std::mem::take(&mut *queue),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    }
+}
+
 #[link(name = "gdi32")]
 unsafe extern "system" {
     fn CreateDIBSection(
@@ -1940,5 +2196,59 @@ mod tests {
         assert_eq!(std::mem::size_of::<BitmapV5Header>(), 124);
         assert_eq!(std::mem::offset_of!(BitmapV5Header, red_mask), 40);
         assert_eq!(std::mem::offset_of!(IconInfo, color_bitmap), 24);
+    }
+
+    #[test]
+    fn task_window_close_is_queued_and_destroy_clears_a_live_window() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        let title = format!(
+            "Serapis task window test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 536, 960).expect("create host window");
+        let guard = TaskWindowGuard(handle);
+        let info = window_info(handle).expect("window info");
+        assert_eq!(info.title, title);
+        assert_eq!(info.class_name, TASK_WINDOW_CLASS_NAME);
+        assert!(info.visible);
+        let client = client_rect(handle).expect("client rect");
+        // Windows may clamp the height to the monitor work area, so only the width and positive
+        // height are guaranteed across hosts.
+        assert_eq!(client.width(), 536);
+        assert!(client.height() > 0 && client.height() <= 960);
+
+        // SAFETY: `handle` is live and `WM_CLOSE` carries no pointer arguments.
+        unsafe {
+            SendMessageW(handle as Handle, WM_CLOSE, 0, 0);
+        }
+        assert!(
+            is_window(handle),
+            "WM_CLOSE must not destroy the host window"
+        );
+        let requests = take_task_window_close_requests();
+        assert!(
+            requests.contains(&handle),
+            "WM_CLOSE must queue the window handle"
+        );
+
+        destroy_task_window(handle).expect("destroy live window");
+        assert!(!is_window(handle));
+        assert!(window_info(handle).is_err());
+        assert!(
+            destroy_task_window(handle).is_err(),
+            "a stale handle must fail closed"
+        );
+        drop(guard);
     }
 }

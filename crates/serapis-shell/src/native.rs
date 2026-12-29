@@ -6,11 +6,13 @@ mod imp {
 
     use serapis_vmm_control::win32_window::{
         AttachedWindow, OwnedIcon, activate_window as win32_activate_window, attach_window,
-        client_rect, find_unique_by_title, focus_child as win32_focus_child,
-        foreground_window as win32_foreground_window, guest_windows_by_area,
-        hide_window as win32_hide_window, move_window, set_app_user_model_id as win32_set_app_id,
-        set_window_icon as win32_set_window_icon, task_app_user_model_id, windows_for_process,
-        windows_with_class_prefix,
+        client_rect, create_task_window as win32_create_task_window,
+        destroy_task_window as win32_destroy_task_window, find_unique_by_title,
+        focus_child as win32_focus_child, foreground_window as win32_foreground_window,
+        guest_windows_by_area, hide_window as win32_hide_window, move_window,
+        set_app_user_model_id as win32_set_app_id, set_window_icon as win32_set_window_icon,
+        take_task_window_close_requests as win32_take_task_window_close_requests,
+        task_app_user_model_id, windows_for_process, windows_with_class_prefix,
     };
 
     /// An icon owned by one task window; clear it before that window is destroyed.
@@ -96,6 +98,18 @@ mod imp {
             host_window: host,
             guest_window: guest,
         })
+    }
+
+    pub fn create_task_window(title: &str, width: i32, height: i32) -> io::Result<isize> {
+        win32_create_task_window(title, width, height)
+    }
+
+    pub fn destroy_task_window(handle: isize) -> io::Result<()> {
+        win32_destroy_task_window(handle)
+    }
+
+    pub fn take_task_window_close_requests() -> Vec<isize> {
+        win32_take_task_window_close_requests()
     }
 }
 
@@ -207,10 +221,29 @@ mod imp {
             "window embedding is implemented for Windows only",
         ))
     }
+
+    pub fn create_task_window(_title: &str, _width: i32, _height: i32) -> io::Result<isize> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "task host windows are implemented for Windows only",
+        ))
+    }
+
+    pub fn destroy_task_window(_handle: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "task host windows are implemented for Windows only",
+        ))
+    }
+
+    pub fn take_task_window_close_requests() -> Vec<isize> {
+        Vec::new()
+    }
 }
 
 pub use imp::{
-    Attachment, IconHandle, activate_window, attach, clear_window_icon, client_size, focus_child,
-    foreground_window, guest_windows, hide_window, resize_child, set_app_user_model_id,
-    set_launcher_app_user_model_id, set_window_icon,
+    Attachment, IconHandle, activate_window, attach, clear_window_icon, client_size,
+    create_task_window, destroy_task_window, focus_child, foreground_window, guest_windows,
+    hide_window, resize_child, set_app_user_model_id, set_launcher_app_user_model_id,
+    set_window_icon, take_task_window_close_requests,
 };

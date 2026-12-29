@@ -256,6 +256,10 @@ pub struct App {
     /// Taskbar icons created for task windows; the shell is their only owner.
     icons: HashMap<u64, crate::native::IconHandle>,
     icon_pending: HashMap<u64, std::sync::mpsc::Receiver<IconOutcome>>,
+    /// Native host windows created for registered tasks, keyed by task id.
+    host_windows: HashMap<u64, isize>,
+    /// Brand icons shown on host windows until a guest app icon replaces them.
+    brand_icons: HashMap<u64, crate::native::IconHandle>,
     launcher: LauncherView,
     launcher_events: std::sync::mpsc::Sender<LauncherEvent>,
     launcher_receiver: std::sync::mpsc::Receiver<LauncherEvent>,
@@ -391,6 +395,8 @@ impl App {
             focus_handoff: None,
             icons: HashMap::new(),
             icon_pending: HashMap::new(),
+            host_windows: HashMap::new(),
+            brand_icons: HashMap::new(),
             launcher,
             launcher_events,
             launcher_receiver,
@@ -421,6 +427,100 @@ impl App {
 
     pub fn attach_wake(&self, sink: std::sync::Arc<dyn crate::wake::WakeSink>) -> bool {
         self.wake.attach(sink)
+    }
+
+    /// One controller pass for the host UI adapter: polls workers, drives timers and task windows.
+    ///
+    /// Paints nothing; returns the IPC effects the adapter should present on the launcher.
+    pub(crate) fn tick(&mut self, dropped_apk: Option<PathBuf>) -> Vec<IpcUiEffect> {
+        if !self.theme_applied {
+            match crate::native::set_launcher_app_user_model_id() {
+                Ok(()) => crate::shell_log!(
+                    "launcher uses taskbar identity {}",
+                    crate::launcher::LAUNCHER_APP_USER_MODEL_ID
+                ),
+                Err(error) => {
+                    crate::shell_log!("launcher keeps the default taskbar identity: {error}")
+                }
+            }
+            self.theme_applied = true;
+            self.refresh_launcher_state();
+        }
+        let show_logs = self.launcher.show_logs;
+        if show_logs != self.logs_notifier_active {
+            self.logs_notifier_active = show_logs;
+            if show_logs {
+                let wake = self.wake.clone();
+                crate::log_buffer::set_repaint_notifier(Some(Arc::new(move || {
+                    wake.wake();
+                })));
+            } else {
+                crate::log_buffer::set_repaint_notifier(None);
+            }
+        }
+        self.poll_launcher_events();
+        let ipc_effects = self.poll_ipc();
+        self.drive_pending_launch_app();
+        for window in self.scrcpy.reap_exited() {
+            crate::shell_log!("scrcpy window {} ({}) closed", window.id, window.package);
+            if window.is_media_owner {
+                crate::shell_log!("scrcpy audio and clipboard ownership released");
+            }
+        }
+        if self.scrcpy.active_count() > 0 {
+            self.wake.wake_after(Duration::from_millis(300));
+        }
+        if !self.audio_volume_started {
+            self.audio_volume_started = true;
+            self.refresh_audio_volume();
+        }
+        if (self.launcher.mode == LauncherMode::MyPhone || self.launcher.setup_active)
+            && self.launcher.adb_status.is_none()
+            && !self.phone_tools_running
+        {
+            self.refresh_phone_tools();
+        }
+        if self.launcher.mode == LauncherMode::MyPhone
+            && self.launcher.adb_ready()
+            && !self.launcher.adb_devices_loaded
+            && !self.launcher.adb_busy
+        {
+            self.refresh_adb_devices();
+        }
+        if self.launcher.preflight.is_none() && !self.launcher.busy.preflight {
+            self.dispatch_preflight();
+        }
+        if self.launcher.phase == LauncherPhase::Booting
+            && self.launcher_polled.elapsed() >= Duration::from_secs(1)
+        {
+            self.refresh_launcher_state();
+        }
+        if self.launcher.phase == LauncherPhase::Booting {
+            self.wake.wake_after(Duration::from_secs(1));
+        }
+        if let Some(path) = dropped_apk
+            && is_apk_path(&path)
+        {
+            self.queue_apk_request(path, "drop");
+        }
+        self.poll_launch();
+        self.start_next_launch();
+        self.sync_task_windows();
+        self.poll_close_outcomes();
+        self.apply_focus_handoff();
+        self.poll_icon_outcomes();
+        self.sync_resizes();
+        self.sync_focus();
+        if !self.close_pending.is_empty() {
+            self.wake.wake_after(Duration::from_millis(100));
+        }
+        if self.launch_pending.is_some() || !self.launch_queue.is_empty() {
+            self.wake.wake_after(Duration::from_millis(100));
+        }
+        self.launcher.image_check_running = self.image_check_running;
+        self.launcher.data_dir_label = display_data_dir(&self.data_dir);
+        self.sync_scrcpy_windows();
+        ipc_effects
     }
 
     fn queue_apk_request(&mut self, path: PathBuf, source: &str) {
@@ -1905,6 +2005,17 @@ impl App {
         {
             warnings.push(format!("icon clear failed: {error}"));
         }
+        if let Some(icon) = self.brand_icons.remove(&task_id)
+            && let Err(error) = crate::native::clear_window_icon(icon)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            warnings.push(format!("brand icon clear failed: {error}"));
+        }
+        if let Some(window) = self.host_windows.remove(&task_id)
+            && let Err(error) = crate::native::destroy_task_window(window)
+        {
+            warnings.push(format!("window destroy failed: {error}"));
+        }
         crate::shell_log!(
             "task {task_id} icon released; icons_remaining={}",
             self.icons.len()
@@ -1930,6 +2041,55 @@ impl App {
                 format!("closed task {task_id} ({warning})"),
             );
         }
+    }
+
+    fn sync_task_windows(&mut self) {
+        let entries: Vec<(u64, String, usize)> = self
+            .registry
+            .tasks()
+            .filter(|entry| entry.state != crate::tasks::WindowState::Detached)
+            .map(|entry| (entry.task_id, entry.title.clone(), entry.scanout))
+            .collect();
+        for (task_id, title, _) in &entries {
+            if self.host_windows.contains_key(task_id) {
+                continue;
+            }
+            match crate::native::create_task_window(title, 536, 960) {
+                Ok(host) => {
+                    self.host_windows.insert(*task_id, host);
+                    match crate::native::set_window_icon(
+                        host,
+                        &brand_icon_bgra(),
+                        crate::brand::ICON_WIDTH,
+                        crate::brand::ICON_HEIGHT,
+                    ) {
+                        Ok(icon) => {
+                            self.brand_icons.insert(*task_id, icon);
+                        }
+                        Err(error) => {
+                            crate::shell_log!(
+                                "task {task_id} keeps the default window icon: {error}"
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    let message = format!("cannot create host window for task {task_id}: {error}");
+                    self.log_runtime_error(&message);
+                }
+            }
+        }
+        self.try_attach_pending(&entries);
+        let requests: Vec<u64> = crate::native::take_task_window_close_requests()
+            .into_iter()
+            .filter_map(|handle| {
+                self.host_windows
+                    .iter()
+                    .find(|(_, window)| **window == handle)
+                    .map(|(task_id, _)| *task_id)
+            })
+            .collect();
+        self.handle_close_requests(requests);
     }
 
     fn try_attach_pending(&mut self, tasks: &[(u64, String, usize)]) {
@@ -1996,6 +2156,10 @@ impl App {
                             .map(|entry| entry.package.clone())
                             .unwrap_or_default();
                         self.apply_task_identity(*task_id, host, &package);
+                        if let Err(error) = crate::native::activate_window(host, guest) {
+                            let message = format!("cannot activate task {task_id}: {error}");
+                            self.log_runtime_error(&message);
+                        }
                         let now_ms = self.resize_now_ms();
                         match crate::native::client_size(host) {
                             Ok((width, height)) if width > 0 && height > 0 => {
@@ -2118,6 +2282,9 @@ impl App {
                     match crate::native::set_window_icon(host, &icon.bgra, icon.width, icon.height)
                     {
                         Ok(owned) => {
+                            if let Some(brand) = self.brand_icons.remove(&task_id) {
+                                let _ = crate::native::clear_window_icon(brand);
+                            }
                             if let Some(previous) = self.icons.insert(task_id, owned) {
                                 let _ = crate::native::clear_window_icon(previous);
                             }
@@ -2540,6 +2707,18 @@ impl App {
             }
         }
         crate::shell_log!("task icons released; icons_remaining={}", self.icons.len());
+        for (_, icon) in self.brand_icons.drain() {
+            if let Err(error) = crate::native::clear_window_icon(icon)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::shell_log!("task brand icon clear failed: {error}");
+            }
+        }
+        for (_, window) in self.host_windows.drain() {
+            if let Err(error) = crate::native::destroy_task_window(window) {
+                crate::shell_log!("task window destroy failed: {error}");
+            }
+        }
         self.focus = FocusCoordinator::default();
         self.focus_pending = None;
         self.last_foreground = None;
@@ -3314,6 +3493,15 @@ fn absolute_data_dir(path: &Path) -> PathBuf {
             .map(|cwd| cwd.join(path))
             .unwrap_or_else(|_| path.to_path_buf())
     }
+}
+
+/// The embedded brand icon converted from RGBA to BGRA for `set_window_icon`.
+fn brand_icon_bgra() -> Vec<u8> {
+    let mut pixels = crate::brand::ICON_RGBA.to_vec();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    pixels
 }
 
 fn display_data_dir(path: &Path) -> String {
