@@ -922,6 +922,11 @@ struct CloseGuard {
 }
 
 static CLOSE_GUARDS: OnceLock<Mutex<Vec<CloseGuard>>> = OnceLock::new();
+static GUARDED_CLOSE_REQUESTS: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+
+fn guarded_close_requests() -> &'static Mutex<Vec<isize>> {
+    GUARDED_CLOSE_REQUESTS.get_or_init(|| Mutex::new(Vec::new()))
+}
 
 fn close_guards() -> &'static Mutex<Vec<CloseGuard>> {
     CLOSE_GUARDS.get_or_init(|| Mutex::new(Vec::new()))
@@ -950,6 +955,8 @@ fn remove_close_guard(handle: isize) {
 ///
 /// This prevents Alt+F4 and taskbar close requests from destroying a window whose component drives
 /// a tray-resident pump; the shell still closes it cleanly through the application exit path.
+/// Each swallowed request is queued for [`take_window_close_requests`] so the UI can run its
+/// shutdown path before allowing the close.
 pub fn prevent_window_close(handle: isize) -> io::Result<()> {
     require_window(handle)?;
     {
@@ -1008,6 +1015,14 @@ pub fn allow_window_close(handle: isize) -> io::Result<()> {
     }
 }
 
+/// Drains `WM_CLOSE` requests swallowed by windows guarded with [`prevent_window_close`].
+pub fn take_window_close_requests() -> Vec<isize> {
+    match guarded_close_requests().lock() {
+        Ok(mut queue) => std::mem::take(&mut *queue),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    }
+}
+
 unsafe extern "system" fn close_guard_proc(
     window: Handle,
     message: Uint,
@@ -1018,8 +1033,17 @@ unsafe extern "system" fn close_guard_proc(
     let guard = close_guard_for(handle);
     if message == WM_NCDESTROY {
         remove_close_guard(handle);
+        let mut queue = match guarded_close_requests().lock() {
+            Ok(queue) => queue,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        queue.retain(|queued| *queued != handle);
     }
     if message == WM_CLOSE && !guard.is_some_and(|(_, allow)| allow) {
+        match guarded_close_requests().lock() {
+            Ok(mut queue) => queue.push(handle),
+            Err(poisoned) => poisoned.into_inner().push(handle),
+        }
         return 0;
     }
     match guard {
@@ -2460,6 +2484,7 @@ mod tests {
         let handle = create_task_window(&title, 320, 480).expect("create host window");
         let _guard = TaskWindowGuard(handle);
         let _ = take_task_window_close_requests();
+        let _ = take_window_close_requests();
         prevent_window_close(handle).expect("install close guard");
         // SAFETY: `handle` is live and `WM_CLOSE` carries no pointer arguments.
         unsafe {
@@ -2468,6 +2493,10 @@ mod tests {
         assert!(
             is_window(handle),
             "guarded WM_CLOSE must not close the window"
+        );
+        assert!(
+            take_window_close_requests().contains(&handle),
+            "guarded WM_CLOSE must queue a close request for the guard owner"
         );
         assert!(
             !take_task_window_close_requests().contains(&handle),
