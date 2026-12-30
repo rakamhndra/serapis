@@ -3,7 +3,7 @@
 - **Date:** 2026-12-24
 - **Status:** Accepted
 - **Decides:** the unlimited live scrcpy 5.1+ multi-window orchestration contract, single audio and clipboard owner, verified argv, child lifecycle, official M3 Expressive motion tokens, modal error dialog, APK browse button, built-in Channel v2 default endpoint, and searchable app lists
-- **Related:** [0032](0032-dual-backend-local-vm-and-adb-phone.md), [0034](0034-unified-setup-nsis-channel-v2.md), [0035](0035-byo-phone-tool-boundary-and-pairing.md), [0036](0036-shortcut-ownership-and-cleanup.md), and `DESIGN.md`
+- **Related:** [0032](0032-dual-backend-local-vm-and-adb-phone.md), [0034](0034-unified-setup-nsis-channel-v2.md), [0035](0035-byo-phone-tool-boundary-and-pairing.md), [0036](0036-shortcut-ownership-and-cleanup.md), [0043](0043-app-label-icon-identity.md), and `DESIGN.md`
 
 ## Context
 
@@ -36,7 +36,10 @@ The v0.5 motion story must use the official Material 3 Expressive spring tokens 
    - `--no-audio` and `--no-clipboard-autosync` only for non-owner windows
    `--window-size-unit=physical` does not exist in scrcpy v5.1 and is never emitted.
    Display names and window titles strip control characters, collapse whitespace, fall back to `Serapis`, and are bounded in length.
-4. Spawning uses `Command::new(scrcpy_path)` with argv only, null standard streams, and the Windows `CREATE_NO_WINDOW` creation flag.
+   No `--window-icon` flag is emitted because scrcpy v5.1 and v5.2 have none; the window icon comes from `SCRCPY_ICON_DIR` per [0043](0043-app-label-icon-identity.md).
+4. Spawning uses `Command::new(scrcpy_path)` with argv only, null standard streams, the Windows `CREATE_NO_WINDOW` creation flag, and `SCRCPY_ICON_DIR` pointing at the validated per-package icon directory `<data-dir>/app-icons/<package>` or the neutral fallback directory when no real icon exists.
+   Label source precedence is the real Android label first, from `get_app_label` on the local VM and from `scrcpy --list-apps` on a phone, then the `display_label` package-tail heuristic when a real label is missing or empty.
+   Invalid packages are rejected before spawning, and the orchestrator tests assert the child environment variable and icon directory validation.
    The orchestrator polls children with non-blocking `try_wait`, supports a per-window `Close` that kills and reaps the child, and terminates every tracked child on shell shutdown and on `Drop` so no orphaned `scrcpy.exe` remains.
 5. Launcher UX changes packaged with this PR follow the same zero-new-crate and zero-placebo-control boundary:
    - `theme.rs` encodes the official Material 3 Expressive motion scheme springs (see `DESIGN.md` and <https://m3.material.io/styles/motion/overview/how-it-works>) and uses an exact damped-spring interpolator with clamped `dt`; no ad-hoc easing curves remain.

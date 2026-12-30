@@ -3,7 +3,7 @@
 //! Every operation executes `adb` with argv only, a hidden console on Windows, and a bounded
 //! timeout so a stuck server cannot block the launcher UI or its worker threads.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::io::Read;
@@ -20,6 +20,10 @@ pub const ADB_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 pub const ADB_PAIR_TIMEOUT: Duration = Duration::from_secs(60);
 /// Maximum time for one `adb install -r` request.
 pub const ADB_INSTALL_TIMEOUT: Duration = Duration::from_secs(180);
+/// Maximum time for one `adb pull` APK download.
+pub const ADB_PULL_TIMEOUT: Duration = Duration::from_secs(120);
+/// Maximum accepted base APK size for phone icon extraction.
+pub const MAX_PULLED_APK_BYTES: u64 = 256 * 1024 * 1024;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const OUTPUT_GRACE: Duration = Duration::from_secs(2);
@@ -186,7 +190,8 @@ fn is_valid_package(package: &str) -> bool {
         })
 }
 
-fn display_label(package: &str) -> String {
+/// Readable label derived from a package identifier when no real label is available.
+pub fn display_label(package: &str) -> String {
     let tail = package
         .rsplit('.')
         .next()
@@ -212,6 +217,177 @@ fn display_label(package: &str) -> String {
         package.to_owned()
     } else {
         words.join(" ")
+    }
+}
+
+/// Parse `scrcpy --list-apps` output into package-to-label entries.
+///
+/// scrcpy prints `List of apps:` followed by ` * ` or ` - ` rows with the application label
+/// padded to 30 columns and the package name; labels of 30 or more characters put the package
+/// on a continuation line indented 30 columns after the marker.
+pub fn parse_scrcpy_list_apps(output: &str) -> BTreeMap<String, String> {
+    let lines: Vec<&str> = output.lines().collect();
+    let mut labels = BTreeMap::new();
+    let mut index = 0usize;
+    while let Some(line) = lines.get(index) {
+        index = index.saturating_add(1);
+        let trimmed_start = line.trim_start_matches(' ');
+        let rest = trimmed_start
+            .strip_prefix("* ")
+            .or_else(|| trimmed_start.strip_prefix("- "));
+        let Some(rest) = rest else {
+            continue;
+        };
+        let continuation = lines
+            .get(index)
+            .copied()
+            .filter(|next| next.starts_with(' ') && is_package_token(next.trim()));
+        let (label, package) = if let Some(next) = continuation {
+            index = index.saturating_add(1);
+            (rest.trim(), next.trim())
+        } else {
+            let Some((label, package)) = rest.rsplit_once(char::is_whitespace) else {
+                continue;
+            };
+            (label.trim(), package)
+        };
+        if label.is_empty() || !is_package_token(package) {
+            continue;
+        }
+        labels
+            .entry(package.to_owned())
+            .or_insert_with(|| label.to_owned());
+    }
+    labels
+}
+
+fn is_package_token(package: &str) -> bool {
+    package.contains('.') && is_valid_package(package)
+}
+
+/// Replace heuristic labels with real labels from a `scrcpy --list-apps` map.
+pub fn apply_scrcpy_labels(apps: &mut [PhoneApp], labels: &BTreeMap<String, String>) {
+    for app in apps {
+        if let Some(label) = labels.get(&app.package) {
+            let trimmed = label.trim();
+            if !trimmed.is_empty() {
+                app.label = trimmed.to_owned();
+            }
+        }
+    }
+}
+
+/// Parse `pm list packages` output and override labels with `scrcpy --list-apps` labels.
+pub fn resolve_phone_apps(pm_output: &str, scrcpy_list_output: &str) -> Vec<PhoneApp> {
+    let mut apps = parse_pm_packages(pm_output);
+    let labels = parse_scrcpy_list_apps(scrcpy_list_output);
+    apply_scrcpy_labels(&mut apps, &labels);
+    apps
+}
+
+/// Parse `pm path <package>` output into APK paths in device order (base APK first).
+pub fn parse_pm_path_output(output: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for raw in output.lines() {
+        let Some(path) = raw.trim().strip_prefix("package:") else {
+            continue;
+        };
+        let path = path.trim();
+        if path.is_empty() || path.chars().any(|c| c.is_control()) {
+            continue;
+        }
+        if !paths.iter().any(|existing| existing == path) {
+            paths.push(path.to_owned());
+        }
+    }
+    paths
+}
+
+fn select_base_apk(paths: &[String]) -> Option<&str> {
+    paths.first().map(String::as_str)
+}
+
+/// Pull the base APK of one installed package into `temp_dir` and return its local path.
+pub fn pull_apk_from_adb(
+    adb_path: &Path,
+    serial: &str,
+    package: &str,
+    temp_dir: &Path,
+) -> Result<PathBuf, AdbError> {
+    let serial = validate_serial(serial)?;
+    crate::app_identity::validate_package(package)
+        .map_err(|error| AdbError::InvalidInput(error.to_string()))?;
+
+    let path_args = [
+        OsString::from("-s"),
+        OsString::from(serial),
+        OsString::from("shell"),
+        OsString::from("pm"),
+        OsString::from("path"),
+        OsString::from(package),
+    ];
+    let output = run_adb(adb_path, &path_args, ADB_QUERY_TIMEOUT)?;
+    if !output.success {
+        return Err(AdbError::Failed(detail_or(
+            output.combined(),
+            "adb package path lookup failed",
+        )));
+    }
+    let paths = parse_pm_path_output(&output.stdout);
+    let Some(remote) = select_base_apk(&paths) else {
+        return Err(AdbError::Failed("package APK not found".to_owned()));
+    };
+
+    std::fs::create_dir_all(temp_dir)
+        .map_err(|error| AdbError::Failed(format!("cannot create temp dir: {error}")))?;
+    let local = temp_dir.join(format!("{package}.apk"));
+    if local.exists() {
+        std::fs::remove_file(&local)
+            .map_err(|error| AdbError::Failed(format!("cannot replace temp APK: {error}")))?;
+    }
+    let pull_args = [
+        OsString::from("-s"),
+        OsString::from(serial),
+        OsString::from("pull"),
+        OsString::from(remote),
+        local.as_os_str().to_os_string(),
+    ];
+    let output = match run_adb(adb_path, &pull_args, ADB_PULL_TIMEOUT) {
+        Ok(output) => output,
+        Err(error) => {
+            cleanup_partial_pull(&local);
+            return Err(error);
+        }
+    };
+    if !output.success {
+        cleanup_partial_pull(&local);
+        return Err(AdbError::Failed(detail_or(
+            output.combined(),
+            "adb pull failed",
+        )));
+    }
+    let metadata = match std::fs::metadata(&local) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            cleanup_partial_pull(&local);
+            return Err(AdbError::Failed(format!("pulled APK missing: {error}")));
+        }
+    };
+    if metadata.len() == 0 {
+        cleanup_partial_pull(&local);
+        return Err(AdbError::Failed("pulled APK is empty".to_owned()));
+    }
+    if metadata.len() > MAX_PULLED_APK_BYTES {
+        cleanup_partial_pull(&local);
+        return Err(AdbError::Failed("pulled APK is too large".to_owned()));
+    }
+    Ok(local)
+}
+
+fn cleanup_partial_pull(path: &Path) {
+    // Best-effort cleanup of a failed pull; the pull error is reported to the caller.
+    if std::fs::remove_file(path).is_err() {
+        // The temp directory owner can still remove a leftover partial file.
     }
 }
 

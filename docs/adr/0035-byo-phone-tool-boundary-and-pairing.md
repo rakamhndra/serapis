@@ -1,9 +1,9 @@
 # 0035 - BYO Phone tool boundary, version detection, and wireless pairing validators
 
 - **Date:** 2026-12-23
-- **Status:** Accepted; tool download boundary amended for v0.5 by [0032](0032-dual-backend-local-vm-and-adb-phone.md)
+- **Status:** Accepted; tool download boundary amended for v0.5 by [0032](0032-dual-backend-local-vm-and-adb-phone.md); app branding environment and icon contract amended by [0043](0043-app-label-icon-identity.md)
 - **Decides:** the external `adb` and `scrcpy` trust boundary, minimum versions, verified scrcpy v5.1 virtual-display flags, pairing input validators, and read-only status reporting for My Phone mode
-- **Related:** [0032](0032-dual-backend-local-vm-and-adb-phone.md), [0034](0034-unified-setup-nsis-channel-v2.md), [0023](0023-launcher-gui-egui-shell.md), and `DESIGN.md`
+- **Related:** [0032](0032-dual-backend-local-vm-and-adb-phone.md), [0034](0034-unified-setup-nsis-channel-v2.md), [0023](0023-launcher-gui-egui-shell.md), [0043](0043-app-label-icon-identity.md), and `DESIGN.md`
 
 ## Context
 
@@ -22,6 +22,8 @@ The pinned scrcpy v5.1 virtual-display flags also need a written contract so v0.
    - Valid v5.1 flags are `--new-display`, `--flex-display`, `--no-window-aspect-ratio-lock`, `--start-app=<pkg>`, `--no-vd-system-decorations`, `--display-ime-policy=local`, `--vd-name=<name>`, and `--keep-active`.
    - `--no-vd-system-decorations` also mitigates issue `#7208`, where Xiaomi HyperOS Android 17 throws a `SecurityException` for virtual-display system decorations.
    - Issue `#7084` is a Windows Defender attack surface reduction caveat: managed hosts may flag `adb` or `scrcpy` child-process behavior, so Serapis documents it and does not disable Defender or change security policy.
+   - scrcpy v5.1 and v5.2 have no `--window-icon` option and Serapis never emits one.
+   - The verified window branding contract sets `SCRCPY_ICON_DIR` to a per-package directory containing `scrcpy.png`, passes the sanitized real app label in `--window-title` and `--vd-name`, and suppresses scrcpy's own title, display name, and icon; see [0043](0043-app-label-icon-identity.md).
 3. The pairing contract for v0.5 is USB detection with `adb devices -l`, manual wireless pairing with `adb pair host:port code` followed by `adb connect host:port`, and deferred mDNS or QR discovery using `_adb-tls-pairing._tcp` and `_adb-tls-connect._tcp`.
    This PR implements only pure validators: `parse_host_port` accepts IPv4, bracketed IPv6, and hostnames with ports in `1..=65535`, and `validate_pairing_code` requires exactly six ASCII digits.
    Execution of `adb pair`, `adb connect`, mDNS discovery, or QR scanning stays deferred to v0.5, and My Phone mode shows no enabled Connect control.

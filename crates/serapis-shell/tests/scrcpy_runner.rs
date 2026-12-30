@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use serapis_shell::scrcpy_runner::{
-    ScrcpyError, ScrcpyOrchestrator, ScrcpySession, build_scrcpy_args,
+    ScrcpyError, ScrcpyOrchestrator, ScrcpySession, build_scrcpy_args, build_scrcpy_command,
 };
 
 #[test]
@@ -178,6 +178,56 @@ fn closing_the_owner_releases_ownership_for_the_next_launch() {
     session.remove_window(next.id).unwrap();
     assert_eq!(session.owner_id(), None);
     assert_eq!(session.active_count(), 0);
+}
+
+#[test]
+fn scrcpy_command_sets_per_package_icon_dir_environment() {
+    let args = build_scrcpy_args("serial", "com.example.app", "Example", true).unwrap();
+    let icon_dir = Path::new("data").join("app-icons").join("com.example.app");
+    let command = build_scrcpy_command(Path::new("scrcpy"), &args, &icon_dir);
+    let mut envs = command.get_envs();
+    let (key, value) = envs
+        .find(|(key, _)| *key == "SCRCPY_ICON_DIR")
+        .expect("SCRCPY_ICON_DIR must be set");
+    assert_eq!(key, "SCRCPY_ICON_DIR");
+    assert_eq!(value, Some(icon_dir.as_os_str()));
+    assert!(
+        !args.iter().any(|arg| arg.contains("--window-icon")),
+        "scrcpy v5.1/v5.2 have no --window-icon: {args:?}"
+    );
+}
+
+#[test]
+fn orchestrator_uses_configured_data_dir_and_rejects_invalid_packages() {
+    let data_dir = Path::new("custom-data");
+    let mut orchestrator = ScrcpyOrchestrator::with_data_dir(data_dir);
+    assert_eq!(
+        orchestrator.icon_dir_for("com.example.app").unwrap(),
+        data_dir.join("app-icons").join("com.example.app")
+    );
+    for bad in ["../escape", "com.example app", "nodot"] {
+        assert!(
+            matches!(
+                orchestrator.icon_dir_for(bad),
+                Err(ScrcpyError::InvalidInput(_))
+            ),
+            "{bad:?} must be rejected"
+        );
+        assert!(
+            matches!(
+                orchestrator.launch(Path::new("missing-scrcpy"), "serial", bad, "App"),
+                Err(ScrcpyError::InvalidInput(_))
+            ),
+            "{bad:?} must be rejected before spawn"
+        );
+    }
+    orchestrator.set_data_dir("updated-data");
+    assert_eq!(
+        orchestrator.icon_dir_for("com.example.app").unwrap(),
+        Path::new("updated-data")
+            .join("app-icons")
+            .join("com.example.app")
+    );
 }
 
 #[test]

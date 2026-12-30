@@ -28,6 +28,7 @@ Rules:
 | `windows-reactor` | 0.101 | MIT or Apache-2.0 | `serapis-shell` (Windows-only) | WinUI 3 shell per [ADR-0039](../adr/0039-windows-winui3-shell.md) |
 | `windows-reactor-setup` | 0.101 | MIT or Apache-2.0 | `serapis-shell` (Windows-only build dependency) | self-contained Windows App SDK runtime per [ADR-0039](../adr/0039-windows-winui3-shell.md) |
 | `windows-pickers` | 0.101 | MIT or Apache-2.0 | `serapis-shell` (Windows-only) | native file pickers via the reactor feature per [ADR-0039](../adr/0039-windows-winui3-shell.md) |
+| `apk-info` | 1.1.1 | Apache-2.0 | `serapis-shell` | APK manifest/resources label and icon parsing for phone app identity per [ADR-0043](../adr/0043-app-label-icon-identity.md) |
 
 Planned and named in the M1 plan, not yet added: `rfd`. Each one gets a
 row here before its task starts.
