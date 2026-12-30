@@ -48,8 +48,10 @@ seconds) while suspended, and resumes (`+3536` bytes in 8 seconds) after resumin
 
 ## 2. Methods
 
-This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreenshot` and
-`installPackage` only; the rows below note the M1 shape where it differs.
+This is the v1 target.
+Wire method names are snake_case (`get_app_label`, `get_app_icon`, `get_status`, and so on); the CamelCase names in this section are the API vocabulary.
+As of 2026-12-30 the guest agent implements `get_status`, `launch_app`, `focus_task`, `resize_task`, `close_task`, `get_app_icon`, `get_app_label`, `get_runtime_stats`, `stop_app`, `get_screenshot`, `list_packages`, and `install_package`.
+The rows below note the earlier M1 shape where it still differs.
 
 ### Status and lifecycle
 
@@ -74,7 +76,7 @@ This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreens
 | `resizeTask` | `task_id`, `width`, `height`, `dpi` | `task_id`, `display_id`, `width`, `height`, `dpi` |
 | `closeTask` | `task_id` | `task_id`, `display_id`, `cleared`, `stopped` |
 | `getAppIcon` | `package_name` | `package_name`, `width`, `height`, `format` (`bgra`), `data` (base64 BGRA) |
-| `getAppLabel` | `package_name` (legacy `package`) | `package_name`, `label` |
+| `getAppLabel` | `package_name` (legacy `package`) | `package_name`, `label` (wire `get_app_label`, [ADR-0043](../adr/0043-app-label-icon-identity.md)) |
 
 ### Display
 
@@ -140,9 +142,9 @@ The probe samples it every 120 s to assert the layer count stays flat and return
 ## 3. CLI counterparts
 
 Every method must have a command counterpart, and the reverse. Without this rule the API and
-CLI drift apart and only one of them gets tested. In M1 only `serapis status`,
-`serapis app install`, `serapis app launch`, `serapis app stop` and `serapis app shot` exist;
-the rest are stubs.
+CLI drift apart and only one of them gets tested.
+As of 2026-12-30 the implemented CLI-to-RPC pairs are `serapis status`, `serapis app list`, `serapis app install`, `serapis app launch` (without `--wait-ready`), `serapis app stop`, `serapis app focus`, `serapis app resize`, `serapis app close`, `serapis app icon`, `serapis app label`, `serapis app shot`, and `serapis dev stats`; `app uninstall`, `container`, `log`, `prop`, `image`, and `dev adb` remain unimplemented.
+`serapis logs collect` is a host-only diagnostics command and has no guest RPC.
 
 | CLI | RPC |
 |---|---|
@@ -155,7 +157,7 @@ the rest are stubs.
 | `serapis app resize <task_id> --width <px> --height <px> --dpi <dpi>` | `resizeTask` |
 | `serapis app close <task_id>` | `closeTask` |
 | `serapis app icon <pkg> -o out.bmp` | `getAppIcon` |
-| `serapis app label <pkg> [--json]` | `getAppLabel` |
+| `serapis app label <pkg> [--json]` | `getAppLabel` (wire `get_app_label`) |
 | `serapis app shot <pkg> -o out.png` | `getScreenshot` |
 | `serapis log` | `streamLogcat` |
 | `serapis prop` | `getProperties` |

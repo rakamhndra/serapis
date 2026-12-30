@@ -22,6 +22,7 @@ that produced them, not a comfortable summary.
 |---|---|---|
 | `2026-12-01-m0-linux.md` | M0 | Cuttlefish baseline, argv replay, `adb`, `hvc`, gfxstream, latency |
 | `2026-12-01-m0-windows.md` | M0 | crosvm build, WHPX boot, gfxstream A/B/C/D classification |
+| `2026-12-01-m0-prerequisites.md` | M0 | environment prerequisites: host identity and §0 checks before task 1 |
 | `2026-12-01-m0-decision.md` | M0 | gate verdict and its consequences |
 | `2026-12-01-m1-window-spike.md` | M1 | window ownership prototype (ADR-0007) |
 | `2026-12-01-m1-ci.md` | M1 | evidence of a red PR when the contract changes |
@@ -36,6 +37,17 @@ that produced them, not a comfortable summary.
 | `2026-12-05-m0-m1-review.md` | M0-M1 | OCR plus a manual re-check of the whole M0-M1 change set; the contract drift is corrected under ADR-0012 and the findings are fixed |
 | `2026-12-07-windows-alpha-acceptance.md` | v0.1.0-alpha | the Windows alpha acceptance run; all 13 rows closed |
 | `2026-12-07-windows-boot-spike.md` | v0.1.0-alpha | P0.5 boot spike: crosvm builds and runs, 2D window created; boot blocked on the GPT/composite disk |
+| `2026-12-07-windows-w2-control-plane.md` | v0.1.0-alpha | Windows control plane: `run-mp`, named pipes as client, loopback TCP control socket, authenticated `GetStatus` round trip |
+| `2026-12-07-windows-w3-session-window.md` | v0.1.0-alpha | Windows W3 session lifecycle, crosvm guest window creation (corrected 2026-12-14), restart, and Material You status shell; rows 4, 9, 10 recorded with the HWND caveat |
+| `2026-12-08-recovery-poweroff.md` | v0.1.0-alpha | forced power-off recovery: `taskkill` on crosvm, status transition, screenshot, and clean stop |
+| `2026-12-08-row-5-user-apk.md` | v0.1.0-alpha | arbitrary user APK built in a Codespace, installed on the agent guest, and launched |
+| `2026-12-08-session-stop-race.md` | v0.1.0-alpha | intermittent `shutting_down` state after a clean stop: cause and fix |
+| `2026-12-08-stability-run.md` | v0.1.0-alpha | one-hour stability run on the agent guest with twelve status samples and a clean stop |
+| `2026-12-08-track-a-guest-agent.md` | v0.1.0-alpha | guest agent built, signed, injected, and verified with a real `serapis status` |
+| `2026-12-08-track-b-init.md` | v0.1.0-alpha | `serapis init --vendor` assembles `kernel.bin`, `initramfs.img`, `super.raw`, and `gpt.raw` idempotently |
+| `2026-12-08-track-d-app-surface.md` | v0.1.0-alpha | `app list`, `launch`, `shot`, and `install` over the control socket and `hvc3` |
+| `2026-12-08-track-e-packaging.md` | v0.1.0-alpha | `cargo xtask package` portable alpha zip staging and contents |
+| `2026-12-09-windows-audio.md` | v0.1.0-alpha | Windows audio gate G4: stock guest has no sound card and `--virtio-snd` fails; later Audio row closed by ADR-0028 |
 | `2026-12-09-alpha-rebuild.md` | v0.1.0-alpha | the shipped artifact rebuilt from the release commit and re-exercised end to end |
 | `2026-12-10-agent-image-build.md` | M1 | the two-half agent build run for real: a `0754` injected directory stopped the agent, the artifact was repaired and reaches `ready` |
 | `2026-12-10-windows-2h-stability.md` | v0.1.0-alpha | two hours on the repaired agent disk: `ready` to `session stop` with no restart, plus launch/shot baseline |

@@ -1,5 +1,8 @@
 # Windows plan W3: session, window and input
 
+> **Historical status note:** this 2026-12-07 plan records the Material You egui shell and its historical commands are not current guidance; [ADR-0039](../adr/0039-windows-winui3-shell.md) replaced that UI with native WinUI 3.
+> The current plan is [2026-12-29-v0.6.0-alpha-native-ui.md](2026-12-29-v0.6.0-alpha-native-ui.md).
+
 **Status:** implemented (2026-12-07); see the
 [evidence](../evidence/2026-12-07-windows-w3-session-window.md). Track C of the
 [remaining-alpha plan](2026-12-07-windows-remaining-alpha.md) and Phase W3 of the

@@ -1,7 +1,7 @@
 # 0036 - Shortcut ownership contract, manifest-tracked planner, and safe cleanup
 
 - **Date:** 2026-12-23
-- **Status:** Accepted; shortcut icon paths and identity cache cleanup amended 2026-12-30
+- **Status:** Accepted; shortcut icon paths and identity cache cleanup amended 2026-12-30 by [0043](0043-app-label-icon-identity.md)
 - **Decides:** which mode creates Start Menu and Desktop shortcuts, how Serapis tracks ownership, what cleanup may delete, the per-app AppUserModelID format, and NSIS uninstall folder alignment
 - **Related:** [0034](0034-unified-setup-nsis-channel-v2.md), [0035](0035-byo-phone-tool-boundary-and-pairing.md), [0026](0026-per-user-nsis-windows-installer.md), [0021](0021-m3-taskbar-icons.md), and `DESIGN.md`
 

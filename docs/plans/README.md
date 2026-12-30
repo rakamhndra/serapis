@@ -15,9 +15,22 @@ gives the steps, the files they touch, and how each step is tested.
    for M4 before M0 is done produces fiction.
 5. Every task ends with a commit, so each change can be reviewed on its own.
 
-## Order and status
+## Live plan
 
-| Milestone | File | Status | Can start |
+| Work | File | Status | Next gate |
+|---|---|---|---|
+| v0.6.0-alpha native UI | [2026-12-29-v0.6.0-alpha-native-ui.md](2026-12-29-v0.6.0-alpha-native-ui.md) | **Phases 0-6 implemented in the branch; Phase 7 release gate pending; runtime verification pending live VM, phone, and KVM/GPU host** | Phase 7 release gate |
+
+The live plan summarizes the approved v0.6.0-alpha work and its actual phase status.
+Start current work from that file, not from the historical milestone bodies below.
+
+## Milestone history (historical reference)
+
+The milestone plans below are kept intact as the historical record of M0-M5 and the Windows alpha delivery.
+Commands, host prerequisites, Linux start steps, and toolkit references inside M0, M1, M3, W3, and the historical sections below are historical and must not be treated as current setup guidance.
+Later Windows releases after `v0.2.0-alpha` shipped the NSIS installer, Windows audio, guest image repack, dual local-VM/ADB-phone backends, shortcut pinning, and Channel v2; their package evidence is in `docs/evidence/`.
+
+| Milestone | File | Status | Historical next step |
 |---|---|---|---|
 | M0 | [2026-12-01-m0-feasibility.md](2026-12-01-m0-feasibility.md) | **Failed: boot 293 s, gfxstream presents no updates, Windows reaches the framework but not `boot_completed`; the direct boot, dm-verity, the sensors service and the twenty-port console layout work** | see the [M0 verdict](../evidence/2026-12-01-m0-decision.md) |
 | M1 | [2026-12-01-m1-single-window.md](2026-12-01-m1-single-window.md) | **Not accepted on Linux: the guest control plane is proven (handshake, status, launch, shot, install); the shell window, audio and the acceptance rows still need the shell wiring and the non-nested GPU host ([M1 acceptance](../evidence/2026-12-01-m1-acceptance.md)). The Windows scope of the M1 feature set is closed by the `v0.1.0-alpha` acceptance ([alpha acceptance](../evidence/2026-12-07-windows-alpha-acceptance.md)); M1 on Linux stays paused ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md))** | after a non-nested KVM host with a GPU ([ADR-0011](../adr/0011-m1-scope-after-m0.md)); resumed after the alpha |
@@ -36,14 +49,13 @@ Execution order: **M0 → M1 → M3 → M4 → M5**. M2 is off the critical path
 The first public alpha, `v0.1.0-alpha`, was built on **Windows first**, and it ended the M1 feature
 set: [Windows plan](2026-12-07-windows-v0.1.0-alpha.md) ([ADR-0013](../adr/0013-windows-first-v0.1.0-alpha.md)).
 M1 on Linux is paused until a non-nested KVM host with a GPU exists; its [handoff](2026-12-05-m1-handoff.md)
-remains the resume point. The `v0.1.0-alpha` acceptance is the closure evidence for the M1 feature
+remains the archived resume point. The `v0.1.0-alpha` acceptance is the closure evidence for the M1 feature
 set on Windows, so M1 gating for the next Windows milestone (M3) was satisfied; the M1 acceptance
 table on Linux is a separate record and stays open.
 M3 then closed for Windows/WHPX and shipped in the published [v0.2.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.2.0-alpha) release.
 
-The remaining Linux x64 M1 work (the shell session, the ownership spike, in-guest audio, a real `adb`
-session and the acceptance run) starts from the [M1 handoff](2026-12-05-m1-handoff.md), which
-lists the measurement host and the open steps in order.
+For current work, use the [live v0.6.0-alpha plan](2026-12-29-v0.6.0-alpha-native-ui.md); the
+[M1 handoff](2026-12-05-m1-handoff.md) stays as an archived Linux resume reference only.
 
 ## M0 decision gates
 
@@ -67,13 +79,14 @@ Windows/WHPX, with M3 closed for Windows/WHPX. The boot, fps and latency gates a
 non-nested KVM host with a GPU before Linux x64 M1 closes; the nested numbers stay in the M0 record.
 The twenty-port console layout is [ADR-0010](../adr/0010-console-port-layout.md).
 
-## Start here
+## Historical Linux reference (not current guidance)
 
 The §0 checks for Linux passed during M0 on the local VirtualBox VM `serapis-m0-linux`
 (`preflight-linux.sh` and `cargo xtask ci` exit `0`, with the limits of `--mem 2048` and no
 Vulkan passthrough for Task 8). The VM lost `/dev/kvm` after Hyper-V was enabled, so M1 needs a
 non-nested host. Task 1 (Linux crosvm build and CLI verification) is complete
 ([Linux evidence](../evidence/2026-12-01-m0-linux.md)).
+These Linux start steps are kept as historical reference only; do not run them as current guidance.
 
 On Windows, the M0 spike booted the guest to the framework before later boot work closed the path,
 and gfxstream did not present updates; those measurements stay in the
@@ -86,7 +99,7 @@ For the Linux host, the [M0 host guide](2026-12-01-m0-linux-host.md) lists the m
 requirements, the host options, and the bootstrap steps; `tools/m0/preflight-linux.sh`
 checks all of them without changing the system.
 
-After that, the first steps:
+The historical first steps were:
 
 1. Recheck the §0 prerequisite tables of the M0 plan on the Linux host. Do not continue if
    `/dev/kvm` is missing. The current VM lost it after Hyper-V was enabled; M1 needs a

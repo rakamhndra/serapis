@@ -1,7 +1,7 @@
 # 0037 - Scrcpy 5.1+ multi-window orchestrator and launcher UX contract
 
 - **Date:** 2026-12-24
-- **Status:** Accepted
+- **Status:** Accepted; window icon, label source, and child environment amended 2026-12-30 by [0043](0043-app-label-icon-identity.md)
 - **Decides:** the unlimited live scrcpy 5.1+ multi-window orchestration contract, single audio and clipboard owner, verified argv, child lifecycle, official M3 Expressive motion tokens, modal error dialog, APK browse button, built-in Channel v2 default endpoint, and searchable app lists
 - **Related:** [0032](0032-dual-backend-local-vm-and-adb-phone.md), [0034](0034-unified-setup-nsis-channel-v2.md), [0035](0035-byo-phone-tool-boundary-and-pairing.md), [0036](0036-shortcut-ownership-and-cleanup.md), [0043](0043-app-label-icon-identity.md), and `DESIGN.md`
 

@@ -47,8 +47,9 @@ must be finished in M1, not M3.
 `--json` on every command with structured output is a requirement, not an addition. CI must
 not be asked to parse text meant for humans.
 
-Implementation status (2026-12-15): `app stop` exists end to end, from the CLI over `stopApp` to
-`am force-stop` in the guest. `app launch --wait-ready` and `app uninstall` remain stubs.
+Implementation status (2026-12-30): `app stop` exists end to end, from the CLI over `stopApp` to
+`am force-stop` in the guest. `app launch --wait-ready` and `app uninstall` remain stubs; `container`,
+`log`, `prop`, `image`, and `dev adb` are also not wired yet.
 Since 2026-12-17 `app launch` accepts `--display <id>` for the M3 Task 1 prototype
 ([ADR-0016](../adr/0016-m3-window-bridge-prototype.md)).
 Since 2026-12-18 `session start` accepts `--displays <N>`, default 1, bounded to 16, and values above 1 require `--gpu guest` ([ADR-0017](../adr/0017-m3-host-task-windows.md)).
@@ -56,7 +57,7 @@ Each extra display gets a distinct initial window size so the shell can map scan
 Since 2026-12-19 `app resize` maps to `resizeTask` for per-window resize and DPI ([ADR-0019](../adr/0019-m3-resize-and-per-window-dpi.md)).
 Since 2026-12-19 `app close` maps to `closeTask`, which clears the task display's forced overrides and stops the app through the `stopApp` path ([ADR-0020](../adr/0020-m3-close-task.md)).
 Since 2026-12-19 `app icon` maps to `getAppIcon`, which returns the guest-rendered 96x96 BGRA icon for a package ([ADR-0021](../adr/0021-m3-taskbar-icons.md)).
-Since 2026-12-30 `app label` maps to `getAppLabel`, which returns the label that Android's `PackageManager` reports for the package.
+Since 2026-12-30 `app label` maps to `get_app_label`, which returns the label that Android's `PackageManager` reports for the package ([ADR-0043](../adr/0043-app-label-icon-identity.md)).
 Since 2026-12-19 `dev stats` maps to `getRuntimeStats`, which returns the SurfaceFlinger layer count and guest available memory ([ADR-0022](../adr/0022-m3-runtime-stats.md)).
 
 ## 3. Global options
@@ -70,8 +71,8 @@ Since 2026-12-19 `dev stats` maps to `getRuntimeStats`, which returns the Surfac
 | `--gpu <mode>` | `host` | `host`, `guest`, `none` |
 | `--control <path>` | `<data-dir>/control.sock` (Unix) or `<data-dir>/control.json` (Windows, [ADR-0014](../adr/0014-windows-transport.md)) | supervisor control endpoint, for scripts that start the supervisor themselves |
 
-On Windows/WHPX, `host` is refused before launch because the pinned crosvm has no display
-presenter ([ADR-0007](../adr/0007-window-ownership.md)); `guest` and `none` remain valid.
+On Windows/WHPX, `host` is refused before launch because the pinned crosvm has no host graphics presenter
+([ADR-0007](../adr/0007-window-ownership.md)); Windows runs the 2D CPU/GDI presenter in `guest` mode, and `guest` and `none` remain valid.
 
 The default data location follows each OS convention, not a single hidden folder at the
 project root:
@@ -118,10 +119,12 @@ The archive contract, caps, redaction, and allow-list are in [ADR-0024](../adr/0
 | `--tray` | start tray-resident without opening the launcher window; cannot be combined with `--setup`, `--setup-mode`, `--install-apk`, `--launch`, or `--launch-app` |
 | `--install-apk <path>` | prefill the APK install path |
 | `--launch <package>` | launch a package after the session starts |
-| `--launch-app <package>` | launch a pinned app through `--backend <mode>` |
+| `--launch-app <package>` | launch a pinned app through `--backend <mode>`; cannot be combined with `--launch`, `--setup`, or `--install-apk` |
+| `--backend <mode>` | required with `--launch-app`; `custom_aosp` or `my_phone` |
 
 The installer starts Setup with `serapis-shell.exe --setup --setup-mode <mode>` and registers
-autostart as `serapis-shell.exe --tray`.
+autostart as `serapis-shell.exe --tray` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+The portable zip writes no autostart entry and starts the same shell through `launcher.ps1` or `serapis-shell.exe` directly.
 
 ## 4. Idempotence
 

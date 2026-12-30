@@ -1,7 +1,7 @@
 # 0026 - Per-user NSIS Windows installer
 
 - **Date:** 2026-12-21
-- **Status:** Accepted
+- **Status:** Accepted; installer pages, setup mode, and tray autostart amended by [0034](0034-unified-setup-nsis-channel-v2.md) and [0042](0042-two-option-installer-and-runtime-payload.md)
 - **Decides:** the Windows installer stack, per-user install and data layout, shortcut identity, opt-in `.apk` association, upgrade behavior, and unsigned distribution boundary
 
 ## Context

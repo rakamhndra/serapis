@@ -1,5 +1,8 @@
 # M0 plan: feasibility spike
 
+> **Historical status note:** this is the historical Linux/KVM feasibility plan and its dead Linux start steps are not current guidance.
+> Later work moved to Windows/WHPX and the current plan is [2026-12-29-v0.6.0-alpha-native-ui.md](2026-12-29-v0.6.0-alpha-native-ui.md).
+
 > **For the person executing this:** work through the tasks in order, tick the boxes, and do not
 > skip a task that fails. Every task ends with a commit. If a task fails, record the hypothesis
 > and stop that milestone: do not continue to the next task on a foundation that is not
