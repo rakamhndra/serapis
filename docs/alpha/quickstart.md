@@ -9,6 +9,8 @@ Choose either the per-user installer (`serapis-<version>-win-x64-setup.exe`) or 
 
 The installer is per-user and needs no administrator rights.
 It installs program files to `%LOCALAPPDATA%\Programs\Serapis\`, creates a Start Menu shortcut named **Serapis**, and writes only `HKCU` registry keys.
+Interactive installs also ask one setup choice, **AOSP (recommended)** or **ADB-scrcpy**, and the Finish page launches Setup with that mode; silent `/S` installs default to AOSP and launch nothing.
+The installer writes the per-user Run entry `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Serapis` as `serapis-shell.exe --tray`, so the shell starts in the tray at sign-in.
 Your Android images, session state, and logs stay in `%LOCALAPPDATA%\Serapis\` and are preserved across upgrades.
 The installer is unsigned, so Windows SmartScreen may show an unknown-publisher warning; choose **More info** then **Run anyway** only if you trust the downloaded file.
 On interactive installs the installer asks **Associate .apk files?** and defaults to No; silent installs leave the association unchanged.
@@ -25,7 +27,8 @@ Run the preflight manually only for CLI development or troubleshooting:
 powershell -ExecutionPolicy Bypass -File preflight-windows.ps1
 ```
 
-The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, a DirectX 11 GPU, and the **Microsoft Visual C++ 2015-2022 Redistributable (x64)**; neither the zip nor the installer bundles the runtime.
+The alpha needs Windows 10 22H2+/11 x64, WHPX enabled, a DirectX 11 GPU, and the **Microsoft Visual C++ 2015-2022 Redistributable (x64)**; neither the zip nor the installer bundles the Visual C++ runtime.
+The Windows App SDK runtime used by the WinUI 3 shell ships self-contained beside `serapis-shell.exe` in both packages.
 No Python runtime is needed: the sensors responder is built into `serapis-supervisor.exe`.
 The preflight prints `PASS` or `FAIL` for those required checks.
 After `init`, pass `-DataDir .\data` when you run the preflight yourself: the free-disk floor is `24 GiB` before the install (`25,633,523,412` B exact clean-start Setup AOSP floor) and 5 GB once the data directory is complete.
@@ -61,7 +64,7 @@ A stock AOSP image boots Android but the session never reaches `ready`: the gues
 
 ## 3. Open the launcher
 
-From the installed copy, open **Serapis** from the Start Menu.
+From the installed copy, the shell starts in the tray at sign-in and **Serapis** from the Start Menu opens the launcher window; closing the launcher window hides it back to the tray.
 From the portable zip, run:
 
 ```powershell
@@ -69,6 +72,7 @@ powershell -ExecutionPolicy Bypass -File launcher.ps1
 ```
 
 The GUI launcher shows the session status and preflight summary, and provides **Start Serapis**, **Stop**, **Collect Diagnostics**, **Open Data Folder**, the installed apps list with **Launch**, and the **Install APK** path or drag-and-drop row.
+The tray-resident shell starts AOSP lazily on the first app or shortcut launch, listing cached shortcuts immediately while the guest boots ([ADR-0041](../adr/0041-tray-resident-shell-and-lazy-aosp.md)).
 On first run without an image, use one-click **Setup AOSP** or **Import image** in the launcher, or `serapis init --vendor <image-dir>` once / `launcher.ps1 -Vendor <image-dir>` from the portable zip for a local directory; the GUI Start button reports the missing session config clearly.
 Passing an APK from the optional file association opens the launcher with the **Install APK** path prefilled and asks you to click Install APK once the session is ready.
 The shell hosts per-app task windows: launch an app from the installed apps list, or pass `--launch <package>` when starting the shell directly.

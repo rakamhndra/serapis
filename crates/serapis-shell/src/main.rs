@@ -35,9 +35,12 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let has_launch_request = !parsed.launches.is_empty() || parsed.launch_app.is_some();
-    let command = if has_launch_request {
+    let command = if parsed.tray {
+        None
+    } else if has_launch_request {
         launch_forward_command(&parsed)
     } else if parsed.setup {
+        // IPC Setup carries no mode yet; a running shell opens setup with its current mode.
         Some(IpcCommand::Setup)
     } else {
         match &parsed.install_apk {
@@ -45,42 +48,58 @@ fn main() -> ExitCode {
             None => Some(IpcCommand::Focus),
         }
     };
-    if has_launch_request && command.is_none() {
-        serapis_shell::shell_log!("skipping single-instance forward for --launch arguments");
-    }
-    if let Some(command) = &command {
-        match single_instance::forward(
-            single_instance::DEFAULT_PORTS,
-            command,
-            single_instance::IO_TIMEOUT,
-        ) {
-            Ok(Some(port)) => {
-                serapis_shell::shell_log!("forwarded request to running instance on port {port}");
-                return ExitCode::SUCCESS;
-            }
-            Ok(None) => {}
-            Err(error) => {
-                report_pre_gui(&format!("cannot forward to running instance: {error}"));
-                return ExitCode::from(2);
+    if !parsed.tray {
+        if has_launch_request && command.is_none() {
+            serapis_shell::shell_log!("skipping single-instance forward for --launch arguments");
+        }
+        if let Some(command) = &command {
+            match single_instance::forward(
+                single_instance::DEFAULT_PORTS,
+                command,
+                single_instance::IO_TIMEOUT,
+            ) {
+                Ok(Some(port)) => {
+                    serapis_shell::shell_log!(
+                        "forwarded request to running instance on port {port}"
+                    );
+                    return ExitCode::SUCCESS;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    report_pre_gui(&format!("cannot forward to running instance: {error}"));
+                    return ExitCode::from(2);
+                }
             }
         }
     }
-    let claim = match (&command, has_launch_request) {
-        (Some(command), false) => match single_instance::claim_or_bind(
-            single_instance::DEFAULT_PORTS,
-            command,
-            single_instance::IO_TIMEOUT,
-        ) {
-            Ok(claim) => claim,
-            Err(error) => {
-                report_pre_gui(&format!("cannot encode single-instance request: {error}"));
-                return ExitCode::from(2);
-            }
-        },
-        _ => match single_instance::bind_first(single_instance::DEFAULT_PORTS) {
+    let claim = if parsed.tray {
+        match single_instance::bind_first(single_instance::DEFAULT_PORTS) {
             Some((listener, port)) => single_instance::InstanceClaim::Bound(listener, port),
-            None => single_instance::InstanceClaim::Exhausted,
-        },
+            None => {
+                serapis_shell::shell_log!(
+                    "tray instance already running; leaving the existing instance in charge"
+                );
+                return ExitCode::SUCCESS;
+            }
+        }
+    } else {
+        match (&command, has_launch_request) {
+            (Some(command), false) => match single_instance::claim_or_bind(
+                single_instance::DEFAULT_PORTS,
+                command,
+                single_instance::IO_TIMEOUT,
+            ) {
+                Ok(claim) => claim,
+                Err(error) => {
+                    report_pre_gui(&format!("cannot encode single-instance request: {error}"));
+                    return ExitCode::from(2);
+                }
+            },
+            _ => match single_instance::bind_first(single_instance::DEFAULT_PORTS) {
+                Some((listener, port)) => single_instance::InstanceClaim::Bound(listener, port),
+                None => single_instance::InstanceClaim::Exhausted,
+            },
+        }
     };
     let ipc_wake = Wake::deferred();
     let ui_wake = AtomicWake::new();
@@ -107,19 +126,21 @@ fn main() -> ExitCode {
         parsed.launches.len(),
         data_dir.display()
     );
-    let app = serapis_shell::window::App::with_ipc_receiver_setup_and_launch(
+    let start_hidden = parsed.tray;
+    let app = serapis_shell::window::App::with_ipc_receiver_setup_mode_and_launch(
         data_dir,
         parsed.launches,
         parsed.install_apk,
         ipc_receiver,
         parsed.setup,
+        parsed.setup_mode,
         parsed.launch_app,
         parsed.launch_backend,
     );
     if !app.attach_wake(ui_sink) {
         serapis_shell::shell_log!("window wake sink already attached, keeping the first");
     }
-    match windows_adapter::run(app, ui_wake) {
+    match windows_adapter::run(app, ui_wake, start_hidden) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             report_pre_gui(&format!("shell exited with error: {error}"));

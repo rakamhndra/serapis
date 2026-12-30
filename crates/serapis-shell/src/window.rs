@@ -430,6 +430,32 @@ impl App {
         launch_app: Option<String>,
         launch_backend: Option<LauncherMode>,
     ) -> Self {
+        Self::with_ipc_receiver_setup_mode_and_launch(
+            data_dir,
+            launches,
+            install_apk,
+            ipc_receiver,
+            setup,
+            None,
+            launch_app,
+            launch_backend,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "startup constructor carries each parsed shell flag explicitly"
+    )]
+    pub fn with_ipc_receiver_setup_mode_and_launch(
+        data_dir: PathBuf,
+        launches: Vec<String>,
+        install_apk: Option<PathBuf>,
+        ipc_receiver: Option<std::sync::mpsc::Receiver<IpcCommand>>,
+        setup: bool,
+        setup_mode: Option<LauncherMode>,
+        launch_app: Option<String>,
+        launch_backend: Option<LauncherMode>,
+    ) -> Self {
         let (launcher_events, launcher_receiver) = std::sync::mpsc::channel();
         let settings = LauncherSettings::load(&data_dir);
         let mut app_cache = match AppCache::load(&data_dir) {
@@ -454,7 +480,11 @@ impl App {
             settings.mode
         };
         launcher.mode = settings.mode;
-        launcher.setup_choice = settings.mode;
+        launcher.setup_choice = if setup {
+            setup_mode.unwrap_or(settings.mode)
+        } else {
+            settings.mode
+        };
         launcher.setup_active = setup;
         launcher.data_dir_label = display_data_dir(&data_dir);
         launcher.phone_tools_dir_input = settings
@@ -4663,5 +4693,40 @@ mod tests {
             "Invalid image"
         );
         assert_eq!(setup_error_label(&SetupError::Cancelled), "Setup cancelled");
+    }
+
+    #[test]
+    fn setup_mode_preselects_setup_choice_without_changing_saved_mode() {
+        let dir =
+            std::env::temp_dir().join(format!("serapis-shell-setup-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let preset = App::with_ipc_receiver_setup_mode_and_launch(
+            dir.clone(),
+            Vec::new(),
+            None,
+            None,
+            true,
+            Some(LauncherMode::MyPhone),
+            None,
+            None,
+        );
+        assert!(preset.launcher.setup_active);
+        assert_eq!(preset.launcher.setup_choice, LauncherMode::MyPhone);
+        assert_eq!(preset.launcher.mode, LauncherMode::CustomAosp);
+
+        let default = App::with_ipc_receiver_setup_and_launch(
+            dir.clone(),
+            Vec::new(),
+            None,
+            None,
+            true,
+            None,
+            None,
+        );
+        assert_eq!(default.launcher.setup_choice, LauncherMode::CustomAosp);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

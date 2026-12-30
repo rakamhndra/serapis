@@ -20,5 +20,6 @@ These are accepted for the alpha and are stated in the UI rather than hidden.
 | Single-monitor presenter and no IME | accepted Windows 2D presenter limits ([ADR-0007](../adr/0007-window-ownership.md)) |
 | Fixed scanout pool at VM start | the M3 shell allocates displays at session start with no display hot-add ([ADR-0017](../adr/0017-m3-host-task-windows.md)) |
 | External CLI `app launch` is not adopted by the shell | per-app tasks are launched from `serapis-shell.exe` or its `--launch` flag ([ADR-0017](../adr/0017-m3-host-task-windows.md)) |
+| AOSP starts lazily on the first app launch | the tray-resident shell keeps sign-in light; the first AOSP app or shortcut launch waits for a cold guest boot while cached shortcuts stay listed ([ADR-0041](../adr/0041-tray-resident-shell-and-lazy-aosp.md)) |
 
 Not finished in this alpha: `app uninstall`, `app launch --wait-ready`, and audio capture or microphone support.

@@ -107,6 +107,22 @@ It works when the session is stopped or failed to boot.
 `--output` the file is `serapis-diag-<timestamp>.zip` in the current directory.
 The archive contract, caps, redaction, and allow-list are in [ADR-0024](../adr/0024-diagnostics-bundle-contract.md).
 
+### 3.3 `serapis-shell` launcher flags
+
+`serapis-shell.exe` accepts these launcher flags in addition to `--data-dir`.
+
+| Option | Meaning |
+|---|---|
+| `--setup` | open Setup instead of the home view |
+| `--setup-mode <mode>` | preselect `custom_aosp` or `my_phone` in Setup; requires `--setup` and may appear once |
+| `--tray` | start tray-resident without opening the launcher window; cannot be combined with `--setup`, `--setup-mode`, `--install-apk`, `--launch`, or `--launch-app` |
+| `--install-apk <path>` | prefill the APK install path |
+| `--launch <package>` | launch a package after the session starts |
+| `--launch-app <package>` | launch a pinned app through `--backend <mode>` |
+
+The installer starts Setup with `serapis-shell.exe --setup --setup-mode <mode>` and registers
+autostart as `serapis-shell.exe --tray`.
+
 ## 4. Idempotence
 
 `serapis init` must be safe to run repeatedly. Running `init` on a correct installation must

@@ -22,6 +22,8 @@ pub struct ShellArgs {
     pub data_dir: Option<PathBuf>,
     pub install_apk: Option<PathBuf>,
     pub setup: bool,
+    pub setup_mode: Option<LauncherMode>,
+    pub tray: bool,
     pub launch_app: Option<String>,
     pub launch_backend: Option<LauncherMode>,
 }
@@ -95,11 +97,47 @@ where
             "--setup" => {
                 parsed.setup = true;
             }
+            "--setup-mode" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--setup-mode requires a mode".to_owned())?;
+                if parsed.setup_mode.is_some() {
+                    return Err("--setup-mode may be given only once".to_owned());
+                }
+                let raw = value.to_string_lossy();
+                let mode = LauncherMode::parse(&raw).ok_or_else(|| {
+                    let accepted = accepted_backends
+                        .iter()
+                        .map(|mode| mode.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" or ");
+                    format!("--setup-mode must be {accepted}, got {raw:?}")
+                })?;
+                parsed.setup_mode = Some(mode);
+            }
+            "--tray" => {
+                parsed.tray = true;
+            }
             other => return Err(format!("unrecognized argument: {other}")),
         }
     }
     if parsed.setup && parsed.install_apk.is_some() {
         return Err("--setup and --install-apk are mutually exclusive".to_owned());
+    }
+    if parsed.setup_mode.is_some() && !parsed.setup {
+        return Err("--setup-mode requires --setup".to_owned());
+    }
+    if parsed.tray
+        && (parsed.setup
+            || parsed.setup_mode.is_some()
+            || parsed.install_apk.is_some()
+            || !parsed.launches.is_empty()
+            || launch_package.is_some())
+    {
+        return Err(
+            "--tray cannot be combined with --launch, --launch-app, --setup, --install-apk, or --setup-mode"
+                .to_owned(),
+        );
     }
     if launch_package.is_some()
         && (parsed.setup || parsed.install_apk.is_some() || !parsed.launches.is_empty())
@@ -517,5 +555,71 @@ mod tests {
     fn unknown_shell_argument_is_rejected() {
         let error = parse_shell_args(["--install_apk", "samples/app.apk"]).unwrap_err();
         assert!(error.contains("unrecognized argument"), "{error}");
+    }
+
+    #[test]
+    fn setup_mode_is_parsed_for_both_modes() {
+        let aosp = parse_shell_args(["--setup", "--setup-mode", "custom_aosp"]).unwrap();
+        assert!(aosp.setup);
+        assert_eq!(aosp.setup_mode, Some(LauncherMode::CustomAosp));
+
+        let phone = parse_shell_args(["--setup-mode", "my_phone", "--setup"]).unwrap();
+        assert!(phone.setup);
+        assert_eq!(phone.setup_mode, Some(LauncherMode::MyPhone));
+
+        let plain = parse_shell_args(["--setup"]).unwrap();
+        assert_eq!(plain.setup_mode, None);
+    }
+
+    #[test]
+    fn setup_mode_rejects_invalid_duplicate_missing_and_bare_forms() {
+        let invalid = parse_shell_args(["--setup", "--setup-mode", "bogus"]).unwrap_err();
+        assert!(invalid.contains("--setup-mode"), "{invalid}");
+
+        let duplicate = parse_shell_args([
+            "--setup",
+            "--setup-mode",
+            "custom_aosp",
+            "--setup-mode",
+            "my_phone",
+        ])
+        .unwrap_err();
+        assert!(duplicate.contains("only once"), "{duplicate}");
+
+        let missing = parse_shell_args(["--setup", "--setup-mode"]).unwrap_err();
+        assert!(missing.contains("requires a mode"), "{missing}");
+
+        let without_setup = parse_shell_args(["--setup-mode", "my_phone"]).unwrap_err();
+        assert!(
+            without_setup.contains("requires --setup"),
+            "{without_setup}"
+        );
+    }
+
+    #[test]
+    fn tray_flag_is_parsed_alone_and_rejected_with_other_requests() {
+        let tray = parse_shell_args(["--tray"]).unwrap();
+        assert!(tray.tray);
+        assert!(!tray.setup);
+        assert!(parse_shell_args(["--tray", "--data-dir", "data"]).is_ok());
+        assert!(!parse_shell_args(Vec::<String>::new()).unwrap().tray);
+
+        for args in [
+            vec!["--tray", "--setup"],
+            vec!["--tray", "--setup", "--setup-mode", "my_phone"],
+            vec!["--tray", "--install-apk", "app.apk"],
+            vec!["--tray", "--launch", "com.example"],
+            vec!["--tray", "--launch-app", "com.example"],
+            vec![
+                "--tray",
+                "--backend",
+                "my_phone",
+                "--launch-app",
+                "com.example",
+            ],
+        ] {
+            let error = parse_shell_args(args).unwrap_err();
+            assert!(error.contains("--tray cannot be combined"), "{error}");
+        }
     }
 }

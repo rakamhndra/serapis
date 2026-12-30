@@ -74,14 +74,16 @@ struct ShellHandle {
     app: SharedShell,
     window: Rc<Cell<isize>>,
     ui_wake: AtomicWake,
+    start_hidden: bool,
 }
 
 impl ShellHandle {
-    fn new(app: App, ui_wake: AtomicWake) -> Self {
+    fn new(app: App, ui_wake: AtomicWake, start_hidden: bool) -> Self {
         Self {
             app: Rc::new(RefCell::new(app)),
             window: Rc::new(Cell::new(0)),
             ui_wake,
+            start_hidden,
         }
     }
 }
@@ -134,9 +136,9 @@ fn ensure_icon(data_dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// Run the WinUI 3 application until every window and the tray icon close.
-pub fn run(app: App, ui_wake: AtomicWake) -> Result<(), String> {
+pub fn run(app: App, ui_wake: AtomicWake, start_hidden: bool) -> Result<(), String> {
     let icon_path = ensure_icon(&app.data_dir)?;
-    let shell = ShellHandle::new(app, ui_wake);
+    let shell = ShellHandle::new(app, ui_wake, start_hidden);
     let input = ShellAppInput {
         shell,
         icon_path: icon_path.to_string_lossy().into_owned(),
@@ -897,7 +899,14 @@ impl Component for Launcher {
         let shown_error = snapshot.error_dialog.clone();
         let error_open = shown_error.is_some();
         let timer = Some(context.set_timeout(TICK_INTERVAL, Message::Tick));
-        if !context.run_window(|window| Message::WindowReady(window.as_raw() as isize)) {
+        let start_hidden = input.start_hidden;
+        if !context.run_window(move |window| {
+            let handle = window.as_raw() as isize;
+            if start_hidden {
+                hide_launcher_window(handle);
+            }
+            Message::WindowReady(handle)
+        }) {
             crate::shell_log!("launcher window capture was not staged");
         }
         Self {
