@@ -72,6 +72,7 @@ fn launcher_registers_landscape_bento_labels() {
         "Volume failed",
         "No active windows",
         "Setup phone tools",
+        "Delete phone tools",
         "Locate folder",
         "Tools folder",
         "Setup AOSP",

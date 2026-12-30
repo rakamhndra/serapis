@@ -67,7 +67,8 @@ use crate::launcher_state::{
 use crate::native::Attachment;
 use crate::phone_identity;
 use crate::phone_setup::{
-    PhoneToolsProgress, pick_phone_tools_folder, setup_phone_tools, validate_tools_folder,
+    PhoneToolsProgress, delete_phone_tools, pick_phone_tools_folder, setup_phone_tools,
+    validate_tools_folder,
 };
 use crate::phone_tools::{ToolKind, ToolStatus, probe_phone_tools_in_dir};
 use crate::scrcpy_runner::{self, ScrcpyOrchestrator};
@@ -557,6 +558,7 @@ impl App {
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
+        launcher.phone_tools_dir = settings.phone_tools_dir.clone();
         match ShortcutManifest::load(&data_dir) {
             Ok(manifest) => launcher.pinned_shortcuts = manifest.entries,
             Err(error) => crate::shell_log!("shortcut manifest load failed: {error}"),
@@ -1556,6 +1558,7 @@ impl App {
                     Ok(()) => {
                         crate::shell_log!("phone tools folder saved");
                         self.launcher.phone_tools_dir_input = directory.display().to_string();
+                        self.launcher.phone_tools_dir = Some(directory);
                         self.launcher.phone_tools_error = None;
                         self.launcher.adb_status = None;
                         self.launcher.scrcpy_status = None;
@@ -1643,6 +1646,40 @@ impl App {
             cancel.store(true, Ordering::SeqCst);
             crate::shell_log!("phone tools setup cancel requested");
         }
+    }
+
+    fn delete_phone_tools(&mut self) {
+        if self.phone_tools_setup_cancel.is_some() {
+            crate::shell_log!("phone tools delete refused while setup is running");
+            return;
+        }
+        let configured = self.settings.phone_tools_dir.clone();
+        if let Err(error) = delete_phone_tools(&self.data_dir, configured.as_deref()) {
+            crate::shell_log!("phone tools delete failed: {error}");
+            self.launcher.phone_tools_error = Some(error.clone());
+            self.report_error("Delete failed", error);
+            self.wake.wake();
+            return;
+        }
+        crate::shell_log!("phone tools deleted");
+        if configured.is_some() {
+            self.settings.phone_tools_dir = None;
+            if let Err(error) = self.settings.save(&self.data_dir) {
+                self.settings.phone_tools_dir = configured;
+                crate::shell_log!("phone tools settings save failed: {error}");
+                self.launcher.phone_tools_error = Some("Save failed".to_owned());
+                self.report_error("Save failed", format!("cannot save tools folder: {error}"));
+                self.wake.wake();
+                return;
+            }
+        }
+        self.launcher.phone_tools_dir = None;
+        self.launcher.phone_tools_dir_input.clear();
+        self.launcher.phone_tools_error = None;
+        self.launcher.adb_status = None;
+        self.launcher.scrcpy_status = None;
+        self.refresh_phone_tools();
+        self.wake.wake();
     }
 
     fn start_image_download(&mut self) {
@@ -3560,6 +3597,7 @@ impl App {
             LauncherIntent::DeleteImage => self.delete_image(),
             LauncherIntent::RefreshPhoneTools => self.refresh_phone_tools(),
             LauncherIntent::SetupPhoneTools => self.start_phone_tools_setup(),
+            LauncherIntent::DeletePhoneTools => self.delete_phone_tools(),
             LauncherIntent::CancelPhoneToolsSetup => self.cancel_phone_tools_setup(),
             LauncherIntent::LocatePhoneToolsFolder => self.locate_phone_tools_folder(),
             LauncherIntent::SetPhoneToolsDir(path) => self.apply_phone_tools_dir(path),
@@ -3680,6 +3718,7 @@ impl App {
                             match self.settings.save(&self.data_dir) {
                                 Ok(()) => {
                                     self.launcher.phone_tools_error = None;
+                                    self.launcher.phone_tools_dir = Some(directory.clone());
                                     self.launcher.phone_tools_dir_input =
                                         directory.to_string_lossy().into_owned();
                                 }

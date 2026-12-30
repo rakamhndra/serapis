@@ -125,6 +125,66 @@ pub fn validate_tools_folder(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Remove the Serapis-managed tools root and any configured tools folder.
+///
+/// The managed `<data-dir>/tools` root is always removed when present.
+/// A configured folder outside that root is removed only when it is not the data directory, an
+/// ancestor of the data directory, or a filesystem root, so a stale setting cannot delete user data.
+pub fn delete_phone_tools(data_dir: &Path, configured: Option<&Path>) -> Result<(), String> {
+    let managed_root = data_dir.join("tools");
+    if let Some(directory) = configured
+        && !directory.starts_with(&managed_root)
+        && !is_safe_configured_tools_dir(directory, data_dir)
+    {
+        crate::shell_log!(
+            "phone tools delete refused unsafe folder: {}",
+            directory.display()
+        );
+        return Err("Delete failed".to_owned());
+    }
+    remove_tools_path(&managed_root)?;
+    if let Some(directory) = configured
+        && !directory.starts_with(&managed_root)
+    {
+        remove_tools_path(directory)?;
+    }
+    Ok(())
+}
+
+fn is_safe_configured_tools_dir(directory: &Path, data_dir: &Path) -> bool {
+    if directory.as_os_str().is_empty() || directory.parent().is_none() {
+        return false;
+    }
+    let absolute = |path: &Path| {
+        std::fs::canonicalize(path)
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let directory = absolute(directory);
+    let data_dir = absolute(data_dir);
+    directory != data_dir && !data_dir.starts_with(&directory)
+}
+
+fn remove_tools_path(path: &Path) -> Result<(), String> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            crate::shell_log!("phone tools delete probe failed: {error}");
+            return Err("Delete failed".to_owned());
+        }
+    };
+    let result = if metadata.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    result.map_err(|error| {
+        crate::shell_log!("phone tools delete failed: {error}");
+        "Delete failed".to_owned()
+    })
+}
+
 /// Download, verify, extract, and install the pinned scrcpy release into `<data-dir>/tools/scrcpy`.
 pub fn setup_phone_tools<F>(
     data_dir: &Path,

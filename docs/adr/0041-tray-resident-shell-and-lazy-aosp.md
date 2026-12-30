@@ -15,7 +15,7 @@ Android's `sys.boot_completed` property alone can report completion before the f
 ## Decision
 
 1. The shell lives in the tray independently of the launcher window.
-   Closing the launcher window hides it, and the process stays resident with its tray icon until the user exits from the tray menu.
+   Minimizing the launcher window from its title bar hides it to the tray, while closing the launcher window stops the session and exits the process.
    The `--tray` flag starts the resident shell with the launcher window hidden.
 2. The installer registers `serapis-shell.exe --tray` as a per-user sign-in autostart entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` named `Serapis` ([ADR-0042](0042-two-option-installer-and-runtime-payload.md)).
 3. AOSP starts lazily on the first app or shortcut launch instead of when the tray shell starts.

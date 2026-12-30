@@ -266,6 +266,7 @@ struct Snapshot {
     active_phone_windows: Vec<ScrcpyWindowInfo>,
     pinned_shortcuts: Vec<ShortcutEntry>,
     phone_tools_dir_input: String,
+    phone_tools_dir: Option<PathBuf>,
     phone_tools_progress: Option<PhoneToolsProgress>,
     phone_tools_error: Option<String>,
 }
@@ -312,6 +313,7 @@ impl Snapshot {
             active_phone_windows: view.active_phone_windows.clone(),
             pinned_shortcuts: view.pinned_shortcuts.clone(),
             phone_tools_dir_input: view.phone_tools_dir_input.clone(),
+            phone_tools_dir: view.phone_tools_dir.clone(),
             phone_tools_progress: view.phone_tools_progress,
             phone_tools_error: view.phone_tools_error.clone(),
         }
@@ -331,6 +333,10 @@ impl Snapshot {
 
     fn scrcpy_ready(&self) -> bool {
         matches!(self.scrcpy_status.as_ref(), Some(ToolStatus::Ready { .. }))
+    }
+
+    fn shows_delete_phone_tools(&self) -> bool {
+        self.phone_tools_dir.is_some() && self.adb_ready() && self.scrcpy_ready()
     }
 
     fn selected_adb_device(&self) -> Option<&AdbDevice> {
@@ -524,8 +530,7 @@ fn hint_text(target: &str) -> &'static str {
         "diagnostics" => "Collects logs and config",
         "data_folder" => "Opens the data folder",
         "delete_image" => "Removes the AOSP image files",
-        "minimize" => "Hides to the tray",
-        "close" => "Stops Serapis and quits",
+        "delete_tools" => "Removes installed phone tools",
         "refresh_tools" => "Checks ADB and scrcpy again",
         "setup_tools" => "Installs scrcpy and ADB",
         "locate_tools" => "Picks the tools folder",
@@ -610,8 +615,8 @@ enum Message {
     DismissError,
     DismissNotice,
     WindowReady(isize),
-    MinimizeWindow,
-    QuitApp,
+    DeleteToolsStart,
+    DeleteToolsCancel,
     Drop(DroppedData),
     HintEnter(&'static str),
     HintLeave,
@@ -633,6 +638,7 @@ struct Launcher {
     shown_error: Option<ErrorDialog>,
     notice_open: bool,
     shown_notice: Option<String>,
+    delete_tools_confirm: bool,
     epoch: Instant,
     reported_tray_label: &'static str,
 }
@@ -660,6 +666,7 @@ impl Launcher {
         if snapshot.setup_active && !self.was_setup_active {
             self.setup_choice = snapshot.setup_choice;
             self.delete_confirm = false;
+            self.delete_tools_confirm = false;
         }
         if self.was_setup_active && !snapshot.setup_active {
             self.tab = LauncherTab::Home;
@@ -883,31 +890,57 @@ impl Launcher {
                 ),
             ));
         } else {
+            let mut actions: Vec<View> = Vec::new();
+            if snapshot.shows_delete_phone_tools() {
+                if self.delete_tools_confirm {
+                    actions.push(hinted(
+                        context,
+                        "delete_tools",
+                        Button::new().content("Confirm delete").on_click(
+                            context
+                                .callback(|()| Message::Intent(LauncherIntent::DeletePhoneTools)),
+                        ),
+                    ));
+                    actions.push(hinted(
+                        context,
+                        "cancel",
+                        Button::new()
+                            .content("Cancel")
+                            .on_click(context.callback(|()| Message::DeleteToolsCancel)),
+                    ));
+                } else {
+                    actions.push(hinted(
+                        context,
+                        "delete_tools",
+                        Button::new()
+                            .content("Delete phone tools")
+                            .on_click(context.callback(|()| Message::DeleteToolsStart)),
+                    ));
+                }
+            } else {
+                actions.push(hinted(
+                    context,
+                    "setup_tools",
+                    Button::new()
+                        .content("Setup phone tools")
+                        .style(ButtonStyle::Accent)
+                        .on_click(
+                            context.callback(|()| Message::Intent(LauncherIntent::SetupPhoneTools)),
+                        ),
+                ));
+            }
+            actions.push(hinted(
+                context,
+                "locate_tools",
+                Button::new().content("Locate folder").on_click(
+                    context.callback(|()| Message::Intent(LauncherIntent::LocatePhoneToolsFolder)),
+                ),
+            ));
             rows.push(
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
-                    .children((
-                        hinted(
-                            context,
-                            "setup_tools",
-                            Button::new()
-                                .content("Setup phone tools")
-                                .style(ButtonStyle::Accent)
-                                .on_click(context.callback(|()| {
-                                    Message::Intent(LauncherIntent::SetupPhoneTools)
-                                })),
-                        ),
-                        hinted(
-                            context,
-                            "locate_tools",
-                            Button::new()
-                                .content("Locate folder")
-                                .on_click(context.callback(|()| {
-                                    Message::Intent(LauncherIntent::LocatePhoneToolsFolder)
-                                })),
-                        ),
-                    ))
+                    .children(actions)
                     .into(),
             );
         }
@@ -1962,6 +1995,7 @@ impl Component for Launcher {
             shown_error,
             notice_open,
             shown_notice,
+            delete_tools_confirm: false,
             epoch: Instant::now(),
             reported_tray_label,
         }
@@ -1972,7 +2006,7 @@ impl Component for Launcher {
             Message::Tick => {
                 let handle = context.input().window.get();
                 if handle != 0 && crate::native::take_window_close_requests().contains(&handle) {
-                    // Runs the same shutdown and exit path as the in-app Close control; the
+                    // Runs the session shutdown and exit path for the title-bar Close request; the
                     // request is routed through the application root, not answered here.
                     self.request_quit(context);
                 }
@@ -2013,15 +2047,15 @@ impl Component for Launcher {
                     crate::shell_log!("cannot guard launcher window close: {error}");
                 }
             }
-            Message::MinimizeWindow => hide_launcher_window(context.input().window.get()),
-            Message::QuitApp => self.request_quit(context),
             Message::Tab(tab) => {
                 self.tab = tab;
                 self.delete_confirm = false;
+                self.delete_tools_confirm = false;
             }
             Message::Intent(intent) => {
                 dispatch_intent(context.input(), intent);
                 self.delete_confirm = false;
+                self.delete_tools_confirm = false;
                 self.refresh(context.input());
             }
             Message::SetupChoice(mode) => self.setup_choice = mode,
@@ -2081,6 +2115,8 @@ impl Component for Launcher {
             }
             Message::DeleteStart => self.delete_confirm = true,
             Message::DeleteCancel => self.delete_confirm = false,
+            Message::DeleteToolsStart => self.delete_tools_confirm = true,
+            Message::DeleteToolsCancel => self.delete_tools_confirm = false,
             Message::DismissError => {
                 self.error_open = false;
                 {
@@ -2181,32 +2217,10 @@ impl Component for Launcher {
             .foreground(MUTED)
             .text_wrapping(TextWrapping::Wrap)
             .vertical_alignment(VerticalAlignment::Center);
-        let header = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
-            .column_spacing(8.0)
-            .children((
-                hint_line,
-                hinted_at(
-                    context,
-                    "minimize",
-                    1,
-                    Button::new()
-                        .content("Minimize")
-                        .on_click(context.callback(|()| Message::MinimizeWindow)),
-                ),
-                hinted_at(
-                    context,
-                    "close",
-                    2,
-                    Button::new()
-                        .content("Close")
-                        .on_click(context.callback(|()| Message::QuitApp)),
-                ),
-            ));
         let layout = Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .row_spacing(8.0)
-            .children((header.grid_row(0), body.grid_row(1)));
+            .children((hint_line.grid_row(0), body.grid_row(1)));
         Border::new()
             .background(SURFACE)
             .padding(Thickness::uniform(16.0))
@@ -2334,5 +2348,25 @@ mod tests {
         assert_eq!(snapshot.phone_app_search_input, "note");
         assert!(parse_host_port("not-a-host").is_err());
         assert!(validate_pairing_code("12345").is_err());
+    }
+
+    #[test]
+    fn delete_phone_tools_shows_only_for_configured_ready_tools() {
+        let mut view = LauncherView::default();
+        let ready = Snapshot::from_view(&view);
+        assert!(!ready.shows_delete_phone_tools());
+        view.adb_status = Some(ready_tool());
+        view.scrcpy_status = Some(ToolStatus::Ready {
+            path: PathBuf::from("scrcpy"),
+            version: (5, 1, 0),
+        });
+        let path_only = Snapshot::from_view(&view);
+        assert!(!path_only.shows_delete_phone_tools());
+        view.phone_tools_dir = Some(PathBuf::from("tools"));
+        let managed = Snapshot::from_view(&view);
+        assert!(managed.shows_delete_phone_tools());
+        view.scrcpy_status = Some(ToolStatus::Missing);
+        let missing = Snapshot::from_view(&view);
+        assert!(!missing.shows_delete_phone_tools());
     }
 }

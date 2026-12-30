@@ -56,8 +56,6 @@ pub fn run(app: App, ui_wake: AtomicWake, start_hidden: bool) -> Result<(), Stri
 enum Message {
     Tick,
     Intent(LauncherIntent),
-    Minimize,
-    Quit,
     DismissError,
     HintEnter(&'static str),
     HintLeave,
@@ -114,8 +112,6 @@ fn hint_text(target: &str) -> &'static str {
         "stop" => "Stops session",
         "refresh_apps" => "Reloads installed apps",
         "launch" => "Opens app window",
-        "minimize" => "Hides to tray",
-        "close" => "Stops Serapis and quits",
         _ => "",
     }
 }
@@ -248,23 +244,13 @@ fn build_widgets(
     hint.set_hexpand(true);
     hint.set_halign(gtk::Align::Start);
     hint.set_xalign(0.0);
-    let minimize = gtk::Button::with_label("Minimize");
-    let close = gtk::Button::with_label("Close");
-    connect_clicked(&minimize, Message::Minimize, sender);
-    connect_clicked(&close, Message::Quit, sender);
-    attach_hint(&minimize, "minimize", sender);
-    attach_hint(&close, "close", sender);
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.append(&hint);
-    footer.append(&minimize);
-    footer.append(&close);
 
     content.append(&status_row);
     content.append(&actions);
     content.append(&apps_title);
     content.append(&scroller);
     content.append(&error_row);
-    content.append(&footer);
+    content.append(&hint);
     root.set_content(Some(&content));
 
     ShellWidgets {
@@ -372,10 +358,15 @@ impl LinuxShell {
         self.window.close();
     }
 
+    fn present(&self) {
+        self.window.unminimize();
+        self.window.present();
+    }
+
     fn handle_tray_action(&mut self) {
         let action = self.tray_actions.swap(TRAY_ACTION_NONE, Ordering::Relaxed);
         match action {
-            TRAY_ACTION_OPEN => self.window.present(),
+            TRAY_ACTION_OPEN => self.present(),
             TRAY_ACTION_TOGGLE => dispatch_tray_toggle(&self.app),
             TRAY_ACTION_QUIT => self.quit(),
             _ => {}
@@ -439,6 +430,25 @@ impl SimpleComponent for LinuxShell {
             }
             gtk::glib::Propagation::Proceed
         });
+        let minimize_window = root.clone();
+        root.connect_realize(move |window| {
+            let Some(surface) = window.surface() else {
+                return;
+            };
+            let Ok(toplevel) = surface.downcast::<gtk::gdk::Toplevel>() else {
+                return;
+            };
+            let weak = minimize_window.downgrade();
+            toplevel.connect_state_notify(move |toplevel| {
+                if toplevel
+                    .state()
+                    .contains(gtk::gdk::ToplevelState::MINIMIZED)
+                    && let Some(window) = weak.upgrade()
+                {
+                    window.set_visible(false);
+                }
+            });
+        });
         let widgets = build_widgets(&root, &snapshot, &sender);
         let tick_sender = sender.clone();
         let tick = Some(gtk::glib::timeout_add_local(TICK_INTERVAL, move || {
@@ -483,7 +493,7 @@ impl SimpleComponent for LinuxShell {
                 };
                 for effect in effects {
                     match effect {
-                        IpcUiEffect::ShowLauncher => self.window.present(),
+                        IpcUiEffect::ShowLauncher => self.present(),
                     }
                 }
                 if tray_label != self.tray_label {
@@ -500,8 +510,6 @@ impl SimpleComponent for LinuxShell {
                 dispatch_intent(&self.app, intent);
                 self.refresh_snapshot();
             }
-            Message::Minimize => self.window.set_visible(false),
-            Message::Quit => self.quit(),
             Message::DismissError => {
                 if let Ok(mut app) = self.app.try_borrow_mut() {
                     app.launcher.dismiss_error_dialog();

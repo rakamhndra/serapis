@@ -25,10 +25,11 @@ It is the identity and filter contract for `anti-slop`: `DESIGN.md` supplies ide
 
 ### Launcher window
 
-- The launcher is window-only: fixed 4:3 aspect ratio, non-maximizable, no fullscreen, and a native title bar.
+- The launcher is window-only: fixed 4:3 aspect ratio, non-maximizable, no fullscreen, and a native title bar with the standard Windows minimize and close buttons.
+- The launcher header and content never duplicate the Minimize or Close window buttons; those controls live only in the native title bar.
 - The resident core is tray-first and lives independent of the launcher window.
-- Minimizing the launcher hides it to the tray and leaves the resident core and tray icon running.
-- Closing the launcher stops Serapis and exits the process.
+- The title-bar Minimize button hides the launcher to the tray and leaves the resident core and tray icon running.
+- The title-bar Close button, Alt+F4, or the tray Quit stops Serapis and exits the process.
 - The system tray menu is the always-available surface and exposes open launcher, one dynamic start or stop action, and quit.
 - Per-app Android task windows remain native Win32 host windows implemented in `serapis-vmm-control` and are not hosted inside the launcher.
 - App loading, setup, settings, diagnostics, and error feedback stay inside the launcher or native dialogs, not in tray-only messages.

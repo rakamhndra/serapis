@@ -21,8 +21,8 @@ Per-app Android task windows already rely on the Win32 host-window and `attach_w
 2. The Windows build script stages the self-contained runtime and adds `/DELAYLOAD:api-ms-win-appmodel-runtime-l1-1-5.dll` plus `delayimp.lib` as binary link arguments so the binary starts on Windows 10 22H2.
 3. Per-app Android task windows stay native Win32 host windows implemented in `serapis-vmm-control`, with no child-HWND interop into the WinUI 3 process and no crosvm or `LaunchSpec` change.
 4. The resident core is tray-first through `NotifyIcon`, with a tray menu that opens the launcher, exposes one dynamic start or stop action, and quits.
-   The launcher opens from the tray or first run as a fixed 4:3, non-maximizable window with a dark default, minimal copy, and delayed hover hints through the toolkit-neutral `DelayedHover` policy.
-   Minimizing the launcher hides it to the tray, and closing the launcher from the in-app Close control, title-bar close, or Alt+F4 stops the session and exits the process.
+   The launcher opens from the tray or first run as a fixed 4:3, non-maximizable window with standard Windows title-bar Minimize and Close buttons, a dark default, minimal copy, and delayed hover hints through the toolkit-neutral `DelayedHover` policy; the launcher header and content do not duplicate those window buttons.
+   Minimizing the launcher from the title bar hides it to the tray, and closing the launcher from the title-bar Close button, Alt+F4, or `WM_CLOSE` stops the session and exits the process.
 5. The workspace MSRV is raised to 1.95 for `windows-reactor`, and egui/eframe and the M3 Expressive host UI are removed rather than kept as a second stack.
 
 ## Alternatives

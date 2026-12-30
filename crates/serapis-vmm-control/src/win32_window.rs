@@ -87,6 +87,16 @@ const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const CW_USEDEFAULT: i32 = i32::MIN;
 /// `WM_CLOSE`: the user asked to close the window.
 const WM_CLOSE: Uint = 0x0010;
+/// `WM_SIZE`: the window changed size or minimized state.
+const WM_SIZE: Uint = 0x0005;
+/// `SIZE_MINIMIZED`: `WM_SIZE` reports a minimized window.
+const SIZE_MINIMIZED: usize = 0;
+/// `WM_SYSCOMMAND`: a system menu or caption command was chosen.
+const WM_SYSCOMMAND: Uint = 0x0112;
+/// `SC_MINIMIZE`: the caption minimize command.
+const SC_MINIMIZE: usize = 0xF020;
+/// Low bits of `WM_SYSCOMMAND`'s `wParam` that carry the command id.
+const SC_COMMAND_MASK: usize = 0xFFF0;
 /// `WM_GETMINMAXINFO`: the system asks for the window's sizing constraints.
 const WM_GETMINMAXINFO: Uint = 0x0024;
 /// `WM_NCDESTROY`: the window has been destroyed and the guard can be removed.
@@ -951,12 +961,15 @@ fn remove_close_guard(handle: isize) {
     guards.retain(|guard| guard.window != handle);
 }
 
-/// Ignores `WM_CLOSE` for `handle` until [`allow_window_close`] is called.
+/// Ignores `WM_CLOSE` for `handle` until [`allow_window_close`] is called, and turns native
+/// minimize commands into a hide-to-tray request.
 ///
 /// This prevents Alt+F4 and taskbar close requests from destroying a window whose component drives
 /// a tray-resident pump; the shell still closes it cleanly through the application exit path.
-/// Each swallowed request is queued for [`take_window_close_requests`] so the UI can run its
+/// Each swallowed close request is queued for [`take_window_close_requests`] so the UI can run its
 /// shutdown path before allowing the close.
+/// The caption minimize command and a minimized `WM_SIZE` hide the window instead of minimizing
+/// it, so the launcher stays tray-resident until restored with [`show_window`].
 pub fn prevent_window_close(handle: isize) -> io::Result<()> {
     require_window(handle)?;
     {
@@ -973,13 +986,14 @@ pub fn prevent_window_close(handle: isize) -> io::Result<()> {
     if previous == 0 {
         return Err(win32_failure("GetWindowLongPtrW"));
     }
-    // SAFETY: `handle` names a live window and `close_guard_proc` is a valid WNDPROC that forwards
-    // every message except a disallowed `WM_CLOSE` to the previous procedure.
+    // SAFETY: `handle` names a live window and `window_guard_proc` is a valid WNDPROC that forwards
+    // every message except a disallowed `WM_CLOSE` to the previous procedure and hides on
+    // minimize commands.
     let replaced = unsafe {
         SetWindowLongPtrW(
             handle as Handle,
             GWLP_WNDPROC,
-            close_guard_proc as *const () as usize as isize,
+            window_guard_proc as *const () as usize as isize,
         )
     };
     if replaced == 0 {
@@ -1023,7 +1037,7 @@ pub fn take_window_close_requests() -> Vec<isize> {
     }
 }
 
-unsafe extern "system" fn close_guard_proc(
+unsafe extern "system" fn window_guard_proc(
     window: Handle,
     message: Uint,
     wparam: usize,
@@ -1048,6 +1062,17 @@ unsafe extern "system" fn close_guard_proc(
     }
     match guard {
         Some((previous, _)) => {
+            let minimize_command =
+                message == WM_SYSCOMMAND && (wparam & SC_COMMAND_MASK) == SC_MINIMIZE;
+            let minimized = message == WM_SIZE && wparam == SIZE_MINIMIZED;
+            if minimize_command || minimized {
+                // SAFETY: `window` is the live window currently dispatching this message; hiding it
+                // only changes visibility and keeps the window alive for tray restore.
+                unsafe {
+                    ShowWindow(window, SW_HIDE);
+                }
+                return 0;
+            }
             // SAFETY: `previous` was the window procedure replaced by `prevent_window_close`, and
             // all arguments are the system-supplied values forwarded unchanged.
             unsafe { CallWindowProcW(previous, window, message, wparam, lparam) }
@@ -2456,6 +2481,66 @@ mod tests {
         assert_eq!(after & !WS_SYSMENU, before & !WS_SYSMENU);
         assert_eq!(ex_after, ex_before);
         disable_close_button(handle).expect("second call is a no-op");
+    }
+
+    #[test]
+    fn window_guard_hides_minimized_launcher_to_tray_and_restores_it() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        let _serial = CLOSE_QUEUE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let title = format!(
+            "Serapis minimize-guard test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 320, 480).expect("create host window");
+        let _guard = TaskWindowGuard(handle);
+        prevent_window_close(handle).expect("install window guard");
+        // SAFETY: `handle` is a live top-level window owned by this test thread.
+        unsafe {
+            ShowWindow(handle as Handle, SW_SHOW);
+        }
+        // SAFETY: `handle` is live; `IsWindowVisible` only queries its state.
+        assert!(unsafe { IsWindowVisible(handle as Handle) } != 0);
+        // SAFETY: `handle` is live and the system minimize command carries no pointers.
+        unsafe {
+            SendMessageW(handle as Handle, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        }
+        // SAFETY: `handle` is still live; `IsWindowVisible` only queries its state.
+        assert!(
+            unsafe { IsWindowVisible(handle as Handle) } == 0,
+            "minimize must hide the launcher to the tray"
+        );
+        assert!(is_window(handle), "hidden launcher must stay alive");
+        show_window(handle).expect("restore hidden launcher");
+        // SAFETY: `handle` is live; `IsWindowVisible` only queries its state.
+        assert!(
+            unsafe { IsWindowVisible(handle as Handle) } != 0,
+            "restore from tray must show the launcher again"
+        );
+        // SAFETY: `handle` is live and the size message carries no pointers.
+        unsafe {
+            SendMessageW(handle as Handle, WM_SIZE, SIZE_MINIMIZED, 0);
+        }
+        // SAFETY: `handle` is still live; `IsWindowVisible` only queries its state.
+        assert!(
+            unsafe { IsWindowVisible(handle as Handle) } == 0,
+            "a native minimize must also hide the launcher to the tray"
+        );
+        show_window(handle).expect("restore after native minimize");
+        // SAFETY: `handle` is live; `IsWindowVisible` only queries its state.
+        assert!(unsafe { IsWindowVisible(handle as Handle) } != 0);
     }
 
     #[test]
