@@ -89,6 +89,18 @@ const CW_USEDEFAULT: i32 = i32::MIN;
 const WM_CLOSE: Uint = 0x0010;
 /// `WM_SIZE`: the window changed size or minimized state.
 const WM_SIZE: Uint = 0x0005;
+/// `WM_MOUSEMOVE`: pointer moved while a button state is described by `wParam`.
+const WM_MOUSEMOVE: Uint = 0x0200;
+/// `WM_LBUTTONDOWN`: left mouse button pressed.
+const WM_LBUTTONDOWN: Uint = 0x0201;
+/// `WM_LBUTTONUP`: left mouse button released.
+const WM_LBUTTONUP: Uint = 0x0202;
+/// `MK_LBUTTON`: the left mouse button is held during a mouse move.
+const MK_LBUTTON: usize = 0x0001;
+/// Number of intermediate mouse-move messages in one unlock swipe.
+const SWIPE_STEPS: i32 = 12;
+/// Delay between swipe move messages so the guest sees distinct touch samples.
+const SWIPE_STEP_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
 /// `SIZE_MINIMIZED`: `WM_SIZE` reports a minimized window.
 const SIZE_MINIMIZED: usize = 0;
 /// `WM_SYSCOMMAND`: a system menu or caption command was chosen.
@@ -163,6 +175,7 @@ unsafe extern "system" {
     fn IsWindow(window: Handle) -> Bool;
     fn IsWindowVisible(window: Handle) -> Bool;
     fn GetWindowTextW(window: Handle, text: *mut u16, max_count: i32) -> i32;
+    fn SetWindowTextW(window: Handle, text: *const u16) -> Bool;
     fn GetClassNameW(window: Handle, class_name: *mut u16, max_count: i32) -> i32;
     fn GetWindowRect(window: Handle, rect: *mut NativeRect) -> Bool;
     fn GetClientRect(window: Handle, rect: *mut NativeRect) -> Bool;
@@ -193,6 +206,7 @@ unsafe extern "system" {
         height: i32,
         flags: Uint,
     ) -> Bool;
+    fn PostMessageW(window: Handle, message: Uint, wparam: usize, lparam: isize) -> Bool;
     fn GetDpiForWindow(window: Handle) -> Uint;
     fn ClientToScreen(window: Handle, point: *mut Point) -> Bool;
     fn AttachThreadInput(attach: Dword, attach_to: Dword, do_attach: Bool) -> Bool;
@@ -588,22 +602,24 @@ pub fn pick_main_window(windows: &[WindowInfo]) -> Option<&WindowInfo> {
 
 /// Orders the top-level crosvm scanout windows by distinct client area, largest first.
 ///
-/// Hidden windows are included while they still have a positive client area, because the shell
-/// hides every scanout at boot and attaches them on demand. `EnumWindows` never reports child
-/// windows, so an attached scanout is excluded even though its class still starts with `CROSVM`.
+/// Hidden windows are included while they still have a client area above one pixel, because the
+/// shell hides every scanout at boot and attaches them on demand. crosvm also creates hidden 1x1
+/// placeholder `CROSVM_1` windows; they are ignored so they do not collide with a real scanout.
+/// `EnumWindows` never reports child windows, so an attached scanout is excluded even though its
+/// class still starts with `CROSVM`.
 pub fn guest_windows_by_area(windows: &[WindowInfo]) -> io::Result<Vec<isize>> {
     let mut scanouts: Vec<&WindowInfo> = windows
         .iter()
         .filter(|window| {
-            window.client_width > 0
-                && window.client_height > 0
+            window.client_width > 1
+                && window.client_height > 1
                 && window.class_name.starts_with("CROSVM")
         })
         .collect();
     if scanouts.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "no crosvm windows with a positive client area were found",
+            "no crosvm windows with a client area larger than one pixel were found",
         ));
     }
     scanouts.sort_by_key(|window| {
@@ -1542,6 +1558,85 @@ pub fn create_task_window(title: &str, width: i32, height: i32) -> io::Result<is
     Ok(window as isize)
 }
 
+/// Replaces a live task window's title, for example when the real app label arrives late.
+pub fn set_window_title(handle: isize, title: &str) -> io::Result<()> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the task window title must not be empty",
+        ));
+    }
+    require_window(handle)?;
+    let title = wide_string(trimmed);
+    // SAFETY: `handle` passed `IsWindow`, and `title` is a null-terminated wide string that
+    // outlives the call; `SetWindowTextW` only reads it during the call.
+    if unsafe { SetWindowTextW(handle as Handle, title.as_ptr()) } == 0 {
+        return Err(win32_failure("SetWindowTextW"));
+    }
+    Ok(())
+}
+
+fn mouse_lparam(x: i32, y: i32) -> isize {
+    let packed_x = (x as isize) & 0xFFFF;
+    let packed_y = (y as isize) & 0xFFFF;
+    (packed_y << 16) | packed_x
+}
+
+/// Posts an upward left-button drag to a crosvm display window, which crosvm forwards as touch.
+///
+/// The guest uses an insecure swipe keyguard in this image, so a 90% to 15% drag on display 0
+/// dismisses it without a guest-agent change. The move steps are spaced so the guest receives
+/// distinct touch samples instead of one coalesced jump.
+pub fn post_swipe_up(handle: isize) -> io::Result<()> {
+    require_window(handle)?;
+    let rect = client_rect(handle)?;
+    let width = rect.width();
+    let height = rect.height();
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the display window client area is too small for a swipe",
+        )
+    };
+    if width <= 1 || height <= 1 {
+        return Err(invalid());
+    }
+    let x = width.checked_div(2).ok_or_else(invalid)?;
+    let from_y = height
+        .checked_mul(9)
+        .and_then(|value| value.checked_div(10))
+        .ok_or_else(invalid)?;
+    let to_y = height
+        .checked_mul(15)
+        .and_then(|value| value.checked_div(100))
+        .ok_or_else(invalid)?;
+    if from_y <= to_y {
+        return Err(invalid());
+    }
+    let post = |message: Uint, wparam: usize, lparam: isize| -> io::Result<()> {
+        // SAFETY: `handle` passed `IsWindow`, and the message carries only plain integers; the call
+        // posts to the target window's queue and does not retain any Rust-side pointer.
+        if unsafe { PostMessageW(handle as Handle, message, wparam, lparam) } == 0 {
+            Err(win32_failure("PostMessageW"))
+        } else {
+            Ok(())
+        }
+    };
+    post(WM_LBUTTONDOWN, MK_LBUTTON, mouse_lparam(x, from_y))?;
+    for step in 1..=SWIPE_STEPS {
+        let offset = to_y
+            .checked_sub(from_y)
+            .and_then(|span| span.checked_mul(step))
+            .and_then(|value| value.checked_div(SWIPE_STEPS))
+            .ok_or_else(invalid)?;
+        let y = from_y.checked_add(offset).ok_or_else(invalid)?;
+        std::thread::sleep(SWIPE_STEP_DELAY);
+        post(WM_MOUSEMOVE, MK_LBUTTON, mouse_lparam(x, y))?;
+    }
+    post(WM_LBUTTONUP, 0, mouse_lparam(x, to_y))
+}
+
 /// Destroys a live task host window.
 ///
 /// Fails closed on a stale or invalid handle (`NotFound` from the pre-check) and removes any
@@ -2273,6 +2368,21 @@ mod tests {
         assert!(error.to_string().contains("crosvm"), "{error}");
     }
 
+    #[test]
+    fn hidden_one_pixel_crosvm_placeholders_do_not_collide_with_the_scanout() {
+        let mut scanout = titled(100, "", 720, 1080);
+        scanout.class_name = "CROSVM_1".to_owned();
+        scanout.visible = false;
+        let mut windows = vec![scanout];
+        for handle in 1..=15 {
+            let mut placeholder = titled(handle, "", 1, 1);
+            placeholder.class_name = "CROSVM_1".to_owned();
+            placeholder.visible = false;
+            windows.push(placeholder);
+        }
+        assert_eq!(guest_windows_by_area(&windows).unwrap(), vec![100]);
+    }
+
     fn zero_area_only() -> WindowInfo {
         let mut hidden = titled(7, "", 0, 0);
         hidden.class_name = "CROSVM_1".to_owned();
@@ -2597,6 +2707,56 @@ mod tests {
             take_task_window_close_requests().contains(&handle),
             "allowed WM_CLOSE must reach the previous window procedure"
         );
+    }
+
+    #[test]
+    fn a_swipe_up_posts_to_a_live_display_window_and_rejects_stale_handles() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        assert!(post_swipe_up(0).is_err());
+        let title = format!(
+            "Serapis swipe test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 320, 480).expect("create host window");
+        let _guard = TaskWindowGuard(handle);
+        post_swipe_up(handle).expect("post swipe to live window");
+    }
+
+    #[test]
+    fn task_window_title_can_be_updated_to_the_real_app_label() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        let title = format!(
+            "Serapis neutral title test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 320, 480).expect("create host window");
+        let _guard = TaskWindowGuard(handle);
+        set_window_title(handle, "VLC").expect("update title");
+        assert_eq!(window_info(handle).expect("window info").title, "VLC");
+        assert!(set_window_title(handle, "   ").is_err());
+        assert!(set_window_title(0, "VLC").is_err());
     }
 
     #[test]

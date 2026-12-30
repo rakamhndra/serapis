@@ -88,6 +88,17 @@ const PENDING_PHONE_LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 const PENDING_AOSP_LAUNCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// Bound for the synchronous `serapis session stop` run while the shell exits.
 const SHUTDOWN_CLI_TIMEOUT: Duration = Duration::from_secs(20);
+/// Settle time after `Ready` before the host posts the first keyguard dismiss swipe.
+///
+/// The guest's boot keyguard transition finishes seconds after `boot_completed` on a slow boot.
+const GUEST_UNLOCK_DELAY: Duration = Duration::from_secs(3);
+/// How many host-side swipe attempts are posted before launching tasks.
+///
+/// The boot keyguard transition can finish after the first attempt; later swipes post while the
+/// launcher is foreground and the app launch has not started yet.
+const GUEST_UNLOCK_ATTEMPTS: u8 = 3;
+/// Delay between consecutive keyguard dismiss attempts.
+const GUEST_UNLOCK_RETRY: Duration = Duration::from_millis(2500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrayAction {
@@ -390,6 +401,14 @@ pub struct App {
     attached: HashMap<u64, Attachment>,
     attach_errors: HashMap<u64, String>,
     guest_windows: Option<Vec<isize>>,
+    /// Whether the host already finished the keyguard unlock attempts for this session.
+    guest_unlock_done: bool,
+    /// When the current `Ready` phase was first observed, so the unlock swipe waits for keyguard.
+    guest_unlock_pending_since: Option<Instant>,
+    /// Number of keyguard dismiss swipes already posted in this session.
+    guest_unlock_attempts: u8,
+    /// When the last keyguard dismiss swipe was posted.
+    guest_unlock_last_attempt: Option<Instant>,
     focus: FocusCoordinator,
     focus_pending: Option<PendingFocus>,
     last_focus_poll: Instant,
@@ -590,6 +609,10 @@ impl App {
             attached: HashMap::new(),
             attach_errors: HashMap::new(),
             guest_windows: None,
+            guest_unlock_done: false,
+            guest_unlock_pending_since: None,
+            guest_unlock_attempts: 0,
+            guest_unlock_last_attempt: None,
             focus: FocusCoordinator::default(),
             focus_pending: None,
             last_focus_poll: Instant::now(),
@@ -692,6 +715,7 @@ impl App {
         let ipc_effects = self.poll_ipc();
         self.drive_pending_launch_app();
         self.enforce_headless_scanouts();
+        self.ensure_guest_unlocked();
         for window in self.scrcpy.reap_exited() {
             crate::shell_log!("scrcpy window {} ({}) closed", window.id, window.package);
             if window.is_media_owner {
@@ -1214,6 +1238,35 @@ impl App {
         self.launcher.app_labels = self.app_cache.labels();
     }
 
+    /// Applies cached real app labels to registered task titles and their live host windows.
+    fn refresh_task_titles(&mut self) {
+        let updates: Vec<(u64, String)> = self
+            .registry
+            .tasks()
+            .filter_map(|entry| {
+                let label = self.app_cache.label(&entry.package)?;
+                let title = crate::tasks::task_window_title(Some(label));
+                (entry.title != title).then_some((entry.task_id, title))
+            })
+            .collect();
+        for (task_id, title) in updates {
+            match self.registry.set_title(task_id, &title) {
+                Ok(true) => {
+                    if let Some(host) = self.host_windows.get(&task_id).copied()
+                        && let Err(error) = crate::native::set_window_title(host, &title)
+                    {
+                        crate::shell_log!(
+                            "task {task_id} keeps the previous window title: {error}"
+                        );
+                    }
+                    crate::shell_log!("task {task_id} titled {title}");
+                }
+                Ok(false) => {}
+                Err(error) => crate::shell_log!("task {task_id} title update failed: {error}"),
+            }
+        }
+    }
+
     fn refresh_missing_app_identity(&mut self) {
         if self.apps_identity_running {
             return;
@@ -1404,6 +1457,62 @@ impl App {
                     self.report_error("Action failed", "Timed out");
                 }
             }
+        }
+    }
+
+    /// Dismisses the guest keyguard for a Ready session with host-side swipes on scanout 0.
+    ///
+    /// crosvm forwards left-button drags on the display window as touch events, so the insecure
+    /// guest keyguard needs no guest-agent change. The scanout is hidden for the headless session
+    /// but still accepts posted window messages. Launches wait until the attempts finish.
+    fn ensure_guest_unlocked(&mut self) {
+        if self.launcher.phase != LauncherPhase::Ready || self.guest_unlock_done {
+            return;
+        }
+        if !cfg!(windows) {
+            self.guest_unlock_done = true;
+            return;
+        }
+        let Some(ready_since) = self.guest_unlock_pending_since else {
+            return;
+        };
+        if ready_since.elapsed() < GUEST_UNLOCK_DELAY {
+            self.wake.wake_after(Duration::from_millis(250));
+            return;
+        }
+        if self
+            .guest_unlock_last_attempt
+            .is_some_and(|last| last.elapsed() < GUEST_UNLOCK_RETRY)
+        {
+            self.wake.wake_after(Duration::from_millis(250));
+            return;
+        }
+        let scanouts = match crate::native::guest_windows() {
+            Ok(windows) => windows,
+            Err(error) => {
+                crate::shell_log!("keyguard dismiss swipe skipped: {error}");
+                self.guest_unlock_done = true;
+                return;
+            }
+        };
+        let Some(scanout) = scanouts.first().copied() else {
+            crate::shell_log!("keyguard dismiss swipe skipped: no crosvm scanout window");
+            self.guest_unlock_done = true;
+            return;
+        };
+        self.guest_unlock_attempts = self.guest_unlock_attempts.saturating_add(1);
+        self.guest_unlock_last_attempt = Some(Instant::now());
+        match crate::native::swipe_up(scanout) {
+            Ok(()) => crate::shell_log!(
+                "posted keyguard dismiss swipe {} of {GUEST_UNLOCK_ATTEMPTS} to scanout window {scanout}",
+                self.guest_unlock_attempts
+            ),
+            Err(error) => crate::shell_log!("keyguard dismiss swipe failed: {error}"),
+        }
+        if self.guest_unlock_attempts >= GUEST_UNLOCK_ATTEMPTS {
+            self.guest_unlock_done = true;
+        } else {
+            self.wake.wake_after(Duration::from_millis(250));
         }
     }
 
@@ -2228,6 +2337,12 @@ impl App {
             self.launcher.apps_error = None;
             self.launcher.apps_loading = false;
             self.launcher_apps_ready_fetched = false;
+            self.guest_unlock_done = false;
+            self.guest_unlock_pending_since = None;
+            self.guest_unlock_attempts = 0;
+            self.guest_unlock_last_attempt = None;
+        } else if !self.guest_unlock_done && self.guest_unlock_pending_since.is_none() {
+            self.guest_unlock_pending_since = Some(Instant::now());
         }
         let inactive = match self.state.as_ref() {
             None => true,
@@ -2261,6 +2376,11 @@ impl App {
         let Some(package) = self.launch_queue.pop_front() else {
             return;
         };
+        if self.launcher.phase == LauncherPhase::Ready && !self.guest_unlock_done {
+            self.launch_queue.push_front(package);
+            self.wake.wake_after(Duration::from_millis(100));
+            return;
+        }
         if self.guest_windows.is_none() {
             match crate::native::guest_windows() {
                 Ok(windows) => self.guest_windows = Some(windows),
@@ -2339,6 +2459,12 @@ impl App {
                     .register(task_id, &outcome.package, outcome.display_id)
                 {
                     Ok(_) => {
+                        let label = self.app_cache.label(&outcome.package).map(str::to_owned);
+                        if let Some(label) = label
+                            && let Err(error) = self.registry.set_title(task_id, &label)
+                        {
+                            crate::shell_log!("task {task_id} keeps the neutral title: {error}");
+                        }
                         crate::shell_log!(
                             "registered {} as task {task_id} on display {}",
                             outcome.package,
@@ -2629,7 +2755,7 @@ impl App {
                 Err(error) => crate::shell_log!("guest window enumeration failed: {error}"),
             }
         }
-        for (task_id, title, scanout) in tasks {
+        for (task_id, _title, scanout) in tasks {
             if self
                 .registry
                 .task(*task_id)
@@ -2652,7 +2778,12 @@ impl App {
                     continue;
                 }
             };
-            match crate::native::attach(title, guest) {
+            let Some(host) = self.host_windows.get(task_id).copied() else {
+                self.attach_errors
+                    .insert(*task_id, "the task host window is not available".to_owned());
+                continue;
+            };
+            match crate::native::attach(host, guest) {
                 Ok(attachment) => {
                     if let Err(error) = self.registry.set_attached(
                         *task_id,
@@ -3958,6 +4089,7 @@ impl App {
                     if changed {
                         self.app_cache_save();
                         self.sync_app_labels();
+                        self.refresh_task_titles();
                         if self.launcher.mode == LauncherMode::CustomAosp {
                             self.sync_aosp_shortcuts();
                         }
