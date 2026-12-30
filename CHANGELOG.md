@@ -13,10 +13,11 @@ Prepared on 2026-12-30; not yet published as a release artifact. The NSIS instal
 ### Added
 
 - **Toolkit-neutral shell controller (AGENTS, ADR-0039/0040):** extracted `wake`, `palette`, `launcher_state`, `hint`, `window.rs` controller and egui adapter seam, plus `single_instance` `LaunchApp` command.
-- **Native Windows WinUI 3 shell (ADR-0039):** `windows-reactor 0.101.0` launcher with tray NotifyIcon, fixed 4:5 dark non-maximizable window, delayed hover hints, APK picker/drop, InfoBar errors, self-contained Windows App SDK runtime build with Windows 10 delay-load link args.
+- **Native Windows WinUI 3 shell (ADR-0039):** `windows-reactor 0.101.0` launcher with tray NotifyIcon, fixed 4:3 dark non-maximizable window, Minimize to tray and Close/title-bar close that stops the session, one dynamic Start/Stop tray action, My Phone pairing/apps/shortcuts, APK install from a path or drop, AOSP image download progress and cancel, delayed hover hints, APK picker/drop, InfoBar errors, and self-contained Windows App SDK runtime build with Windows 10 delay-load link args.
+- **Shell event log:** `<data-dir>/shell.log` captures launcher events with a 4 MiB cap, rotates the previous file to `shell.log.1`, and joins the diagnostics bundle allow-list.
 - **Native Win32 task windows:** task host windows created in `serapis-vmm-control` with close guard, icon/AUMID identity, headless scanout hiding, and controller tick loop.
 - **AOSP background and identity (ADR-0041/0043):** honest `boot_completed` gate on `sys.boot_completed=1`, lazy shortcut launch IPC, `get_app_label` RPC and CLI `app label`, `app-icons` cache with ICO/PNG encoders, `scrcpy --list-apps` labels, `apk-info` phone APK label/icon extraction, `SCRCPY_ICON_DIR` per child, Start Menu shortcut icon paths and startup sync from cache.
-- **Two-option installer (ADR-0042):** NSIS setup-mode page (AOSP recommended / ADB-scrcpy), `--setup-mode` and `--tray` shell flags, tray Run autostart entry, and self-contained runtime payload staging in `xtask`.
+- **Two-option installer (ADR-0042):** NSIS setup-mode page (AOSP recommended / ADB-scrcpy), `--setup-mode` and `--tray` shell flags, tray Run autostart entry, automatic HKCU `.apk` association when no non-Serapis default or `UserChoice` exists, and self-contained runtime payload staging in `xtask`.
 - **Linux seam (ADR-0040):** `relm4 0.11.0`, `gtk4 0.11.5`, `libadwaita 0.9.2`, `tray-icon` ksni dependencies, minimal Adwaita launcher/tick wiring, and Ubuntu CI GTK4 dependency step.
 - **Phase 0 research:** Windows-reactor, scrcpy identity, headless scanout, and AOSP startup tuning reports under `docs/research/`.
 
@@ -29,6 +30,8 @@ Prepared on 2026-12-30; not yet published as a release artifact. The NSIS instal
 
 - **Honest readiness and pending launch:** `boot_completed` waits for framework readiness and pending AOSP launch has a bounded timeout with no restart loop.
 - **Tray independence:** `--tray` keeps the controller tick alive while the launcher window is hidden and restores it for Focus/Setup IPC.
+- **Launcher contract fixes:** title-bar close runs the session stop and exit path, My Phone tray stop always performs a real action, startup `--install-apk` waits for the phone device probe, phone status names the real ADB blocker, Linux adapter labels and quit path match the contract, and launcher app refresh runs only on entry to `Ready`.
+- **Diagnostics and documentation:** `shell.log` joins the diagnostics allow-list, ADR-0024, ADR-0039, ADR-0040, and the alpha docs record the `shell.log`, close, tray, and 4:3 contract.
 - **Documentation:** hardened plans, ADRs, references, alpha docs, and evidence index for v0.6.0-alpha.
 
 ## 0.5.0-alpha - 2026-12-25

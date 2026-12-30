@@ -4,7 +4,7 @@
 
 The installer places program files in `%LOCALAPPDATA%\Programs\Serapis\` and does not require administrator rights.
 
-1. Quit Serapis from the tray menu (closing the launcher window only hides it, and the installer's `serapis-shell.exe --tray` Run entry restarts it at sign-in) and stop the guest session if it is running:
+1. Quit Serapis from the tray menu (closing the launcher window stops Serapis and exits, minimizing only hides it to the tray, and the installer's `serapis-shell.exe --tray` Run entry restarts it at sign-in) and stop the guest session if it is still running:
    ```powershell
    & "$env:LOCALAPPDATA\Programs\Serapis\serapis.exe" --data-dir "$env:LOCALAPPDATA\Serapis" session stop
    ```
@@ -23,11 +23,11 @@ No services, drivers, HKLM keys, or administrator-only files are installed.
 
 The portable zip still installs nothing system-wide.
 
-1. Stop the session (closing `serapis-shell.exe` alone leaves it running):
+1. Close Serapis (closing the launcher or using **Quit** in the tray stops the guest session) or stop it explicitly:
    ```powershell
    .\serapis.exe --data-dir .\data session stop
    ```
 2. Delete the extracted folder (the binaries including `serapis-shell.exe`, `crosvm.exe`, the runtime DLLs, and the launcher).
-3. Delete the data directory you used (default `.\data`): it holds the image, `super.raw`, the 12 GiB `gpt.raw`, the session state, and the logs including `crosvm.err.log` and `crosvm.err.log.1`.
+3. Delete the data directory you used (default `.\data`): it holds the image, `super.raw`, the 12 GiB `gpt.raw`, the session state, and the logs including `crosvm.err.log`, `crosvm.err.log.1`, `shell.log`, and `shell.log.1`.
 
 The portable zip writes no registry keys, services, drivers, or Run autostart entry.

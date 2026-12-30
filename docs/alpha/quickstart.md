@@ -13,8 +13,8 @@ Interactive installs also ask one setup choice, **AOSP (recommended)** or **ADB-
 The installer writes the per-user Run entry `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Serapis` as `serapis-shell.exe --tray`, so the shell starts in the tray at sign-in; there is no Settings toggle for autostart yet.
 Your Android images, session state, and logs stay in `%LOCALAPPDATA%\Serapis\` and are preserved across upgrades.
 The installer is unsigned, so Windows SmartScreen may show an unknown-publisher warning; choose **More info** then **Run anyway** only if you trust the downloaded file.
-On interactive installs the installer asks **Associate .apk files?** and defaults to No; silent installs leave the association unchanged.
-When enabled it registers `.apk` under `HKCU\Software\Classes` and opens APKs with `serapis-shell.exe --install-apk "%1"`, which prefills the launcher's Install APK field; an existing non-Serapis `.apk` default is left unchanged.
+On installs and upgrades where no non-Serapis `.apk` default or Windows `UserChoice` exists, the installer registers `.apk` under `HKCU\Software\Classes` and opens APKs with `serapis-shell.exe --install-apk "%1"` without asking; an existing non-Serapis `.apk` default or `UserChoice` is left unchanged.
+If Windows keeps another app as the default, choose Serapis once via **Open with** → **Choose another app** → **Serapis**.
 Uninstalling keeps your data unless you tick **Also remove Serapis data and Android images**.
 The portable zip still works without installation, writes no Run entry, and starts the same shell; see [uninstall](uninstall.md) for both paths.
 
@@ -65,33 +65,35 @@ A stock AOSP image boots Android but the session never reaches `ready`: the gues
 
 ## 3. Open the launcher
 
-From the installed copy, the shell starts in the tray at sign-in and **Serapis** from the Start Menu opens the launcher window; closing the launcher window hides it back to the tray.
-The tray menu offers **Open Launcher**, **Start AOSP**, **Stop AOSP**, and **Quit**; **Quit** exits the shell while leaving a running guest session alone unless you stop it first.
+From the installed copy, the shell starts in the tray at sign-in and **Serapis** from the Start Menu opens the launcher window; minimizing the launcher hides it back to the tray while the resident shell keeps running.
+Closing the launcher window stops Serapis and exits the process.
+The tray menu offers **Open Launcher**, one dynamic **Start Serapis** or **Stop Serapis** action, and **Quit**; **Quit** stops Serapis and exits the process.
 From the portable zip, run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File launcher.ps1
 ```
 
-The launcher window is fixed at a 4:5 aspect ratio and has **Home** and **Settings** tabs.
+The launcher window is fixed at a 4:3 aspect ratio and has **Home** and **Settings** tabs.
 **Home** shows the session status, **Start Serapis** and **Stop**, the installed apps list with **Refresh apps** and **Launch**, and the **APK** row with **Browse** and **Install APK** plus drag-and-drop.
 **Settings** holds the device mode, **Collect Diagnostics**, **Open Data Folder**, and **Delete image**; the preflight rows are printed by `preflight-windows.ps1`, not in the WinUI shell.
 The tray-resident shell starts AOSP lazily on the first app or shortcut launch, listing cached shortcuts immediately while the guest boots ([ADR-0041](../adr/0041-tray-resident-shell-and-lazy-aosp.md)).
 On first run without an image, use **Setup AOSP** or **Import image** in Setup, or `serapis init --vendor <image-dir>` once / `launcher.ps1 -Vendor <image-dir>` from the portable zip for a local directory; the **Start Serapis** action reports a missing image or session config as an error.
-Passing an APK from the optional file association opens the launcher with the **Install APK** path prefilled and asks you to click Install APK once the session is ready.
+Double-clicking an APK, dropping it on the launcher, or passing `--install-apk <path>` installs it into the active mode without another click and shows the result in the launcher: **APK installed** on success, or an error explaining the blocker (for example **Session required**, **ADB missing**, **Checking...**, or **No device**).
 The shell hosts per-app task windows: launch an app from the installed apps list, or pass `--launch <package>` when starting the shell directly.
-Closing `serapis-shell.exe` leaves the guest session running; use **Stop** in the launcher, **Stop AOSP** in the tray, or `serapis.exe --data-dir <data-dir> session stop`.
+Closing the launcher, using **Close** in the header, or choosing **Quit** in the tray stops the guest session and exits; use **Stop** in the launcher or the tray **Stop Serapis** action to stop the session while keeping the shell running, or run `serapis.exe --data-dir <data-dir> session stop`.
 `launcher.ps1 -DataDir .\data` reuses the portable install, and the installed copy uses `%LOCALAPPDATA%\Serapis` by default.
 
 To open the shell directly, run `.\serapis-shell.exe --data-dir .\data` (optionally with `--launch com.android.settings`).
 The installer starts Setup with `--setup --setup-mode custom_aosp` or `my_phone`, and the tray autostart entry runs `serapis-shell.exe --tray`.
 In Custom AOSP mode, refreshing installed apps syncs owned Start Menu shortcuts under `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Serapis\`; deleting the image or leaving Custom AOSP removes only those owned entries ([ADR-0036](../adr/0036-shortcut-ownership-and-cleanup.md)).
 Shortcuts use real labels and cached icons from `<data-dir>\app-icons\<package>\icon.ico` when the guest or APK provides one, and fall back to a neutral emerald icon when no icon can be extracted ([ADR-0043](../adr/0043-app-label-icon-identity.md)).
-The WinUI 3 shell currently exposes AOSP home and Settings surfaces; the earlier My Phone pairing, phone app list, and manual shortcut pinning controls are not yet ported into it, so that mode currently stops at choosing **My Phone** in Setup.
+The My Phone screen exposes phone tools setup, wired and wireless ADB pairing, the device list, the phone app list with launch and manual Start Menu/Desktop shortcut buttons, active phone windows, and APK install.
 Pinned shortcuts target `serapis-shell.exe` with `--backend <custom_aosp|my_phone> --launch-app <package>`, carry the `Serapis.App.<package>` AppUserModelID, and launch the app through that backend when clicked.
 Pass `--backend <custom_aosp|my_phone> --launch-app <package>` directly to open the shell on a pinned app; `--launch-app` cannot be combined with `--launch`, `--setup`, or `--install-apk`, and `--backend` requires `--launch-app`.
 
 The guest's capped crosvm stderr log is `<data-dir>\crosvm.err.log` (8 MiB cap), with the previous run rotated to `<data-dir>\crosvm.err.log.1`.
+The launcher's capped shell event log is `<data-dir>\shell.log` (4 MiB cap), with the previous file rotated to `<data-dir>\shell.log.1`.
 
 ## 4. Use the apps
 

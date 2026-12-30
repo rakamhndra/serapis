@@ -117,13 +117,13 @@ The archive contract, caps, redaction, and allow-list are in [ADR-0024](../adr/0
 | `--setup` | open Setup instead of the home view |
 | `--setup-mode <mode>` | preselect `custom_aosp` or `my_phone` in Setup; requires `--setup` and may appear once |
 | `--tray` | start tray-resident without opening the launcher window; cannot be combined with `--setup`, `--setup-mode`, `--install-apk`, `--launch`, or `--launch-app` |
-| `--install-apk <path>` | prefill the APK install path |
+| `--install-apk <path>` | install the APK into the active mode and show the result in the launcher |
 | `--launch <package>` | launch a package after the session starts |
 | `--launch-app <package>` | launch a pinned app through `--backend <mode>`; cannot be combined with `--launch`, `--setup`, or `--install-apk` |
 | `--backend <mode>` | required with `--launch-app`; `custom_aosp` or `my_phone` |
 
-The installer starts Setup with `serapis-shell.exe --setup --setup-mode <mode>` and registers
-autostart as `serapis-shell.exe --tray` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+The installer starts Setup with `serapis-shell.exe --setup --setup-mode <mode>` and registers autostart as `serapis-shell.exe --tray` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+On installs and upgrades where no non-Serapis `.apk` default or Windows `UserChoice` exists, the installer associates `.apk` with `serapis-shell.exe --install-apk "%1"` under `HKCU\Software\Classes` without overwriting an existing choice.
 The portable zip writes no autostart entry and starts the same shell through `launcher.ps1` or `serapis-shell.exe` directly.
 
 ## 4. Idempotence
