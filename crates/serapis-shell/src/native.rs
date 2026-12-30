@@ -17,7 +17,8 @@ mod imp {
         set_app_user_model_id as win32_set_app_id, set_foreground as win32_set_foreground,
         set_window_icon as win32_set_window_icon, show_window as win32_show_window,
         take_task_window_close_requests as win32_take_task_window_close_requests,
-        task_app_user_model_id, windows_for_process, windows_with_class_prefix,
+        take_window_close_requests as win32_take_window_close_requests, task_app_user_model_id,
+        windows_for_process, windows_with_class_prefix,
     };
 
     /// An icon owned by one task window; clear it before that window is destroyed.
@@ -139,6 +140,10 @@ mod imp {
 
     pub fn take_task_window_close_requests() -> Vec<isize> {
         win32_take_task_window_close_requests()
+    }
+
+    pub fn take_window_close_requests() -> Vec<isize> {
+        win32_take_window_close_requests()
     }
 }
 
@@ -310,6 +315,10 @@ mod imp {
     pub fn take_task_window_close_requests() -> Vec<isize> {
         Vec::new()
     }
+
+    pub fn take_window_close_requests() -> Vec<isize> {
+        Vec::new()
+    }
 }
 
 pub use imp::{
@@ -317,5 +326,5 @@ pub use imp::{
     client_size, create_task_window, destroy_task_window, disable_close_button, focus_child,
     foreground_window, guest_windows, hide_guest_windows, hide_window, prevent_window_close,
     resize_child, set_app_user_model_id, set_foreground, set_launcher_app_user_model_id,
-    set_window_icon, show_window, take_task_window_close_requests,
+    set_window_icon, show_window, take_task_window_close_requests, take_window_close_requests,
 };

@@ -22,6 +22,7 @@ fn launcher_navigation_defaults_to_home() {
     assert!(view.adb_status.is_none());
     assert!(view.scrcpy_status.is_none());
     assert_eq!(view.active_phone_windows.len(), 0);
+    assert!(view.notice.is_none());
 }
 
 #[test]
@@ -70,7 +71,7 @@ fn launcher_registers_landscape_bento_labels() {
         "Volume",
         "Volume failed",
         "No active windows",
-        "Setup Phone Tools",
+        "Setup phone tools",
         "Locate folder",
         "Tools folder",
         "Setup AOSP",
@@ -172,6 +173,17 @@ fn error_dialog_opens_copies_dismisses_and_closes_on_escape() {
     view.dismiss_error_dialog();
     assert!(view.error_dialog.is_none());
     assert!(view.error_dialog_copy_text().is_none());
+}
+
+#[test]
+fn notice_can_be_shown_and_dismissed() {
+    let mut view = LauncherView::default();
+    view.notice = Some("APK installed".to_owned());
+    assert_eq!(view.notice.as_deref(), Some("APK installed"));
+    view.dismiss_notice();
+    assert!(view.notice.is_none());
+    view.dismiss_notice();
+    assert!(view.notice.is_none());
 }
 
 #[test]

@@ -28,7 +28,7 @@ pub(super) enum LauncherUiEffect {
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command as ProcessCommand;
+use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -85,6 +85,64 @@ const PENDING_PHONE_LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 ///
 /// Covers the measured 23-65 s cold boot with margin over the supervisor's 90 s boot timeout.
 const PENDING_AOSP_LAUNCH_TIMEOUT: Duration = Duration::from_secs(120);
+/// Bound for the synchronous `serapis session stop` run while the shell exits.
+const SHUTDOWN_CLI_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrayAction {
+    StartSession,
+    StopSession,
+    ProbePhone,
+    ClosePhoneWindows,
+}
+
+fn tray_is_stop(mode: LauncherMode, phase: LauncherPhase, active_phone_windows: usize) -> bool {
+    matches!(phase, LauncherPhase::Booting | LauncherPhase::Ready)
+        || (mode == LauncherMode::MyPhone && active_phone_windows > 0)
+}
+
+/// Tray toggle label for the current device mode, session phase, and phone windows.
+pub(crate) fn tray_label_for(
+    mode: LauncherMode,
+    phase: LauncherPhase,
+    active_phone_windows: usize,
+) -> &'static str {
+    if tray_is_stop(mode, phase, active_phone_windows) {
+        "Stop Serapis"
+    } else {
+        "Start Serapis"
+    }
+}
+
+/// Tray toggle action for the current device mode, session phase, and phone windows.
+///
+/// The action always performs what the label promises: in My Phone mode an open phone window is
+/// closed first, and a running AOSP session is stopped when no phone window is left to close.
+pub(crate) fn tray_action_for(
+    mode: LauncherMode,
+    phase: LauncherPhase,
+    active_phone_windows: usize,
+) -> TrayAction {
+    let session_active = matches!(phase, LauncherPhase::Booting | LauncherPhase::Ready);
+    match mode {
+        LauncherMode::MyPhone => {
+            if active_phone_windows > 0 {
+                TrayAction::ClosePhoneWindows
+            } else if session_active {
+                TrayAction::StopSession
+            } else {
+                TrayAction::ProbePhone
+            }
+        }
+        _ if session_active => TrayAction::StopSession,
+        _ => TrayAction::StartSession,
+    }
+}
+
+/// Whether a launcher poll should fetch the app list: only when the phase enters `Ready`.
+fn should_fetch_apps(previous: LauncherPhase, current: LauncherPhase, apps_busy: bool) -> bool {
+    current == LauncherPhase::Ready && previous != LauncherPhase::Ready && !apps_busy
+}
 
 fn resize_retry_allowed(attempts: u8) -> bool {
     attempts < MAX_RESIZE_RETRIES
@@ -375,6 +433,11 @@ pub struct App {
     last_vm_apps: Option<Vec<String>>,
     startup_shortcut_sync_done: bool,
     phone_icon_in_flight: HashSet<String>,
+    /// APK install waiting for the first phone device probe to finish.
+    pending_apk: Option<PathBuf>,
+    /// Whether the first app fetch for the current `Ready` phase has started.
+    launcher_apps_ready_fetched: bool,
+    shutting_down: bool,
 }
 
 impl Default for App {
@@ -565,8 +628,12 @@ impl App {
             last_vm_apps: None,
             startup_shortcut_sync_done: false,
             phone_icon_in_flight: HashSet::new(),
+            pending_apk: None,
+            launcher_apps_ready_fetched: false,
+            shutting_down: false,
         };
         app.refresh_image_usage();
+        app.refresh();
         if let Some(path) = install_apk {
             app.queue_apk_request(path, "startup");
         }
@@ -702,7 +769,21 @@ impl App {
             return;
         }
         self.launcher.install_path = path.display().to_string();
-        crate::shell_log!("APK queued ({source}): {}", path.display());
+        crate::shell_log!("APK install requested ({source}): {}", path.display());
+        self.install_apk(path);
+    }
+
+    /// Retry an APK install that waited for the first My Phone device probe.
+    fn retry_pending_apk(&mut self) {
+        let Some(apk) = self.pending_apk.take() else {
+            return;
+        };
+        if self.launcher.busy.install {
+            self.pending_apk = Some(apk);
+            return;
+        }
+        crate::shell_log!("retrying the deferred APK install: {}", apk.display());
+        self.install_apk(apk);
     }
 
     fn refresh_image_usage(&mut self) {
@@ -852,6 +933,12 @@ impl App {
             self.launcher.phone_apps.clear();
             self.launcher.phone_apps_loading = false;
             self.launcher.phone_apps_error = None;
+            if let Some(apk) = self.pending_apk.take() {
+                self.apk_dedup.release(&apk);
+                let blocker = adb.label(ToolKind::Adb);
+                crate::shell_log!("deferred APK install dropped: {blocker}");
+                self.report_error("Install failed", blocker);
+            }
         }
         self.launcher.adb_status = Some(adb);
         self.launcher.scrcpy_status = Some(scrcpy);
@@ -1603,18 +1690,32 @@ impl App {
                 return;
             }
             let manifest = match ChannelV2Manifest::load(&url) {
-                Ok(manifest) => manifest,
+                Ok(manifest) => {
+                    if cancel.load(Ordering::SeqCst) {
+                        if sender
+                            .send(LauncherEvent::ImageDownload(
+                                ImageDownloadResult::Cancelled("Download cancelled".to_owned()),
+                            ))
+                            .is_err()
+                        {
+                            crate::shell_log!("image download result was not delivered");
+                        }
+                        wake.wake();
+                        return;
+                    }
+                    manifest
+                }
                 Err(error) => {
                     crate::shell_log!("channel manifest load failed: {error}");
-                    let label = manifest_error_label(&error).to_owned();
-                    let detail = error.to_string();
-                    if sender
-                        .send(LauncherEvent::ImageDownload(ImageDownloadResult::Failed {
-                            label,
-                            detail,
-                        }))
-                        .is_err()
-                    {
+                    let outcome = if cancel.load(Ordering::SeqCst) {
+                        ImageDownloadResult::Cancelled("Download cancelled".to_owned())
+                    } else {
+                        ImageDownloadResult::Failed {
+                            label: manifest_error_label(&error).to_owned(),
+                            detail: error.to_string(),
+                        }
+                    };
+                    if sender.send(LauncherEvent::ImageDownload(outcome)).is_err() {
                         crate::shell_log!("image download result was not delivered");
                     }
                     wake.wake();
@@ -2025,6 +2126,7 @@ impl App {
                 IpcCommand::InstallApk(path) => {
                     crate::shell_log!("APK requested by another instance: {}", path.display());
                     self.queue_apk_request(path, "ipc");
+                    effects.push(IpcUiEffect::ShowLauncher);
                 }
                 IpcCommand::LaunchApp { package } => {
                     let backend = self.launcher.mode;
@@ -2061,10 +2163,12 @@ fn focus_handoff_survivor(registry: &TaskRegistry, closing: &HashSet<u64>) -> Op
 impl Drop for App {
     fn drop(&mut self) {
         crate::log_buffer::set_repaint_notifier(None);
-        if let Err(error) = self.scrcpy.shutdown() {
-            crate::shell_log!("scrcpy shutdown failed: {error}");
+        if !self.shutting_down {
+            if let Err(error) = self.scrcpy.shutdown() {
+                crate::shell_log!("scrcpy shutdown failed: {error}");
+            }
+            self.cleanup_tasks();
         }
-        self.cleanup_tasks();
     }
 }
 
@@ -2082,6 +2186,7 @@ impl App {
             self.launcher.apps.clear();
             self.launcher.apps_error = None;
             self.launcher.apps_loading = false;
+            self.launcher_apps_ready_fetched = false;
         }
         let inactive = match self.state.as_ref() {
             None => true,
@@ -3113,12 +3218,15 @@ impl App {
 
     fn refresh_launcher_state(&mut self) {
         let previous = self.launcher.phase;
+        let needs_initial_fetch =
+            self.launcher.phase == LauncherPhase::Ready && !self.launcher_apps_ready_fetched;
         self.refresh();
         self.launcher_polled = Instant::now();
-        if self.launcher.phase == LauncherPhase::Ready
-            && previous != LauncherPhase::Ready
-            && !self.launcher.busy.apps
-        {
+        let transition = should_fetch_apps(previous, self.launcher.phase, self.launcher.busy.apps);
+        let initial = needs_initial_fetch
+            && self.launcher.phase == LauncherPhase::Ready
+            && !self.launcher.busy.apps;
+        if transition || initial {
             self.fetch_apps();
         }
     }
@@ -3177,6 +3285,103 @@ impl App {
         });
     }
 
+    /// Tray label for the current controller state.
+    pub(crate) fn tray_label(&self) -> &'static str {
+        tray_label_for(
+            self.launcher.mode,
+            self.launcher.phase,
+            self.launcher.active_phone_windows.len(),
+        )
+    }
+
+    /// Clicking the single tray item toggles start/stop for the active device mode.
+    pub(crate) fn toggle_tray(&mut self) {
+        match tray_action_for(
+            self.launcher.mode,
+            self.launcher.phase,
+            self.launcher.active_phone_windows.len(),
+        ) {
+            TrayAction::StartSession => {
+                self.start_session();
+            }
+            TrayAction::StopSession => self.stop_session(),
+            TrayAction::ProbePhone => {
+                self.refresh_phone_tools();
+                self.refresh_adb_devices();
+                self.refresh_phone_apps();
+            }
+            TrayAction::ClosePhoneWindows => self.close_all_phone_windows(),
+        }
+        self.wake.wake();
+    }
+
+    fn close_all_phone_windows(&mut self) {
+        let ids: Vec<u64> = self
+            .scrcpy
+            .windows()
+            .iter()
+            .map(|window| window.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        crate::shell_log!("closing {} phone window(s) from the tray", ids.len());
+        for id in ids {
+            self.close_phone_window(id);
+        }
+    }
+
+    /// Stop every child surface and the AOSP session before the shell process exits.
+    ///
+    /// Safe to call when nothing ran and repeated calls are no-ops.
+    pub(crate) fn shutdown_all(&mut self) {
+        if self.shutting_down {
+            return;
+        }
+        self.shutting_down = true;
+        crate::shell_log!("shutting down Serapis");
+        if let Err(error) = self.scrcpy.shutdown() {
+            crate::shell_log!("scrcpy shutdown failed: {error}");
+        }
+        self.cleanup_tasks();
+        crate::log_buffer::set_repaint_notifier(None);
+        self.logs_notifier_active = false;
+        let state_file = state_path(&self.data_dir);
+        let session_pid = SessionRecord::read(&state_file)
+            .ok()
+            .map(|record| record.pid)
+            .filter(|pid| *pid != 0);
+        if state_file.is_file() {
+            let stop = cli_command_spec(&LauncherCommand::Stop, &self.data_dir)
+                .and_then(|spec| run_cli_bounded(&spec, SHUTDOWN_CLI_TIMEOUT));
+            if let Err(error) = &stop {
+                crate::shell_log!("session stop during shutdown failed: {error}");
+                // Only a failed or timed-out stop falls back to the recorded process tree, so a
+                // successful stop never kills a PID that the OS may have recycled already.
+                let current_pid = SessionRecord::read(&state_file)
+                    .ok()
+                    .map(|record| record.pid)
+                    .filter(|pid| *pid != 0);
+                if let Some(pid) = session_pid
+                    && current_pid == Some(pid)
+                    && pid_matches_supervisor(pid)
+                {
+                    terminate_process_tree(pid);
+                } else {
+                    crate::shell_log!(
+                        "skipping process-tree fallback: recorded pid is missing or not the supervisor"
+                    );
+                }
+            }
+            if state_file.is_file()
+                && let Err(error) = std::fs::remove_file(&state_file)
+            {
+                crate::shell_log!("cannot remove stale session state: {error}");
+            }
+        }
+        crate::log_buffer::flush_log_file();
+    }
+
     fn fetch_apps(&mut self) {
         if self.launcher.busy.apps || self.launcher.phase != LauncherPhase::Ready {
             return;
@@ -3184,6 +3389,7 @@ impl App {
         self.launcher.busy.apps = true;
         self.launcher.apps_loading = true;
         self.launcher.apps_error = None;
+        self.launcher_apps_ready_fetched = true;
         let data_dir = self.data_dir.clone();
         self.spawn_launcher_job(move || {
             let result = run_launcher_command(LauncherCommand::AppList, &data_dir)
@@ -3213,11 +3419,36 @@ impl App {
         if self.launcher.busy.install || !is_apk_path(&apk) {
             return;
         }
+        self.launcher.notice = None;
+        if install_waits_for_phone_probe(
+            self.launcher.mode,
+            self.launcher.adb_status.as_ref(),
+            self.launcher.adb_devices_loaded,
+        ) {
+            crate::shell_log!(
+                "APK install deferred until the phone device probe finishes: {}",
+                apk.display()
+            );
+            self.pending_apk = Some(apk);
+            self.wake.wake();
+            return;
+        }
+        let blocker = install_blocker(
+            self.launcher.mode,
+            self.launcher.phase,
+            self.launcher.adb_status.as_ref(),
+            self.launcher.selected_adb_device().is_some(),
+            self.launcher.selected_connected_device().is_some(),
+        );
+        if let Some(blocker) = blocker {
+            self.apk_dedup.release(&apk);
+            crate::shell_log!("APK install blocked: {blocker}");
+            self.report_error("Install failed", blocker);
+            self.wake.wake();
+            return;
+        }
         if self.launcher.mode == LauncherMode::MyPhone {
             let Some(device) = self.launcher.selected_connected_device().cloned() else {
-                crate::shell_log!("phone APK install blocked: no connected device");
-                self.report_error("Action failed", "Device required");
-                self.wake.wake();
                 return;
             };
             self.launcher.busy.install = true;
@@ -3410,10 +3641,12 @@ impl App {
                     match result {
                         Ok(_) => {
                             crate::shell_log!("APK installed");
+                            self.launcher.notice = Some("APK installed".to_owned());
                             self.fetch_apps();
                         }
                         Err(error) => {
                             crate::shell_log!("APK install failed: {error}");
+                            self.launcher.notice = None;
                             self.report_error("Install failed", error);
                         }
                     }
@@ -3569,12 +3802,19 @@ impl App {
                                     self.refresh_phone_apps();
                                 }
                             }
+                            self.retry_pending_apk();
                         }
                         Err(error) => {
                             let label = adb_error_label(&error, "ADB failed");
                             crate::shell_log!("ADB device list failed: {error}");
                             self.launcher.adb_error = Some(label.to_owned());
                             self.report_error(label, error.to_string());
+                            if let Some(apk) = self.pending_apk.take() {
+                                self.apk_dedup.release(&apk);
+                                crate::shell_log!(
+                                    "deferred APK install dropped after the ADB device list failed"
+                                );
+                            }
                         }
                     }
                     self.wake.wake();
@@ -3741,11 +3981,13 @@ impl App {
                     match result {
                         Ok(output) => {
                             crate::shell_log!("phone APK installed: {}", log_excerpt(&output));
+                            self.launcher.notice = Some("APK installed".to_owned());
                             self.refresh_phone_apps();
                         }
                         Err(error) => {
                             let label = adb_error_label(&error, "Install failed");
                             crate::shell_log!("phone APK install failed: {error}");
+                            self.launcher.notice = None;
                             self.report_error(label, error.to_string());
                         }
                     }
@@ -4160,6 +4402,164 @@ fn run_cli(spec: &crate::launcher::CliCommandSpec) -> Result<String, String> {
     }
 }
 
+fn run_cli_bounded(
+    spec: &crate::launcher::CliCommandSpec,
+    timeout: Duration,
+) -> Result<String, String> {
+    let cli = sibling_cli()?;
+    let mut command = ProcessCommand::new(cli);
+    command
+        .args(&spec.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(directory) = &spec.working_dir {
+        command.current_dir(directory);
+    }
+    hide_child_console(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("cannot run serapis: {error}"))?;
+    let stdout_reader = spawn_stream_reader(child.stdout.take());
+    let stderr_reader = spawn_stream_reader(child.stderr.take());
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let killed = child.kill();
+                let reaped = child.wait();
+                drop(stdout_reader);
+                drop(stderr_reader);
+                if let Err(error) = killed {
+                    return Err(format!("cannot stop serapis after the timeout: {error}"));
+                }
+                if let Err(error) = reaped {
+                    return Err(format!("cannot reap serapis after the timeout: {error}"));
+                }
+                return Err("timed out waiting for serapis".to_owned());
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                drop(stdout_reader);
+                drop(stderr_reader);
+                return Err(format!("cannot wait for serapis: {error}"));
+            }
+        }
+    };
+    let stdout = join_stream_reader(stdout_reader)
+        .map_err(|error| format!("cannot read serapis output: {error}"))?;
+    let stderr = join_stream_reader(stderr_reader)
+        .map_err(|error| format!("cannot read serapis output: {error}"))?;
+    if status.success() {
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&stderr);
+        let stdout = String::from_utf8_lossy(&stdout);
+        if !stderr.trim().is_empty() {
+            Err(stderr.trim().to_owned())
+        } else if !stdout.trim().is_empty() {
+            Err(stdout.trim().to_owned())
+        } else {
+            Err(format!("serapis exited with {status}"))
+        }
+    }
+}
+
+/// Largest chunk of one CLI stream kept in memory; the rest is read and discarded.
+const MAX_CLI_CAPTURE_BYTES: usize = 1024 * 1024;
+
+/// Drain one child stream on its own thread so a verbose child cannot block on a full pipe.
+fn spawn_stream_reader<R>(stream: Option<R>) -> std::thread::JoinHandle<Vec<u8>>
+where
+    R: std::io::Read + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let mut captured = Vec::new();
+        let Some(mut stream) = stream else {
+            return captured;
+        };
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => {
+                    let room = MAX_CLI_CAPTURE_BYTES.saturating_sub(captured.len());
+                    if let Some(bytes) = chunk.get(..read.min(room)) {
+                        captured.extend_from_slice(bytes);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        captured
+    })
+}
+
+fn join_stream_reader(reader: std::thread::JoinHandle<Vec<u8>>) -> Result<Vec<u8>, &'static str> {
+    reader
+        .join()
+        .map_err(|_| "the serapis output reader panicked")
+}
+
+/// Whether the recorded PID still names the Serapis supervisor before a fallback kill.
+fn pid_matches_supervisor(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let mut command = ProcessCommand::new("tasklist");
+        command.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
+        hide_child_console(&mut command);
+        command.output().ok().is_some_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout)
+                    .to_ascii_lowercase()
+                    .contains("serapis-supervisor.exe")
+        })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            return false;
+        };
+        let first = cmdline.split(|byte| *byte == 0).next().unwrap_or_default();
+        let executable = String::from_utf8_lossy(first);
+        executable
+            .rsplit(['/', '\\'])
+            .next()
+            .is_some_and(|name| name == "serapis-supervisor")
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+fn terminate_process_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut command = ProcessCommand::new("taskkill");
+        command.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        hide_child_console(&mut command);
+        let _ = command.output();
+    }
+    #[cfg(unix)]
+    {
+        // Fallback only, after `session stop` failed or timed out: the supervisor starts the
+        // session as a process-group leader, so the negative PID signals that whole group.
+        let _ = ProcessCommand::new("kill")
+            .args(["--", &format!("-{pid}")])
+            .output();
+    }
+    #[cfg(not(any(windows, unix)))]
+    let _ = pid;
+}
+
 fn preflight_script() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("SERAPIS_PREFLIGHT") {
         return Some(PathBuf::from(path));
@@ -4280,6 +4680,55 @@ fn audio_volume_error_label(error: &AudioVolumeError) -> &'static str {
     }
 }
 
+/// Whether an APK install must wait for the first My Phone device probe.
+fn install_waits_for_phone_probe(
+    mode: LauncherMode,
+    adb_status: Option<&ToolStatus>,
+    adb_devices_loaded: bool,
+) -> bool {
+    mode == LauncherMode::MyPhone
+        && match adb_status {
+            None => true,
+            Some(ToolStatus::Ready { .. }) => !adb_devices_loaded,
+            Some(_) => false,
+        }
+}
+
+fn adb_tool_blocker(status: Option<&ToolStatus>) -> Option<&'static str> {
+    match status {
+        Some(ToolStatus::Ready { .. }) => None,
+        Some(ToolStatus::Missing) => Some("ADB missing"),
+        Some(ToolStatus::TooOld { .. }) => Some("ADB outdated"),
+        Some(ToolStatus::Failed) => Some("Tool check failed"),
+        None => Some("Checking..."),
+    }
+}
+
+/// Why an APK install cannot start on the current mode, or `None` when it can.
+fn install_blocker(
+    mode: LauncherMode,
+    phase: LauncherPhase,
+    adb_status: Option<&ToolStatus>,
+    has_selected_device: bool,
+    has_connected_device: bool,
+) -> Option<&'static str> {
+    match mode {
+        LauncherMode::CustomAosp => (phase != LauncherPhase::Ready).then_some("Session required"),
+        LauncherMode::MyPhone => {
+            if let Some(blocker) = adb_tool_blocker(adb_status) {
+                return Some(blocker);
+            }
+            if has_connected_device {
+                None
+            } else if has_selected_device {
+                Some("Device required")
+            } else {
+                Some("No device")
+            }
+        }
+    }
+}
+
 fn action_error_title(message: &str) -> &'static str {
     let lower = message.to_ascii_lowercase();
     if lower.contains("session config")
@@ -4374,6 +4823,112 @@ fn hide_child_console(command: &mut ProcessCommand) {
 mod tests {
     use super::*;
 
+    fn ready_adb() -> ToolStatus {
+        ToolStatus::Ready {
+            path: PathBuf::from("adb"),
+            version: crate::phone_tools::MIN_ADB_VERSION,
+        }
+    }
+
+    #[test]
+    fn install_blocker_reports_the_real_session_or_device_state() {
+        let ready = Some(ready_adb());
+        assert_eq!(
+            install_blocker(
+                LauncherMode::CustomAosp,
+                LauncherPhase::Stopped,
+                None,
+                false,
+                false
+            ),
+            Some("Session required")
+        );
+        assert_eq!(
+            install_blocker(
+                LauncherMode::CustomAosp,
+                LauncherPhase::Booting,
+                None,
+                false,
+                false
+            ),
+            Some("Session required")
+        );
+        assert_eq!(
+            install_blocker(
+                LauncherMode::CustomAosp,
+                LauncherPhase::Ready,
+                None,
+                false,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            install_blocker(
+                LauncherMode::MyPhone,
+                LauncherPhase::Stopped,
+                ready.as_ref(),
+                false,
+                false
+            ),
+            Some("No device")
+        );
+        assert_eq!(
+            install_blocker(
+                LauncherMode::MyPhone,
+                LauncherPhase::Ready,
+                ready.as_ref(),
+                true,
+                false
+            ),
+            Some("Device required")
+        );
+        assert_eq!(
+            install_blocker(
+                LauncherMode::MyPhone,
+                LauncherPhase::Ready,
+                ready.as_ref(),
+                true,
+                true
+            ),
+            None
+        );
+        let checking = install_blocker(
+            LauncherMode::MyPhone,
+            LauncherPhase::Stopped,
+            None,
+            false,
+            false,
+        );
+        assert_eq!(checking, Some("Checking..."));
+        let missing = Some(ToolStatus::Missing);
+        assert_eq!(
+            install_blocker(
+                LauncherMode::MyPhone,
+                LauncherPhase::Stopped,
+                missing.as_ref(),
+                false,
+                false
+            ),
+            Some("ADB missing")
+        );
+        let outdated = Some(ToolStatus::TooOld {
+            path: PathBuf::from("adb"),
+            version: (36, 0, 0),
+            minimum: crate::phone_tools::MIN_ADB_VERSION,
+        });
+        assert_eq!(
+            install_blocker(
+                LauncherMode::MyPhone,
+                LauncherPhase::Stopped,
+                outdated.as_ref(),
+                true,
+                true
+            ),
+            Some("ADB outdated")
+        );
+    }
+
     #[test]
     fn focus_handoff_picks_a_surviving_attached_task() {
         let mut registry = crate::tasks::TaskRegistry::with_displays(vec![0, 2, 3]);
@@ -4403,6 +4958,216 @@ mod tests {
         assert!(resize_retry_allowed(0));
         assert!(resize_retry_allowed(MAX_RESIZE_RETRIES - 1));
         assert!(!resize_retry_allowed(MAX_RESIZE_RETRIES));
+    }
+
+    #[test]
+    fn tray_item_label_follows_phase_and_mode() {
+        assert_eq!(
+            tray_label_for(LauncherMode::CustomAosp, LauncherPhase::Stopped, 0),
+            "Start Serapis"
+        );
+        assert_eq!(
+            tray_label_for(LauncherMode::CustomAosp, LauncherPhase::Error, 0),
+            "Start Serapis"
+        );
+        assert_eq!(
+            tray_label_for(LauncherMode::CustomAosp, LauncherPhase::Booting, 0),
+            "Stop Serapis"
+        );
+        assert_eq!(
+            tray_label_for(LauncherMode::CustomAosp, LauncherPhase::Ready, 0),
+            "Stop Serapis"
+        );
+        assert_eq!(
+            tray_label_for(LauncherMode::MyPhone, LauncherPhase::Stopped, 0),
+            "Start Serapis"
+        );
+        assert_eq!(
+            tray_label_for(LauncherMode::MyPhone, LauncherPhase::Stopped, 1),
+            "Stop Serapis"
+        );
+    }
+
+    #[test]
+    fn tray_toggle_matches_mode_and_status() {
+        assert_eq!(
+            tray_action_for(LauncherMode::CustomAosp, LauncherPhase::Stopped, 0),
+            TrayAction::StartSession
+        );
+        assert_eq!(
+            tray_action_for(LauncherMode::CustomAosp, LauncherPhase::Booting, 0),
+            TrayAction::StopSession
+        );
+        assert_eq!(
+            tray_action_for(LauncherMode::CustomAosp, LauncherPhase::Ready, 0),
+            TrayAction::StopSession
+        );
+        assert_eq!(
+            tray_action_for(LauncherMode::MyPhone, LauncherPhase::Stopped, 0),
+            TrayAction::ProbePhone
+        );
+        assert_eq!(
+            tray_action_for(LauncherMode::MyPhone, LauncherPhase::Stopped, 2),
+            TrayAction::ClosePhoneWindows
+        );
+    }
+
+    #[test]
+    fn my_phone_tray_stop_always_has_a_real_action() {
+        for phase in [
+            LauncherPhase::Stopped,
+            LauncherPhase::Booting,
+            LauncherPhase::Ready,
+        ] {
+            for windows in 0..3 {
+                let label = tray_label_for(LauncherMode::MyPhone, phase, windows);
+                let action = tray_action_for(LauncherMode::MyPhone, phase, windows);
+                let performs_its_label = match action {
+                    TrayAction::ClosePhoneWindows => windows > 0,
+                    TrayAction::StopSession => {
+                        matches!(phase, LauncherPhase::Booting | LauncherPhase::Ready)
+                    }
+                    TrayAction::StartSession | TrayAction::ProbePhone => label == "Start Serapis",
+                };
+                assert!(
+                    performs_its_label,
+                    "{phase:?} with {windows} phone window(s) reports {label} but does {action:?}"
+                );
+            }
+        }
+        assert_eq!(
+            tray_action_for(LauncherMode::MyPhone, LauncherPhase::Ready, 0),
+            TrayAction::StopSession,
+            "My Phone with a running session and no phone window stops the session"
+        );
+        assert_eq!(
+            tray_action_for(LauncherMode::MyPhone, LauncherPhase::Booting, 0),
+            TrayAction::StopSession
+        );
+        assert_eq!(
+            tray_action_for(LauncherMode::MyPhone, LauncherPhase::Ready, 1),
+            TrayAction::ClosePhoneWindows,
+            "an open phone window is the first thing the tray stop closes"
+        );
+        assert_eq!(
+            tray_action_for(LauncherMode::MyPhone, LauncherPhase::Stopped, 1),
+            TrayAction::ClosePhoneWindows
+        );
+    }
+
+    #[test]
+    fn app_list_fetch_happens_only_on_the_transition_to_ready() {
+        assert!(should_fetch_apps(
+            LauncherPhase::Booting,
+            LauncherPhase::Ready,
+            false
+        ));
+        assert!(should_fetch_apps(
+            LauncherPhase::Stopped,
+            LauncherPhase::Ready,
+            false
+        ));
+        assert!(
+            !should_fetch_apps(LauncherPhase::Ready, LauncherPhase::Ready, false),
+            "a second poll in the same Ready phase must not refetch the app list"
+        );
+        assert!(!should_fetch_apps(
+            LauncherPhase::Booting,
+            LauncherPhase::Booting,
+            false
+        ));
+        assert!(
+            !should_fetch_apps(LauncherPhase::Booting, LauncherPhase::Ready, true),
+            "an in-flight app fetch is never duplicated"
+        );
+    }
+
+    #[test]
+    fn my_phone_startup_install_waits_for_the_device_probe() {
+        let dir =
+            std::env::temp_dir().join(format!("serapis-shell-apk-defer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let apk = dir.join("sample.apk");
+        std::fs::write(&apk, b"apk").unwrap();
+        let mut app = App::with_launches(dir.clone(), Vec::new());
+        app.launcher.mode = LauncherMode::MyPhone;
+
+        app.queue_apk_request(apk.clone(), "startup");
+
+        assert!(
+            app.launcher.error_dialog.is_none(),
+            "a startup install must not report No device before the ADB probe runs"
+        );
+        assert_eq!(app.pending_apk.as_deref(), Some(apk.as_path()));
+        assert!(!app.launcher.busy.install);
+
+        app.launcher.adb_status = Some(ready_adb());
+        app.launcher.adb_devices_loaded = true;
+        app.retry_pending_apk();
+
+        assert!(
+            app.pending_apk.is_none(),
+            "the deferred request is consumed"
+        );
+        assert_eq!(
+            app.launcher
+                .error_dialog
+                .as_ref()
+                .map(|dialog| dialog.title.as_str()),
+            Some("Install failed"),
+            "the real blocker is reported after the probe finds no device"
+        );
+        assert_eq!(
+            app.launcher
+                .error_dialog
+                .as_ref()
+                .map(|dialog| dialog.message.as_str()),
+            Some("No device")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_launcher_state_fetches_once_when_the_phase_is_already_ready() {
+        let dir =
+            std::env::temp_dir().join(format!("serapis-shell-refresh-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        SessionRecord::now(State::Ready, 4242)
+            .write(&state_path(&dir))
+            .unwrap();
+        let mut app = App::with_launches(dir.clone(), Vec::new());
+        assert_eq!(app.launcher.phase, LauncherPhase::Ready);
+
+        app.refresh_launcher_state();
+        assert!(
+            app.launcher.busy.apps,
+            "the first poll after an initial Ready refresh fetches apps"
+        );
+        app.launcher.busy.apps = false;
+        app.refresh_launcher_state();
+        assert!(
+            !app.launcher.busy.apps,
+            "another poll in the same Ready phase must not refetch the app list"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shutdown_all_is_safe_and_idempotent_without_a_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "serapis-shell-shutdown-empty-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::with_launches(dir.clone(), Vec::new());
+        app.shutdown_all();
+        assert!(app.shutting_down);
+        app.shutdown_all();
+        assert!(!state_path(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

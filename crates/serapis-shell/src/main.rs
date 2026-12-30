@@ -40,6 +40,7 @@ fn prepare_shell() -> Startup {
         .data_dir
         .clone()
         .unwrap_or_else(serapis_cli::commands::default_data_dir);
+    serapis_shell::log_buffer::set_log_file(data_dir.join("shell.log"));
     if let Some(path) = &parsed.install_apk
         && !serapis_shell::launcher::is_apk_path(path)
     {

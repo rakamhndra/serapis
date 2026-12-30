@@ -214,7 +214,7 @@ fn new_phone_screen_labels_are_concise_and_registered() {
         "Wireless IP:port",
         "Pairing code",
         "Connect",
-        "Pair Phone",
+        "Pair phone",
         "Disconnect",
         "Refresh devices",
         "Devices",

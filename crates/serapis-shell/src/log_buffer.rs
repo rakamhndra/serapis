@@ -1,6 +1,9 @@
 //! Thread-safe bounded event log for the in-app Logs pane.
 
 use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -8,6 +11,8 @@ use std::time::Instant;
 pub const MAX_ENTRIES: usize = 500;
 /// Maximum retained UTF-8 text bytes across all entries.
 pub const MAX_BYTES: usize = 128 * 1024;
+/// Maximum size of `<data-dir>/shell.log` before it rotates to `shell.log.1`.
+pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Bounded ring buffer of log lines.
 #[derive(Debug, Default)]
@@ -115,6 +120,107 @@ fn notify_repaint() {
     }
 }
 
+fn log_file() -> &'static Mutex<Option<LogFile>> {
+    static FILE: OnceLock<Mutex<Option<LogFile>>> = OnceLock::new();
+    FILE.get_or_init(|| Mutex::new(None))
+}
+
+/// One open append handle with the byte count needed for the size cap.
+struct LogFile {
+    file: File,
+    path: PathBuf,
+    bytes: u64,
+}
+
+fn open_log_file(path: &Path) -> std::io::Result<LogFile> {
+    let file = OpenOptions::new().create(true).append(true).open(path)?;
+    let bytes = file.metadata()?.len();
+    Ok(LogFile {
+        file,
+        path: path.to_path_buf(),
+        bytes,
+    })
+}
+
+fn rotated_log_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".1");
+    PathBuf::from(name)
+}
+
+/// Move `shell.log` to `shell.log.1` and continue in a fresh `shell.log`.
+///
+/// A failed rotation leaves the current handle in place so logging continues over the cap
+/// instead of stopping.
+fn rotate_log_file(log: &mut LogFile) -> std::io::Result<()> {
+    log.file.flush()?;
+    let rotated = rotated_log_path(&log.path);
+    if rotated.is_file() {
+        std::fs::remove_file(&rotated)?;
+    }
+    if log.path.is_file() {
+        std::fs::rename(&log.path, &rotated)?;
+    }
+    *log = open_log_file(&log.path)?;
+    Ok(())
+}
+
+/// Append recorded shell log lines to `path`, creating parent folders and the file as needed.
+///
+/// An unopenable path leaves file logging disabled; failures are ignored without panicking.
+pub fn set_log_file(path: PathBuf) {
+    let opened = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| open_log_file(&path));
+    let mut slot = log_file()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = opened.ok();
+}
+
+/// Flush pending shell log file writes; a missing file or failed flush is ignored.
+pub fn flush_log_file() {
+    let mut slot = log_file()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(log) = slot.as_mut() {
+        let _ = log.file.flush();
+    }
+}
+
+fn write_log_line(line: &str) {
+    let mut slot = log_file()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(log) = slot.as_mut() {
+        append_log_line(log, line, MAX_FILE_BYTES);
+    }
+}
+
+/// Append one line, rotating to `.1` first when it would exceed `cap`.
+fn append_log_line(log: &mut LogFile, line: &str, cap: u64) {
+    let needed = u64::try_from(line.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    if log.bytes.saturating_add(needed) > cap
+        && let Err(error) = rotate_log_file(log)
+    {
+        mirror_stderr(&format!("shell log rotation failed: {error}"));
+    }
+    if let Err(error) = log
+        .file
+        .write_all(line.as_bytes())
+        .and_then(|()| log.file.write_all(b"\n"))
+        .and_then(|()| log.file.flush())
+    {
+        mirror_stderr(&format!("shell log write failed: {error}"));
+        return;
+    }
+    log.bytes = log.bytes.saturating_add(needed);
+}
+
 fn started() -> &'static Instant {
     static STARTED: OnceLock<Instant> = OnceLock::new();
     STARTED.get_or_init(Instant::now)
@@ -142,6 +248,7 @@ pub fn record(message: std::fmt::Arguments<'_>) {
     if stderr_mirroring_enabled() {
         mirror_stderr(&line);
     }
+    write_log_line(&line);
     {
         let mut buffer = global()
             .lock()
@@ -184,4 +291,83 @@ pub fn clear() {
         buffer.clear();
     }
     notify_repaint();
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("serapis-log-buffer-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn appending_past_the_cap_rotates_to_the_dot_one_file() {
+        let dir = temp_dir("rotate");
+        let path = dir.join("shell.log");
+        let rotated = rotated_log_path(&path);
+        let cap = 512;
+        let mut log = open_log_file(&path).expect("open log file");
+        let line = "x".repeat(100);
+
+        for _ in 0..5 {
+            append_log_line(&mut log, &line, cap);
+        }
+        assert!(!rotated.is_file(), "no rotation before the cap is reached");
+        append_log_line(&mut log, &line, cap);
+
+        assert!(rotated.is_file(), "the cap must rotate to shell.log.1");
+        assert!(
+            std::fs::metadata(&rotated).expect("rotated metadata").len() <= cap,
+            "the rotated log stays inside the cap"
+        );
+        assert!(
+            std::fs::metadata(&path).expect("active metadata").len() <= cap,
+            "the active log stays inside the cap"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read active log"),
+            format!("{line}\n"),
+            "the active log keeps the newest line"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_rotation_replaces_the_previous_archive() {
+        let dir = temp_dir("rerotate");
+        let path = dir.join("shell.log");
+        let rotated = rotated_log_path(&path);
+        let cap = 256;
+        let mut log = open_log_file(&path).expect("open log file");
+        let first = "a".repeat(100);
+        let second = "b".repeat(100);
+
+        append_log_line(&mut log, &first, cap);
+        append_log_line(&mut log, &first, cap);
+        append_log_line(&mut log, &second, cap);
+        assert_eq!(
+            std::fs::read_to_string(&rotated).expect("read first archive"),
+            format!("{first}\n{first}\n")
+        );
+
+        append_log_line(&mut log, &second, cap);
+        append_log_line(&mut log, &second, cap);
+
+        assert_eq!(
+            std::fs::read_to_string(&rotated).expect("read second archive"),
+            format!("{second}\n{second}\n"),
+            "the newer rotation replaces the older archive instead of appending to it"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read active log"),
+            format!("{second}\n")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,6 +1,6 @@
 //! GTK4/libadwaita host adapter for the launcher controller on Linux.
 //!
-//! The window is a fixed 560x700 (4:5) dark Adwaita window; Wayland compositors may ignore
+//! The window is a fixed 800x600 (4:3) dark Adwaita window; Wayland compositors may ignore
 //! size or resizable hints, so the fixed layout is best-effort there. The tray is a
 //! StatusNotifierItem that needs an AppIndicator/KStatusNotifierItem host such as the GNOME
 //! AppIndicator extension and may be absent.
@@ -25,13 +25,12 @@ use super::{App, IpcUiEffect, LauncherUiEffect};
 
 const APP_ID: &str = "dev.serapis.Shell";
 const TICK_INTERVAL: Duration = Duration::from_millis(100);
-const WINDOW_WIDTH: i32 = 560;
-const WINDOW_HEIGHT: i32 = 700;
+const WINDOW_WIDTH: i32 = 800;
+const WINDOW_HEIGHT: i32 = 600;
 
 const TRAY_ACTION_NONE: u8 = 0;
 const TRAY_ACTION_OPEN: u8 = 1;
-const TRAY_ACTION_START: u8 = 2;
-const TRAY_ACTION_STOP: u8 = 3;
+const TRAY_ACTION_TOGGLE: u8 = 2;
 const TRAY_ACTION_QUIT: u8 = 4;
 
 type SharedShell = Rc<RefCell<App>>;
@@ -43,6 +42,7 @@ struct ShellInit {
 
 /// Run the libadwaita application until the launcher window and tray quit.
 pub fn run(app: App, ui_wake: AtomicWake, start_hidden: bool) -> Result<(), String> {
+    crate::log_buffer::set_log_file(app.data_dir.join("shell.log"));
     let relm_app = RelmApp::new(APP_ID).visible_on_activate(!start_hidden);
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     relm_app.run::<LinuxShell>(ShellInit {
@@ -56,7 +56,7 @@ pub fn run(app: App, ui_wake: AtomicWake, start_hidden: bool) -> Result<(), Stri
 enum Message {
     Tick,
     Intent(LauncherIntent),
-    Hide,
+    Minimize,
     Quit,
     DismissError,
     HintEnter(&'static str),
@@ -114,8 +114,8 @@ fn hint_text(target: &str) -> &'static str {
         "stop" => "Stops session",
         "refresh_apps" => "Reloads installed apps",
         "launch" => "Opens app window",
-        "hide" => "Hides to tray",
-        "quit" => "Quits Serapis",
+        "minimize" => "Hides to tray",
+        "close" => "Stops Serapis and quits",
         _ => "",
     }
 }
@@ -137,6 +137,16 @@ fn dispatch_intent(app: &SharedShell, intent: LauncherIntent) {
             app.wake.wake();
         }
         Err(_) => crate::shell_log!("controller busy; intent skipped"),
+    }
+}
+
+fn dispatch_tray_toggle(app: &SharedShell) {
+    match app.try_borrow_mut() {
+        Ok(mut app) => {
+            app.toggle_tray();
+            app.wake.wake();
+        }
+        Err(_) => crate::shell_log!("controller busy; tray action skipped"),
     }
 }
 
@@ -238,16 +248,16 @@ fn build_widgets(
     hint.set_hexpand(true);
     hint.set_halign(gtk::Align::Start);
     hint.set_xalign(0.0);
-    let hide = gtk::Button::with_label("Hide");
-    let quit = gtk::Button::with_label("Quit");
-    connect_clicked(&hide, Message::Hide, sender);
-    connect_clicked(&quit, Message::Quit, sender);
-    attach_hint(&hide, "hide", sender);
-    attach_hint(&quit, "quit", sender);
+    let minimize = gtk::Button::with_label("Minimize");
+    let close = gtk::Button::with_label("Close");
+    connect_clicked(&minimize, Message::Minimize, sender);
+    connect_clicked(&close, Message::Quit, sender);
+    attach_hint(&minimize, "minimize", sender);
+    attach_hint(&close, "close", sender);
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.append(&hint);
-    footer.append(&hide);
-    footer.append(&quit);
+    footer.append(&minimize);
+    footer.append(&close);
 
     content.append(&status_row);
     content.append(&actions);
@@ -281,6 +291,8 @@ struct LinuxShell {
     epoch: Instant,
     tray_actions: Arc<AtomicU8>,
     tray: Option<tray_icon::TrayIcon>,
+    tray_toggle: Option<tray_icon::menu::MenuItem>,
+    tray_label: &'static str,
     tick: Option<gtk::glib::SourceId>,
 }
 
@@ -352,13 +364,20 @@ impl LinuxShell {
         }
     }
 
+    fn quit(&mut self) {
+        match self.app.try_borrow_mut() {
+            Ok(mut app) => app.shutdown_all(),
+            Err(_) => crate::shell_log!("controller busy; shutdown skipped"),
+        }
+        self.window.close();
+    }
+
     fn handle_tray_action(&mut self) {
         let action = self.tray_actions.swap(TRAY_ACTION_NONE, Ordering::Relaxed);
         match action {
             TRAY_ACTION_OPEN => self.window.present(),
-            TRAY_ACTION_START => dispatch_intent(&self.app, LauncherIntent::Start),
-            TRAY_ACTION_STOP => dispatch_intent(&self.app, LauncherIntent::Stop),
-            TRAY_ACTION_QUIT => self.window.close(),
+            TRAY_ACTION_TOGGLE => dispatch_tray_toggle(&self.app),
+            TRAY_ACTION_QUIT => self.quit(),
             _ => {}
         }
     }
@@ -394,11 +413,15 @@ impl SimpleComponent for LinuxShell {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let tray_actions = Arc::new(AtomicU8::new(TRAY_ACTION_NONE));
-        let tray = match build_tray(Arc::clone(&tray_actions)) {
-            Ok(tray) => Some(tray),
+        let tray_label = match init.app.try_borrow() {
+            Ok(app) => app.tray_label(),
+            Err(_) => "Start Serapis",
+        };
+        let (tray, tray_toggle) = match build_tray(Arc::clone(&tray_actions), tray_label) {
+            Ok((tray, toggle)) => (Some(tray), Some(toggle)),
             Err(error) => {
                 crate::shell_log!("system tray unavailable: {error}");
-                None
+                (None, None)
             }
         };
         let snapshot = match init.app.try_borrow() {
@@ -408,6 +431,14 @@ impl SimpleComponent for LinuxShell {
                 Snapshot::default()
             }
         };
+        let close_app = Rc::clone(&init.app);
+        root.connect_close_request(move |_| {
+            match close_app.try_borrow_mut() {
+                Ok(mut app) => app.shutdown_all(),
+                Err(_) => crate::shell_log!("controller busy; shutdown skipped"),
+            }
+            gtk::glib::Propagation::Proceed
+        });
         let widgets = build_widgets(&root, &snapshot, &sender);
         let tick_sender = sender.clone();
         let tick = Some(gtk::glib::timeout_add_local(TICK_INTERVAL, move || {
@@ -425,6 +456,8 @@ impl SimpleComponent for LinuxShell {
             epoch: Instant::now(),
             tray_actions,
             tray,
+            tray_toggle,
+            tray_label,
             tick,
         };
         let mut parts = ComponentParts { model, widgets };
@@ -437,10 +470,11 @@ impl SimpleComponent for LinuxShell {
             Message::Tick => {
                 let _ = self.ui_wake.take();
                 self.handle_tray_action();
-                let (snapshot, effects) = match self.app.try_borrow_mut() {
+                let (snapshot, effects, tray_label) = match self.app.try_borrow_mut() {
                     Ok(mut app) => {
                         let effects = app.tick(None);
-                        (Snapshot::from_controller(&app), effects)
+                        let tray_label = app.tray_label();
+                        (Snapshot::from_controller(&app), effects, tray_label)
                     }
                     Err(_) => {
                         crate::shell_log!("controller busy during UI tick");
@@ -452,6 +486,12 @@ impl SimpleComponent for LinuxShell {
                         IpcUiEffect::ShowLauncher => self.window.present(),
                     }
                 }
+                if tray_label != self.tray_label {
+                    self.tray_label = tray_label;
+                    if let Some(toggle) = &self.tray_toggle {
+                        toggle.set_text(tray_label);
+                    }
+                }
                 let now = self.epoch.elapsed();
                 self.update_hint(now);
                 self.snapshot = snapshot;
@@ -460,8 +500,8 @@ impl SimpleComponent for LinuxShell {
                 dispatch_intent(&self.app, intent);
                 self.refresh_snapshot();
             }
-            Message::Hide => self.window.set_visible(false),
-            Message::Quit => self.window.close(),
+            Message::Minimize => self.window.set_visible(false),
+            Message::Quit => self.quit(),
             Message::DismissError => {
                 if let Ok(mut app) = self.app.try_borrow_mut() {
                     app.launcher.dismiss_error_dialog();
@@ -497,32 +537,31 @@ impl SimpleComponent for LinuxShell {
     }
 }
 
-fn build_tray(actions: Arc<AtomicU8>) -> Result<tray_icon::TrayIcon, String> {
+fn build_tray(
+    actions: Arc<AtomicU8>,
+    label: &str,
+) -> Result<(tray_icon::TrayIcon, tray_icon::menu::MenuItem), String> {
     use tray_icon::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, TrayIconBuilder};
 
     let menu = Menu::new();
     let open = MenuItem::with_id("open", "Open Launcher", true, None);
-    let start = MenuItem::with_id("start", "Start AOSP", true, None);
-    let stop = MenuItem::with_id("stop", "Stop AOSP", true, None);
+    let toggle = MenuItem::with_id("toggle", label, true, None);
     let quit = MenuItem::with_id("quit", "Quit", true, None);
     let separator_one = PredefinedMenuItem::separator();
     let separator_two = PredefinedMenuItem::separator();
-    let items: [&dyn IsMenuItem; 6] = [&open, &separator_one, &start, &stop, &separator_two, &quit];
+    let items: [&dyn IsMenuItem; 5] = [&open, &separator_one, &toggle, &separator_two, &quit];
     menu.append_items(&items)
         .map_err(|error| format!("cannot build tray menu: {error}"))?;
 
     let open_id = open.id().clone();
-    let start_id = start.id().clone();
-    let stop_id = stop.id().clone();
+    let toggle_id = toggle.id().clone();
     let quit_id = quit.id().clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |event| {
         let action = if event.id == open_id {
             TRAY_ACTION_OPEN
-        } else if event.id == start_id {
-            TRAY_ACTION_START
-        } else if event.id == stop_id {
-            TRAY_ACTION_STOP
+        } else if event.id == toggle_id {
+            TRAY_ACTION_TOGGLE
         } else if event.id == quit_id {
             TRAY_ACTION_QUIT
         } else {
@@ -539,10 +578,11 @@ fn build_tray(actions: Arc<AtomicU8>) -> Result<tray_icon::TrayIcon, String> {
         crate::brand::ICON_HEIGHT,
     )
     .map_err(|error| format!("cannot create tray icon: {error}"))?;
-    TrayIconBuilder::new()
+    let tray = TrayIconBuilder::new()
         .with_tooltip(crate::launcher::LAUNCHER_WINDOW_TITLE)
         .with_icon(icon)
         .with_menu(Box::new(menu))
         .build()
-        .map_err(|error| format!("cannot start tray icon: {error}"))
+        .map_err(|error| format!("cannot start tray icon: {error}"))?;
+    Ok((tray, toggle))
 }

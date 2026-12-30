@@ -115,7 +115,7 @@ pub const UI_LABELS: &[&str] = &[
     "Pairing code",
     "Connect",
     "Connecting...",
-    "Pair Phone",
+    "Pair phone",
     "Pairing complete",
     "Pairing...",
     "Disconnect",
@@ -178,7 +178,7 @@ pub const UI_LABELS: &[&str] = &[
     "Session missing",
     "No logs yet",
     "Toggle theme",
-    "Setup Phone Tools",
+    "Setup phone tools",
     "Locate folder",
     "Tools folder",
     "Tools folder saved",
@@ -506,6 +506,7 @@ pub struct LauncherView {
     pub image_transfer: Option<ImageTransferProgress>,
     pub channel_error: Option<String>,
     pub image_import_error: Option<String>,
+    pub notice: Option<String>,
     pub error_dialog: Option<ErrorDialog>,
     error_dialog_queue: VecDeque<ErrorDialog>,
     pub app_search_input: String,
@@ -573,6 +574,7 @@ impl Default for LauncherView {
             image_transfer: None,
             channel_error: None,
             image_import_error: None,
+            notice: None,
             error_dialog: None,
             error_dialog_queue: VecDeque::new(),
             app_search_input: String::new(),
@@ -649,6 +651,11 @@ impl LauncherView {
     /// Dismiss the open error dialog and show the next queued failure, if any.
     pub fn dismiss_error_dialog(&mut self) {
         self.error_dialog = self.error_dialog_queue.pop_front();
+    }
+
+    /// Clear the dismissible success notice.
+    pub fn dismiss_notice(&mut self) {
+        self.notice = None;
     }
 
     /// Dismiss the error dialog when Escape is pressed; returns whether it closed.
