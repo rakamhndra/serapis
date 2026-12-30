@@ -1,9 +1,12 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serapis_shell::app_identity::{
-    AppIdentityError, ICON_ICO_FILE, SCRCPY_PNG_FILE, encode_ico, encode_png,
-    ensure_fallback_icon_dir, ico_path, icon_dir, png_path, remove_icon_cache, write_icon_cache,
+    APP_CACHE_FILE, AppCache, AppIdentityError, ICON_ICO_FILE, SCRCPY_PNG_FILE, decode_bmp_bgra,
+    encode_ico, encode_ico_from_png, encode_png, ensure_fallback_icon_dir, ico_path, icon_dir,
+    mark_phone_icon_ready, phone_icon_ready, png_path, remove_icon_cache,
+    write_fallback_icon_cache, write_icon_cache, write_png_icon_cache,
 };
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
@@ -228,6 +231,175 @@ fn encoders_reject_non_square_or_wrong_length_pixels() {
         Err(AppIdentityError::InvalidDimensions(_))
     ));
     assert!(encode_png(&[0u8; 4 * 4 * 4], 4).is_ok());
+}
+
+#[test]
+fn app_cache_round_trips_labels_icons_and_prunes_stale_packages() {
+    let data_dir = temp_data_dir("cache");
+    let mut cache = AppCache::default();
+    assert!(cache.set_label("com.example.app", "Example App"));
+    assert!(!cache.set_label("com.example.app", "Example App"));
+    assert!(!cache.set_label("../escape", "Bad"));
+    assert!(cache.set_icon("com.example.app", true));
+    cache.save(&data_dir).unwrap();
+    assert!(AppCache::path(&data_dir).is_file());
+    assert_eq!(
+        AppCache::path(&data_dir),
+        data_dir.join("app-icons").join(APP_CACHE_FILE)
+    );
+    let mut loaded = AppCache::load(&data_dir).unwrap();
+    assert_eq!(loaded, cache);
+    assert_eq!(loaded.label("com.example.app"), Some("Example App"));
+    assert_eq!(
+        loaded.labels().get("com.example.app").map(String::as_str),
+        Some("Example App")
+    );
+    // The cache records the path, but icon_path only returns it when the file exists.
+    assert_eq!(loaded.icon_path(&data_dir, "com.example.app"), None);
+    let written = write_icon_cache(&data_dir, "com.example.app", &[255u8; 4 * 4 * 4], 4).unwrap();
+    assert_eq!(
+        loaded.icon_path(&data_dir, "com.example.app"),
+        Some(written.ico)
+    );
+
+    loaded.set_label("com.example.stale", "Stale App");
+    loaded.save(&data_dir).unwrap();
+    let mut reloaded = AppCache::load(&data_dir).unwrap();
+    assert_eq!(reloaded.apps.len(), 2);
+    let keep = BTreeSet::from(["com.example.app".to_owned()]);
+    let removed = reloaded.prune_to(&keep);
+    assert_eq!(removed, vec!["com.example.stale".to_owned()]);
+    assert_eq!(reloaded.apps.len(), 1);
+    reloaded.save(&data_dir).unwrap();
+    let after_prune = AppCache::load(&data_dir).unwrap();
+    assert_eq!(after_prune.apps.len(), 1);
+    assert!(after_prune.apps.contains_key("com.example.app"));
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn app_cache_handles_missing_corrupt_and_invalid_entries_cleanly() {
+    let data_dir = temp_data_dir("cache-invalid");
+    assert_eq!(AppCache::load(&data_dir).unwrap(), AppCache::default());
+    let path = AppCache::path(&data_dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    std::fs::write(&path, b"{ not json").unwrap();
+    assert!(AppCache::load(&data_dir).is_err());
+    std::fs::write(&path, br#"{"schema_version":99,"apps":{}}"#).unwrap();
+    assert!(AppCache::load(&data_dir).is_err());
+    std::fs::write(
+        &path,
+        br#"{"schema_version":1,"apps":{
+            "com.example.good":{"label":"Good","icon":"com.example.good/icon.ico"},
+            "com.example.traversal":{"label":"Bad","icon":"../escape/icon.ico"},
+            "../evil":{"label":"Evil"},
+            "com.example.empty":{},
+            "com.example.notobj":7
+        }}"#,
+    )
+    .unwrap();
+    let loaded = AppCache::load(&data_dir).unwrap();
+    assert_eq!(loaded.apps.len(), 2);
+    assert_eq!(loaded.label("com.example.good"), Some("Good"));
+    assert_eq!(
+        loaded.apps["com.example.good"].icon.as_deref(),
+        Some("com.example.good/icon.ico")
+    );
+    assert_eq!(loaded.label("com.example.traversal"), Some("Bad"));
+    assert_eq!(loaded.apps["com.example.traversal"].icon, None);
+    assert!(!loaded.apps.contains_key("../evil"));
+    assert!(!loaded.apps.contains_key("com.example.empty"));
+    assert!(!loaded.apps.contains_key("com.example.notobj"));
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn png_in_ico_helper_embeds_png_frame_and_handles_256_icons() {
+    let bgra = vec![128u8; 4 * 4 * 4];
+    let png = encode_png(&bgra, 4).unwrap();
+    let ico = encode_ico_from_png(&png).unwrap();
+    assert_eq!(&ico[..6], &[0, 0, 1, 0, 1, 0]);
+    assert_eq!(ico[6], 4);
+    assert_eq!(ico[7], 4);
+    assert_eq!(ico[8], 0);
+    assert_eq!(ico[9], 0);
+    assert_eq!(le_u16(&ico, 10), 1);
+    assert_eq!(le_u16(&ico, 12), 32);
+    assert_eq!(le_u32(&ico, 14) as usize, png.len());
+    assert_eq!(le_u32(&ico, 18), 22);
+    assert_eq!(&ico[22..], png.as_slice());
+
+    let png_256 = encode_png(&[255u8; 256 * 256 * 4], 256).unwrap();
+    let ico_256 = encode_ico_from_png(&png_256).unwrap();
+    assert_eq!(ico_256[6], 0);
+    assert_eq!(ico_256[7], 0);
+    assert_eq!(le_u32(&ico_256, 14) as usize, png_256.len());
+
+    assert!(matches!(
+        encode_ico_from_png(b"not a png"),
+        Err(AppIdentityError::InvalidDimensions(_))
+    ));
+}
+
+#[test]
+fn png_cache_writes_scrcpy_png_and_ico_and_fallback_marks_cache_ready() {
+    let data_dir = temp_data_dir("png-cache");
+    let bgra = vec![200u8; 4 * 4 * 4];
+    let png = encode_png(&bgra, 4).unwrap();
+    let cached = write_png_icon_cache(&data_dir, "com.example.phone", &png).unwrap();
+    assert_eq!(std::fs::read(&cached.png).unwrap(), png);
+    assert_eq!(
+        std::fs::read(&cached.ico).unwrap(),
+        encode_ico_from_png(&png).unwrap()
+    );
+    let fallback = write_fallback_icon_cache(&data_dir, "com.example.webp").unwrap();
+    assert!(fallback.ico.is_file());
+    assert!(fallback.png.is_file());
+    assert!(!phone_icon_ready(&data_dir, "com.example.webp"));
+    mark_phone_icon_ready(&data_dir, "com.example.webp").unwrap();
+    assert!(phone_icon_ready(&data_dir, "com.example.webp"));
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+fn bmp_32(width: i32, height: i32, pixels: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; 54];
+    out[..2].copy_from_slice(b"BM");
+    let file_size = (54 + pixels.len()) as u32;
+    out[2..6].copy_from_slice(&file_size.to_le_bytes());
+    out[10..14].copy_from_slice(&54u32.to_le_bytes());
+    out[14..18].copy_from_slice(&40u32.to_le_bytes());
+    out[18..22].copy_from_slice(&width.to_le_bytes());
+    out[22..26].copy_from_slice(&height.to_le_bytes());
+    out[26..28].copy_from_slice(&1u16.to_le_bytes());
+    out[28..30].copy_from_slice(&32u16.to_le_bytes());
+    out[34..38].copy_from_slice(&(pixels.len() as u32).to_le_bytes());
+    out.extend_from_slice(pixels);
+    out
+}
+
+#[test]
+fn bmp_decoder_returns_top_down_bgra_for_bottom_up_and_top_down_files() {
+    let top_row = [1u8, 2, 3, 4, 5, 6, 7, 8];
+    let bottom_row = [9u8, 10, 11, 12, 13, 14, 15, 16];
+    let mut bottom_up_pixels = Vec::new();
+    bottom_up_pixels.extend_from_slice(&bottom_row);
+    bottom_up_pixels.extend_from_slice(&top_row);
+    let (size, bgra) = decode_bmp_bgra(&bmp_32(2, 2, &bottom_up_pixels)).unwrap();
+    assert_eq!(size, 2);
+    let mut expected = Vec::new();
+    expected.extend_from_slice(&top_row);
+    expected.extend_from_slice(&bottom_row);
+    assert_eq!(bgra, expected);
+
+    let mut top_down_pixels = Vec::new();
+    top_down_pixels.extend_from_slice(&top_row);
+    top_down_pixels.extend_from_slice(&bottom_row);
+    let (size, bgra) = decode_bmp_bgra(&bmp_32(2, -2, &top_down_pixels)).unwrap();
+    assert_eq!(size, 2);
+    assert_eq!(bgra, expected);
+    assert!(decode_bmp_bgra(b"not a bmp").is_err());
+    assert!(decode_bmp_bgra(&bmp_32(2, 1, &bottom_up_pixels)).is_err());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 # 0036 - Shortcut ownership contract, manifest-tracked planner, and safe cleanup
 
 - **Date:** 2026-12-23
-- **Status:** Accepted
+- **Status:** Accepted; shortcut icon paths and identity cache cleanup amended 2026-12-30
 - **Decides:** which mode creates Start Menu and Desktop shortcuts, how Serapis tracks ownership, what cleanup may delete, the per-app AppUserModelID format, and NSIS uninstall folder alignment
 - **Related:** [0034](0034-unified-setup-nsis-channel-v2.md), [0035](0035-byo-phone-tool-boundary-and-pairing.md), [0026](0026-per-user-nsis-windows-installer.md), [0021](0021-m3-taskbar-icons.md), and `DESIGN.md`
 
@@ -53,3 +53,14 @@ A cleanup implementation that scans and deletes everything under a Start Menu fo
 - The manifest and sanitization rules are pure-tested on Windows and Linux without a Start Menu or Windows shell.
 - NSIS install and uninstall align on `$SMPROGRAMS\Serapis`, while the user data directory remains preserved by default.
 - v0.5 can add live `.lnk` creation and phone app launching on top of the same manifest and ownership contract.
+
+## Amendment (2026-12-30)
+
+- Manifest schema version stays `1`; each entry may carry an optional `icon` string, and a legacy entry without the field loads with `icon_path = None`.
+- The `icon` field is a trimmed path ending in `.ico` with no control characters; an invalid icon value rejects the manifest as corrupt rather than being ignored or rewritten.
+- The `.lnk` writer passes the cached icon path through `SERAPIS_SHORTCUT_ICON` and sets `IconLocation` to `<icon>,0` when the value is non-empty, falling back to `<target-exe>,0`.
+- A cached icon change replaces the manifest entry and its `.lnk` file because planned entries compare icon paths for equality; filename collision, ownership, and manual-pin rules are unchanged.
+- The local AOSP app cache lives at `<data-dir>/app-icons/apps.json` with schema version `1`, mapping each validated package to an optional label and optional `<package>/icon.ico` relative path.
+- Stale cache entries and their package icon directories are removed when the installed package list no longer references them, while packages pinned by manual My Phone shortcuts are kept.
+- Custom AOSP shortcut cleanup also prunes cached AOSP app identity entries and icon directories, leaving manual My Phone pins and their icons untouched.
+- Startup shortcut sync uses the cached labels and icons while the local VM is off, and identity refresh re-runs the same manifest-owned sync after labels or icons change.

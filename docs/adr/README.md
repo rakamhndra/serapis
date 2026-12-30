@@ -41,7 +41,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0033](0033-shell-console-logs-single-instance.md) | Shell console suppression, bounded in-app logs, loopback single-instance forwarding, and APK install deduplication | Accepted |
 | [0034](0034-unified-setup-nsis-channel-v2.md) | Slim branded NSIS installer, unified setup modes, channel v2 provenance, and safe image deletion | Accepted |
 | [0035](0035-byo-phone-tool-boundary-and-pairing.md) | BYO Phone tool boundary, version detection, and wireless pairing validators | Accepted; tool download boundary amended by [0032](0032-dual-backend-local-vm-and-adb-phone.md) |
-| [0036](0036-shortcut-ownership-and-cleanup.md) | Shortcut ownership contract, manifest-tracked planner, and safe cleanup | Accepted |
+| [0036](0036-shortcut-ownership-and-cleanup.md) | Shortcut ownership contract, manifest-tracked planner, and safe cleanup | Accepted; icon paths and identity cache cleanup amended 2026-12-30 |
 | [0037](0037-scrcpy-multi-window-orchestrator.md) | Scrcpy 5.1+ multi-window orchestrator and launcher UX contract | Accepted |
 | [0038](0038-aosp-ci-mirror-vendor-zip-channel.md) | AOSP CI mirror vendor zip channel | Accepted |
 | [0039](0039-windows-winui3-shell.md) | Windows host UI uses WinUI 3 through windows-reactor with Win32 task windows and a self-contained runtime | Accepted |

@@ -1,6 +1,6 @@
 //! Toolkit-neutral launcher state and pure helpers.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 use crate::adb_client::{AdbDevice, AdbTransport, PhoneApp};
@@ -425,13 +425,22 @@ fn matches_needle(label: &str, package: &str, needle_lower: &str) -> bool {
 
 /// Filter installed AOSP packages by their display label or package name.
 pub fn filter_aosp_apps<'a>(apps: &'a [String], query: &str) -> Vec<&'a str> {
+    filter_aosp_apps_with_labels(apps, &HashMap::new(), query)
+}
+
+/// Filter installed AOSP packages using cached real labels with the package-tail fallback.
+pub fn filter_aosp_apps_with_labels<'a>(
+    apps: &'a [String],
+    labels: &HashMap<String, String>,
+    query: &str,
+) -> Vec<&'a str> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return apps.iter().map(String::as_str).collect();
     }
     apps.iter()
         .map(String::as_str)
-        .filter(|package| matches_needle(&display_app_label(package), package, &needle))
+        .filter(|package| matches_needle(&app_label_from(labels, package), package, &needle))
         .collect()
 }
 
@@ -455,6 +464,7 @@ pub struct LauncherView {
     pub preflight: Option<PreflightSummary>,
     pub preflight_running: bool,
     pub apps: Vec<String>,
+    pub app_labels: HashMap<String, String>,
     pub apps_error: Option<String>,
     pub apps_loading: bool,
     pub install_path: String,
@@ -521,6 +531,7 @@ impl Default for LauncherView {
             preflight: None,
             preflight_running: false,
             apps: Vec::new(),
+            app_labels: HashMap::new(),
             apps_error: None,
             apps_loading: false,
             install_path: String::new(),
@@ -573,6 +584,11 @@ impl Default for LauncherView {
 }
 
 impl LauncherView {
+    /// Cached real label for one AOSP package, falling back to the package-tail heuristic.
+    pub fn app_label(&self, package: &str) -> String {
+        app_label_from(&self.app_labels, package)
+    }
+
     /// Whether the cached adb probe is ready for live My Phone operations.
     pub fn adb_ready(&self) -> bool {
         matches!(self.adb_status.as_ref(), Some(ToolStatus::Ready { .. }))
@@ -644,6 +660,17 @@ impl LauncherView {
             false
         }
     }
+}
+
+/// Cached real app label, or the package-tail heuristic when the cache has none.
+pub fn app_label_from(labels: &HashMap<String, String>, package: &str) -> String {
+    labels
+        .get(package)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| display_app_label(package))
 }
 
 pub fn display_app_label(package: &str) -> String {

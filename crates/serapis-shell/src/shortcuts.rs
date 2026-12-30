@@ -105,6 +105,7 @@ pub struct ShortcutEntry {
     pub label: String,
     pub filename: String,
     pub aumid: String,
+    pub icon_path: Option<String>,
 }
 
 /// Manifest of shortcuts Serapis created, used to clean only its own files.
@@ -385,13 +386,36 @@ pub fn build_shortcut_launch_spec(
     })
 }
 
+fn validate_icon_path_text(icon_path: &str) -> Result<(), ShortcutError> {
+    if icon_path.is_empty() || icon_path.chars().any(char::is_control) {
+        return Err(ShortcutError::InvalidName(
+            "icon path is empty or contains a control character".to_owned(),
+        ));
+    }
+    if !icon_path.to_ascii_lowercase().ends_with(".ico") {
+        return Err(ShortcutError::InvalidName(
+            "icon path must point to an .ico file".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn build_entry(
     owner: ShortcutOwner,
     location: ShortcutLocation,
     package: &str,
     label: &str,
+    icon_path: Option<&str>,
 ) -> Result<ShortcutEntry, ShortcutError> {
     let spec = build_shortcut_launch_spec(owner, package, label)?;
+    let icon_path = match icon_path {
+        Some(icon_path) => {
+            let icon_path = icon_path.trim();
+            validate_icon_path_text(icon_path)?;
+            Some(icon_path.to_owned())
+        }
+        None => None,
+    };
     Ok(ShortcutEntry {
         owner: spec.owner,
         location,
@@ -399,6 +423,7 @@ fn build_entry(
         label: spec.label,
         filename: spec.filename,
         aumid: spec.aumid,
+        icon_path,
     })
 }
 
@@ -440,13 +465,26 @@ pub fn plan_aosp_sync(
     manifest: &ShortcutManifest,
     desired_apps: &[(&str, &str)],
 ) -> Result<Vec<ShortcutAction>, ShortcutError> {
+    let desired: Vec<(&str, &str, Option<&str>)> = desired_apps
+        .iter()
+        .map(|(package, label)| (*package, *label, None))
+        .collect();
+    plan_aosp_sync_with_icons(manifest, &desired)
+}
+
+/// Sync Custom AOSP Start Menu shortcuts with cached `.ico` paths when available.
+pub fn plan_aosp_sync_with_icons(
+    manifest: &ShortcutManifest,
+    desired_apps: &[(&str, &str, Option<&str>)],
+) -> Result<Vec<ShortcutAction>, ShortcutError> {
     let mut desired: Vec<ShortcutEntry> = Vec::new();
-    for (package, label) in desired_apps {
+    for (package, label, icon_path) in desired_apps {
         let entry = build_entry(
             ShortcutOwner::CustomAosp,
             ShortcutLocation::StartMenu,
             package,
             label,
+            *icon_path,
         )?;
         if let Some(existing) = desired
             .iter_mut()
@@ -523,12 +561,24 @@ pub fn plan_manual_pin(
     package: &str,
     label: &str,
 ) -> Result<Vec<ShortcutAction>, ShortcutError> {
+    plan_manual_pin_with_icon(manifest, owner, location, package, label, None)
+}
+
+/// Plan one explicit user pin with an optional cached `.ico` path.
+pub fn plan_manual_pin_with_icon(
+    manifest: &ShortcutManifest,
+    owner: ShortcutOwner,
+    location: ShortcutLocation,
+    package: &str,
+    label: &str,
+    icon_path: Option<&str>,
+) -> Result<Vec<ShortcutAction>, ShortcutError> {
     if owner != ShortcutOwner::MyPhone {
         return Err(ShortcutError::InvalidOwner(
             "manual pins must be owned by my_phone".to_owned(),
         ));
     }
-    let wanted = build_entry(owner, location, package, label)?;
+    let wanted = build_entry(owner, location, package, label, icon_path)?;
     if let Some(existing) = manifest.entries.iter().find(|existing| {
         existing.location == wanted.location
             && filenames_collide(&existing.filename, &wanted.filename)
@@ -681,14 +731,23 @@ fn is_safe_shortcut_filename(filename: &str) -> bool {
 }
 
 fn entry_to_json(entry: &ShortcutEntry) -> serde_json::Value {
-    serde_json::json!({
+    let mut value = serde_json::json!({
         "owner": entry.owner.as_str(),
         "location": entry.location.as_str(),
         "package": entry.package,
         "label": entry.label.trim(),
         "filename": entry.filename,
         "aumid": entry.aumid,
-    })
+    });
+    if let Some(icon_path) = &entry.icon_path
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert(
+            "icon".to_owned(),
+            serde_json::Value::String(icon_path.clone()),
+        );
+    }
+    value
 }
 
 fn parse_entry(value: &serde_json::Value) -> Result<ShortcutEntry, ShortcutError> {
@@ -712,7 +771,22 @@ fn parse_entry(value: &serde_json::Value) -> Result<ShortcutEntry, ShortcutError
     let label = field("label")?;
     let filename = field("filename")?;
     let aumid = field("aumid")?;
-    validate_entry_fields(&label, &filename, &package, &aumid)?;
+    let icon_path = match object.get("icon") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(icon_path)) => {
+            let trimmed = icon_path.trim();
+            validate_icon_path_text(trimmed).map_err(|error| {
+                ShortcutError::Manifest(format!("entry icon is invalid: {error}"))
+            })?;
+            Some(trimmed.to_owned())
+        }
+        Some(_) => {
+            return Err(ShortcutError::Manifest(
+                "entry field \"icon\" must be a string".to_owned(),
+            ));
+        }
+    };
+    validate_entry_fields(&label, &filename, &package, &aumid, icon_path.as_deref())?;
     Ok(ShortcutEntry {
         owner,
         location,
@@ -720,6 +794,7 @@ fn parse_entry(value: &serde_json::Value) -> Result<ShortcutEntry, ShortcutError
         label: label.trim().to_owned(),
         filename,
         aumid,
+        icon_path,
     })
 }
 
@@ -729,7 +804,13 @@ fn filenames_collide(left: &str, right: &str) -> bool {
 
 fn validate_manifest_entries(entries: &[ShortcutEntry]) -> Result<(), ShortcutError> {
     for (index, entry) in entries.iter().enumerate() {
-        validate_entry_fields(&entry.label, &entry.filename, &entry.package, &entry.aumid)?;
+        validate_entry_fields(
+            &entry.label,
+            &entry.filename,
+            &entry.package,
+            &entry.aumid,
+            entry.icon_path.as_deref(),
+        )?;
         if entries.iter().skip(index.saturating_add(1)).any(|other| {
             other.location == entry.location && filenames_collide(&other.filename, &entry.filename)
         }) {
@@ -748,6 +829,7 @@ fn validate_entry_fields(
     filename: &str,
     package: &str,
     aumid: &str,
+    icon_path: Option<&str>,
 ) -> Result<(), ShortcutError> {
     let sanitized = sanitize_shortcut_filename(label)
         .map_err(|error| ShortcutError::Manifest(format!("entry label is invalid: {error}")))?;
@@ -762,6 +844,10 @@ fn validate_entry_fields(
         return Err(ShortcutError::Manifest(
             "entry aumid does not match its package".to_owned(),
         ));
+    }
+    if let Some(icon_path) = icon_path {
+        validate_icon_path_text(icon_path)
+            .map_err(|error| ShortcutError::Manifest(format!("entry icon is invalid: {error}")))?;
     }
     Ok(())
 }

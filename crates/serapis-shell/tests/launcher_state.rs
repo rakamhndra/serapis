@@ -6,11 +6,14 @@
     reason = "test code"
 )]
 
+use std::collections::HashMap;
+
 use serapis_shell::adb_client::PhoneApp;
 use serapis_shell::launcher_settings::LauncherMode;
 use serapis_shell::launcher_state::{
-    AdbConnectionMode, ErrorDialog, LauncherTab, LauncherView, UI_LABELS, app_matches_query,
-    display_app_label, filter_aosp_apps, filter_phone_apps,
+    AdbConnectionMode, ErrorDialog, LauncherTab, LauncherView, UI_LABELS, app_label_from,
+    app_matches_query, display_app_label, filter_aosp_apps, filter_aosp_apps_with_labels,
+    filter_phone_apps,
 };
 
 #[test]
@@ -46,4 +49,29 @@ fn launcher_state_pure_helpers_stay_toolkit_neutral() {
         ErrorDialog::new("Title", "Body").copy_text(),
         "Body".to_owned()
     );
+}
+
+#[test]
+fn cached_app_labels_override_the_heuristic_and_fall_back_when_missing() {
+    let apps = vec![
+        "com.example.notes".to_owned(),
+        "com.example.maps".to_owned(),
+    ];
+    let labels = HashMap::from([("com.example.notes".to_owned(), "Notes Pro".to_owned())]);
+    assert_eq!(app_label_from(&labels, "com.example.notes"), "Notes Pro");
+    assert_eq!(app_label_from(&labels, "com.example.maps"), "Maps");
+    assert_eq!(
+        filter_aosp_apps_with_labels(&apps, &labels, "pro"),
+        vec!["com.example.notes"]
+    );
+    assert_eq!(
+        filter_aosp_apps_with_labels(&apps, &labels, "maps"),
+        vec!["com.example.maps"]
+    );
+
+    let mut view = LauncherView::default();
+    assert!(view.app_labels.is_empty());
+    view.app_labels = labels;
+    assert_eq!(view.app_label("com.example.notes"), "Notes Pro");
+    assert_eq!(view.app_label("com.example.maps"), "Maps");
 }

@@ -23,14 +23,15 @@ pub(super) enum LauncherUiEffect {
     CopyToClipboard(String),
 }
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use serapis_agent_protocol::rpc::parse_launch_task_id;
+use serapis_agent_protocol::rpc::{parse_app_label, parse_launch_task_id};
 use serapis_agent_protocol::window::{
     AppIcon, CloseState, FocusState, ResizeState, parse_app_icon, parse_close_state,
     parse_focus_state, parse_resize_state,
@@ -45,27 +46,30 @@ use serapis_provision::channel_v2::{
 
 use crate::adb_client::{self, AdbDevice, AdbError, PhoneApp};
 use crate::apk_dedup::ApkDedup;
+use crate::app_identity::{self, AppCache};
 use crate::audio_volume::{self, AudioVolumeError};
 use crate::image_store::{
     ImageImportError, ImageImportOutcome, delete_image_files, format_freed_bytes, has_local_image,
     image_file_sizes, image_usage, import_image_with_progress, pick_image_file,
 };
 use crate::launcher::{
-    DiagnosticsOutput, LauncherCommand, LauncherPhase, PreflightSummary, cli_command_spec,
-    current_target_os, folder_open_command, is_apk_path, parse_app_list, parse_diagnostics_output,
+    CliCommandSpec, DiagnosticsOutput, LauncherCommand, LauncherPhase, PreflightSummary,
+    cli_command_spec, current_target_os, folder_open_command, is_apk_path, parse_app_list,
+    parse_diagnostics_output,
 };
 use crate::launcher_settings::{LauncherMode, LauncherSettings, validate_channel_manifest_url};
 use crate::launcher_state::{
     AdbConnectionMode, ImageTransferKind, ImageTransferProgress, LauncherIntent, LauncherTab,
-    LauncherView,
+    LauncherView, app_label_from,
 };
 use crate::native::Attachment;
+use crate::phone_identity;
 use crate::phone_setup::{
     PhoneToolsProgress, pick_phone_tools_folder, setup_phone_tools, validate_tools_folder,
 };
 use crate::phone_tools::{ToolKind, ToolStatus, probe_phone_tools_in_dir};
 use crate::scrcpy_runner::{self, ScrcpyOrchestrator};
-use crate::shortcuts::{ShortcutLocation, ShortcutManifest};
+use crate::shortcuts::{ShortcutLocation, ShortcutManifest, ShortcutOwner};
 use crate::shortcuts_win::{self, ShortcutApplyOutcome, ShortcutFsError};
 use crate::single_instance::IpcCommand;
 use crate::tasks::{
@@ -111,6 +115,8 @@ enum LauncherEvent {
         result: Result<Vec<PhoneApp>, AdbError>,
     },
     PhoneInstall(Result<String, AdbError>),
+    AppIdentity(Vec<AppIdentityUpdate>),
+    PhoneIcon(PhoneIconEvent),
     AudioVolume(Result<u8, AudioVolumeError>),
     AudioVolumeSet(Result<(), AudioVolumeError>),
     ImageDownload(ImageDownloadResult),
@@ -135,6 +141,25 @@ enum ShortcutJobKind {
 struct ShortcutJobEvent {
     kind: ShortcutJobKind,
     result: Result<ShortcutApplyOutcome, ShortcutFsError>,
+}
+
+#[derive(Debug)]
+struct AppIdentityUpdate {
+    package: String,
+    label: Option<String>,
+    icon_cached: bool,
+}
+
+#[derive(Debug)]
+struct PhoneIconEvent {
+    package: String,
+    result: Result<PhoneIconUpdate, String>,
+}
+
+#[derive(Debug)]
+struct PhoneIconUpdate {
+    label: Option<String>,
+    cached: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -278,6 +303,11 @@ pub struct App {
     last_runtime_log: Option<String>,
     scrcpy: ScrcpyOrchestrator,
     pending_launch_app: Option<PendingLaunchApp>,
+    app_cache: AppCache,
+    apps_identity_running: bool,
+    last_vm_apps: Option<Vec<String>>,
+    startup_shortcut_sync_done: bool,
+    phone_icon_in_flight: HashSet<String>,
 }
 
 impl Default for App {
@@ -337,7 +367,22 @@ impl App {
     ) -> Self {
         let (launcher_events, launcher_receiver) = std::sync::mpsc::channel();
         let settings = LauncherSettings::load(&data_dir);
+        let mut app_cache = match AppCache::load(&data_dir) {
+            Ok(cache) => cache,
+            Err(error) => {
+                crate::shell_log!("app cache load failed: {error}");
+                AppCache::default()
+            }
+        };
+        for package in app_cache.apps.keys().cloned().collect::<Vec<_>>() {
+            let cached = app_identity::ico_path(&data_dir, &package)
+                .map(|path| path.is_file())
+                .unwrap_or(false);
+            app_cache.set_icon(&package, cached);
+        }
         let mut launcher = LauncherView::default();
+        launcher.app_labels = app_cache.labels();
+        let scrcpy = ScrcpyOrchestrator::with_data_dir(absolute_data_dir(&data_dir));
         let effective_mode = if launch_app.is_some() {
             launch_backend.unwrap_or(settings.mode)
         } else {
@@ -413,8 +458,13 @@ impl App {
             apk_picker_running: false,
             last_launch_error: None,
             last_runtime_log: None,
-            scrcpy: ScrcpyOrchestrator::new(),
+            scrcpy,
             pending_launch_app,
+            app_cache,
+            apps_identity_running: false,
+            last_vm_apps: None,
+            startup_shortcut_sync_done: false,
+            phone_icon_in_flight: HashSet::new(),
         };
         app.refresh_image_usage();
         if let Some(path) = install_apk {
@@ -457,6 +507,15 @@ impl App {
             }
         }
         self.poll_launcher_events();
+        if !self.startup_shortcut_sync_done {
+            self.startup_shortcut_sync_done = true;
+            if self.launcher.mode == LauncherMode::CustomAosp
+                && has_local_image(&self.data_dir)
+                && !self.app_cache.apps.is_empty()
+            {
+                self.sync_aosp_shortcuts();
+            }
+        }
         let ipc_effects = self.poll_ipc();
         self.drive_pending_launch_app();
         for window in self.scrcpy.reap_exited() {
@@ -800,8 +859,15 @@ impl App {
         let custom_dir = self.settings.phone_tools_dir.clone();
         crate::shell_log!("refreshing phone apps");
         self.spawn_launcher_job(move || {
-            let result = adb_client::resolve_adb_path(custom_dir.as_deref())
+            let mut result = adb_client::resolve_adb_path(custom_dir.as_deref())
                 .and_then(|adb| adb_client::list_user_packages(&adb, &serial));
+            if let Ok(apps) = result.as_mut()
+                && let Ok(scrcpy) = scrcpy_runner::resolve_scrcpy_path(custom_dir.as_deref())
+                && let Ok(output) = scrcpy_runner::list_apps(&scrcpy, &serial)
+            {
+                let labels = adb_client::parse_scrcpy_list_apps(&output);
+                adb_client::apply_scrcpy_labels(apps, &labels);
+            }
             LauncherEvent::PhoneApps { serial, result }
         });
     }
@@ -852,6 +918,19 @@ impl App {
         location: ShortcutLocation,
         pinned: bool,
     ) {
+        let label = self.resolved_phone_label(&package, &label);
+        if pinned {
+            let serial = self
+                .launcher
+                .selected_connected_device()
+                .map(|device| device.serial.clone());
+            self.ensure_phone_icon(&package, serial);
+        }
+        let icon_path = if pinned {
+            cached_ico_path_string(&self.data_dir, &package)
+        } else {
+            None
+        };
         crate::shell_log!(
             "shortcut {} requested: {package} ({})",
             if pinned { "pin" } else { "unpin" },
@@ -864,10 +943,134 @@ impl App {
             pinned,
         };
         self.spawn_launcher_job(move || {
-            let result =
-                shortcuts_win::set_phone_shortcut(&data_dir, location, &package, &label, pinned);
+            let result = shortcuts_win::set_phone_shortcut_with_icon(
+                &data_dir,
+                location,
+                &package,
+                &label,
+                pinned,
+                icon_path.as_deref(),
+            );
             LauncherEvent::Shortcuts(ShortcutJobEvent { kind, result })
         });
+    }
+
+    fn resolved_phone_label(&self, package: &str, fallback: &str) -> String {
+        let fallback = fallback.trim();
+        if !fallback.is_empty() && fallback != crate::launcher_state::display_app_label(package) {
+            return fallback.to_owned();
+        }
+        self.launcher
+            .phone_apps
+            .iter()
+            .find(|app| app.package == package)
+            .map(|app| app.label.trim())
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                fallback
+                    .is_empty()
+                    .then(|| self.launcher.app_label(package))
+            })
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+
+    fn ensure_phone_icon(&mut self, package: &str, serial: Option<String>) {
+        if app_identity::validate_package(package).is_err() {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        let has_icon = app_identity::ico_path(&data_dir, package)
+            .map(|path| path.is_file())
+            .unwrap_or(false)
+            && app_identity::png_path(&data_dir, package)
+                .map(|path| path.is_file())
+                .unwrap_or(false);
+        if !has_icon && let Err(error) = app_identity::write_fallback_icon_cache(&data_dir, package)
+        {
+            crate::shell_log!("phone icon fallback write failed for {package}: {error}");
+        }
+        if !app_identity::phone_icon_ready(&data_dir, package)
+            && let Some(serial) = serial
+        {
+            self.kick_phone_icon(serial, package.to_owned());
+        }
+    }
+
+    fn kick_phone_icon(&mut self, serial: String, package: String) {
+        if !self.phone_icon_in_flight.insert(package.clone()) {
+            return;
+        }
+        crate::shell_log!("extracting phone icon for {package}");
+        let data_dir = self.data_dir.clone();
+        let custom_dir = self.settings.phone_tools_dir.clone();
+        self.spawn_launcher_job(move || {
+            let result = cache_phone_icon(&data_dir, custom_dir.as_deref(), &serial, &package);
+            LauncherEvent::PhoneIcon(PhoneIconEvent { package, result })
+        });
+    }
+
+    fn app_cache_save(&self) {
+        if let Err(error) = self.app_cache.save(&self.data_dir) {
+            crate::shell_log!("app cache save failed: {error}");
+        }
+    }
+
+    fn sync_app_labels(&mut self) {
+        self.launcher.app_labels = self.app_cache.labels();
+    }
+
+    fn refresh_missing_app_identity(&mut self) {
+        if self.apps_identity_running {
+            return;
+        }
+        let mut tasks = Vec::new();
+        for package in &self.launcher.apps {
+            if app_identity::validate_package(package).is_err() {
+                continue;
+            }
+            let need_label = self.app_cache.label(package).is_none();
+            let need_icon = cached_ico_path_string(&self.data_dir, package).is_none();
+            if need_label || need_icon {
+                tasks.push((package.clone(), need_label, need_icon));
+            }
+        }
+        if tasks.is_empty() {
+            return;
+        }
+        self.apps_identity_running = true;
+        let data_dir = self.data_dir.clone();
+        crate::shell_log!(
+            "refreshing app labels and icons for {} packages",
+            tasks.len()
+        );
+        self.spawn_launcher_job(move || {
+            LauncherEvent::AppIdentity(refresh_app_identity(&data_dir, tasks))
+        });
+    }
+
+    fn prune_app_cache_keep(&mut self, keep: BTreeSet<String>) {
+        let removed = self.app_cache.prune_to(&keep);
+        if !removed.is_empty() {
+            for package in &removed {
+                crate::shell_log!("removing stale app cache for {package}");
+                if let Err(error) = app_identity::remove_icon_cache(&self.data_dir, package) {
+                    crate::shell_log!("stale icon cleanup failed for {package}: {error}");
+                }
+            }
+            self.app_cache_save();
+        }
+        self.sync_app_labels();
+    }
+
+    fn prune_app_cache(&mut self, apps: &[String]) {
+        let mut keep: BTreeSet<String> = apps.iter().cloned().collect();
+        for entry in &self.launcher.pinned_shortcuts {
+            if entry.owner == ShortcutOwner::MyPhone {
+                keep.insert(entry.package.clone());
+            }
+        }
+        self.prune_app_cache_keep(keep);
     }
 
     fn sync_aosp_shortcuts(&mut self) {
@@ -875,15 +1078,26 @@ impl App {
             crate::shell_log!("AOSP shortcut sync skipped: Windows only");
             return;
         }
-        let apps = aosp_shortcut_desired_apps(&self.launcher.apps);
-        crate::shell_log!("syncing {} AOSP Start Menu shortcuts", apps.len());
+        let packages: Vec<String> = match &self.last_vm_apps {
+            Some(apps) => apps.clone(),
+            None => self.app_cache.apps.keys().cloned().collect(),
+        };
+        let mut icons = HashMap::new();
+        for package in &packages {
+            if let Some(path) = cached_ico_path_string(&self.data_dir, package) {
+                icons.insert(package.clone(), path);
+            }
+        }
+        let desired =
+            aosp_shortcut_desired_apps_with_icons(&packages, &self.launcher.app_labels, &icons);
+        crate::shell_log!("syncing {} AOSP Start Menu shortcuts", desired.len());
         let data_dir = self.data_dir.clone();
         self.spawn_launcher_job(move || {
-            let desired: Vec<(&str, &str)> = apps
+            let desired: Vec<(&str, &str, Option<&str>)> = desired
                 .iter()
-                .map(|(package, label)| (package.as_str(), label.as_str()))
+                .map(|(package, label, icon)| (package.as_str(), label.as_str(), icon.as_deref()))
                 .collect();
-            let result = shortcuts_win::sync_aosp_shortcuts(&data_dir, &desired);
+            let result = shortcuts_win::sync_aosp_shortcuts_with_icons(&data_dir, &desired);
             LauncherEvent::Shortcuts(ShortcutJobEvent {
                 kind: ShortcutJobKind::AospSync,
                 result,
@@ -967,7 +1181,7 @@ impl App {
                 }
                 if let Some(device) = self.launcher.selected_connected_device().cloned() {
                     self.pending_launch_app = None;
-                    let label = crate::launcher_state::display_app_label(&request.package);
+                    let label = self.resolved_phone_label(&request.package, "");
                     self.launch_phone_app(device.serial, request.package, label);
                 } else if self.launcher.adb_devices_loaded && !self.launcher.adb_busy {
                     self.pending_launch_app = None;
@@ -1001,11 +1215,8 @@ impl App {
                     return;
                 }
             };
-        let label = if label.trim().is_empty() {
-            crate::launcher_state::display_app_label(&package)
-        } else {
-            label
-        };
+        let label = self.resolved_phone_label(&package, &label);
+        self.ensure_phone_icon(&package, Some(serial.clone()));
         match self.scrcpy.launch(&scrcpy_path, &serial, &package, &label) {
             Ok(window) => {
                 crate::shell_log!(
@@ -3001,8 +3212,12 @@ impl App {
                     self.launcher.apps_loading = false;
                     match result {
                         Ok(apps) => {
+                            self.last_vm_apps = Some(apps.clone());
                             self.launcher.apps = apps;
                             self.launcher.apps_error = None;
+                            let apps = self.launcher.apps.clone();
+                            self.prune_app_cache(&apps);
+                            self.refresh_missing_app_identity();
                             if self.launcher.mode == LauncherMode::CustomAosp {
                                 self.sync_aosp_shortcuts();
                             }
@@ -3269,6 +3484,81 @@ impl App {
                     }
                     self.wake.wake();
                 }
+                LauncherEvent::AppIdentity(updates) => {
+                    self.apps_identity_running = false;
+                    let mut changed = false;
+                    let refreshed = updates.len();
+                    for update in updates {
+                        if let Some(label) = update.label
+                            && self.app_cache.set_label(&update.package, &label)
+                        {
+                            changed = true;
+                        }
+                        if update.icon_cached && self.app_cache.set_icon(&update.package, true) {
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        self.app_cache_save();
+                        self.sync_app_labels();
+                        if self.launcher.mode == LauncherMode::CustomAosp {
+                            self.sync_aosp_shortcuts();
+                        }
+                    }
+                    crate::shell_log!("app identity refreshed: {refreshed} packages");
+                    self.wake.wake();
+                }
+                LauncherEvent::PhoneIcon(event) => {
+                    self.phone_icon_in_flight.remove(&event.package);
+                    match event.result {
+                        Ok(update) => {
+                            if let Some(label) = update.label
+                                && let Some(app) = self
+                                    .launcher
+                                    .phone_apps
+                                    .iter_mut()
+                                    .find(|app| app.package == event.package)
+                                && !label.trim().is_empty()
+                            {
+                                app.label = label.trim().to_owned();
+                            }
+                            crate::shell_log!(
+                                "phone icon cached for {} (cached={})",
+                                event.package,
+                                update.cached
+                            );
+                            if update.cached {
+                                let missing_icon: Vec<_> = self
+                                    .launcher
+                                    .pinned_shortcuts
+                                    .iter()
+                                    .filter(|entry| {
+                                        entry.owner == ShortcutOwner::MyPhone
+                                            && entry.package == event.package
+                                            && entry.icon_path.is_none()
+                                    })
+                                    .cloned()
+                                    .collect();
+                                for entry in missing_icon {
+                                    let label = entry.label.clone();
+                                    self.set_phone_shortcut(
+                                        entry.package,
+                                        label,
+                                        entry.location,
+                                        true,
+                                    );
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            crate::shell_log!(
+                                "phone icon extraction failed for {}: {error}",
+                                event.package
+                            );
+                        }
+                    }
+                    self.wake.wake();
+                }
                 LauncherEvent::PhoneInstall(result) => {
                     self.launcher.busy.install = false;
                     if let Some(key) = self.install_in_flight.take() {
@@ -3417,6 +3707,7 @@ impl App {
                                 "created={} removed={} skipped={}",
                                 report.created, report.removed, report.skipped
                             );
+                            let was_cleanup = matches!(&event.kind, ShortcutJobKind::AospCleanup);
                             match event.kind {
                                 ShortcutJobKind::PhonePin {
                                     package,
@@ -3435,6 +3726,16 @@ impl App {
                                 ShortcutJobKind::AospCleanup => {
                                     crate::shell_log!("AOSP shortcuts cleaned up: {summary}");
                                 }
+                            }
+                            if was_cleanup {
+                                let keep: BTreeSet<String> = self
+                                    .launcher
+                                    .pinned_shortcuts
+                                    .iter()
+                                    .filter(|entry| entry.owner == ShortcutOwner::MyPhone)
+                                    .map(|entry| entry.package.clone())
+                                    .collect();
+                                self.prune_app_cache_keep(keep);
                             }
                             if !failures.is_empty() {
                                 let detail = failures.join("; ");
@@ -3476,6 +3777,123 @@ impl App {
             }
         }
     }
+}
+
+fn cached_ico_path_string(data_dir: &Path, package: &str) -> Option<String> {
+    let path = app_identity::ico_path(data_dir, package).ok()?;
+    if !path.is_file() {
+        return None;
+    }
+    Some(absolute_data_dir(&path).to_string_lossy().into_owned())
+}
+
+fn app_label_command_spec(data_dir: &Path, package: &str) -> Result<CliCommandSpec, String> {
+    app_identity::validate_package(package).map_err(|error| error.to_string())?;
+    if data_dir.as_os_str().is_empty() {
+        return Err("data directory must not be empty".to_owned());
+    }
+    Ok(CliCommandSpec {
+        args: vec![
+            OsString::from("--data-dir"),
+            data_dir.as_os_str().to_os_string(),
+            OsString::from("app"),
+            OsString::from("label"),
+            OsString::from(package),
+            OsString::from("--json"),
+        ],
+        working_dir: None,
+    })
+}
+
+fn app_icon_command_spec(
+    data_dir: &Path,
+    package: &str,
+    output: &Path,
+) -> Result<CliCommandSpec, String> {
+    app_identity::validate_package(package).map_err(|error| error.to_string())?;
+    if data_dir.as_os_str().is_empty() || output.as_os_str().is_empty() {
+        return Err("data directory and icon output must not be empty".to_owned());
+    }
+    Ok(CliCommandSpec {
+        args: vec![
+            OsString::from("--data-dir"),
+            data_dir.as_os_str().to_os_string(),
+            OsString::from("app"),
+            OsString::from("icon"),
+            OsString::from(package),
+            OsString::from("--output"),
+            output.as_os_str().to_os_string(),
+            OsString::from("--json"),
+        ],
+        working_dir: None,
+    })
+}
+
+fn refresh_app_identity(
+    data_dir: &Path,
+    tasks: Vec<(String, bool, bool)>,
+) -> Vec<AppIdentityUpdate> {
+    let mut updates = Vec::new();
+    for (package, need_label, need_icon) in tasks {
+        let label = need_label
+            .then(|| app_label_command_spec(data_dir, &package).ok())
+            .flatten()
+            .and_then(|spec| run_cli(&spec).ok())
+            .and_then(|output| parse_app_label(Some(output.trim())).ok())
+            .map(|app| app.label);
+        let mut icon_cached = false;
+        if need_icon {
+            let output = std::env::temp_dir()
+                .join(format!("serapis-icon-{}-{package}.bmp", std::process::id()));
+            if let Ok(spec) = app_icon_command_spec(data_dir, &package, &output) {
+                let _ = std::fs::remove_file(&output);
+                if run_cli(&spec).is_ok()
+                    && let Ok(bytes) = std::fs::read(&output)
+                    && let Ok((size, bgra)) = app_identity::decode_bmp_bgra(&bytes)
+                {
+                    icon_cached =
+                        app_identity::write_icon_cache(data_dir, &package, &bgra, size).is_ok();
+                }
+                let _ = std::fs::remove_file(&output);
+            }
+        }
+        if label.is_some() || icon_cached {
+            updates.push(AppIdentityUpdate {
+                package,
+                label,
+                icon_cached,
+            });
+        }
+    }
+    updates
+}
+
+fn cache_phone_icon(
+    data_dir: &Path,
+    custom_dir: Option<&Path>,
+    serial: &str,
+    package: &str,
+) -> Result<PhoneIconUpdate, String> {
+    let temp_dir =
+        std::env::temp_dir().join(format!("serapis-apk-{}-{package}", std::process::id()));
+    let outcome = (|| -> Result<PhoneIconUpdate, String> {
+        let adb = adb_client::resolve_adb_path(custom_dir).map_err(|error| error.to_string())?;
+        let apk = adb_client::pull_apk_from_adb(&adb, serial, package, &temp_dir)
+            .map_err(|error| error.to_string())?;
+        let bytes = std::fs::read(&apk).map_err(|error| format!("cannot read APK: {error}"))?;
+        let identity =
+            phone_identity::extract_apk_identity(&bytes).map_err(|error| error.to_string())?;
+        phone_identity::write_apk_icon_cache(data_dir, package, &identity)
+            .map_err(|error| format!("cannot write icon cache: {error}"))?;
+        app_identity::mark_phone_icon_ready(data_dir, package)
+            .map_err(|error| format!("cannot mark icon ready: {error}"))?;
+        Ok(PhoneIconUpdate {
+            label: Some(identity.label),
+            cached: true,
+        })
+    })();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    outcome
 }
 
 fn run_launcher_command(command: LauncherCommand, data_dir: &Path) -> Result<String, String> {
@@ -3700,7 +4118,19 @@ fn action_error_title(message: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn aosp_shortcut_desired_apps(packages: &[String]) -> Vec<(String, String)> {
+    aosp_shortcut_desired_apps_with_icons(packages, &HashMap::new(), &HashMap::new())
+        .into_iter()
+        .map(|(package, label, _)| (package, label))
+        .collect()
+}
+
+fn aosp_shortcut_desired_apps_with_icons(
+    packages: &[String],
+    labels: &HashMap<String, String>,
+    icons: &HashMap<String, String>,
+) -> Vec<(String, String, Option<String>)> {
     let mut seen_packages = HashSet::new();
     let mut used_labels = HashSet::new();
     let mut desired = Vec::new();
@@ -3712,7 +4142,7 @@ fn aosp_shortcut_desired_apps(packages: &[String]) -> Vec<(String, String)> {
             crate::shell_log!("skipping invalid AOSP shortcut package: {package}");
             continue;
         }
-        let display = crate::launcher_state::display_app_label(package);
+        let display = app_label_from(labels, package);
         let candidates = [
             display.clone(),
             format!("{display} ({package})"),
@@ -3729,7 +4159,7 @@ fn aosp_shortcut_desired_apps(packages: &[String]) -> Vec<(String, String)> {
                 continue;
             }
             if used_labels.insert(candidate.to_lowercase()) {
-                desired.push((package.clone(), candidate));
+                desired.push((package.clone(), candidate, icons.get(package).cloned()));
                 break;
             }
         }
@@ -3842,6 +4272,64 @@ mod tests {
         let resolved = absolute_data_dir(Path::new("data"));
         assert!(resolved.is_absolute(), "{}", resolved.display());
         assert!(resolved.ends_with("data"), "{}", resolved.display());
+    }
+
+    #[test]
+    fn aosp_shortcut_labels_use_cached_labels_and_icons() {
+        let packages = vec![
+            "com.example.notes".to_owned(),
+            "com.example.maps".to_owned(),
+        ];
+        let labels = HashMap::from([("com.example.notes".to_owned(), "Notes Pro".to_owned())]);
+        let icons = HashMap::from([(
+            "com.example.notes".to_owned(),
+            r"C:\fixture\app-icons\com.example.notes\icon.ico".to_owned(),
+        )]);
+        let desired = aosp_shortcut_desired_apps_with_icons(&packages, &labels, &icons);
+        assert_eq!(desired.len(), 2);
+        assert_eq!(desired[0].1, "Notes Pro");
+        assert_eq!(
+            desired[0].2.as_deref(),
+            Some(r"C:\fixture\app-icons\com.example.notes\icon.ico")
+        );
+        assert_eq!(desired[1].1, "Maps");
+        assert_eq!(desired[1].2, None);
+    }
+
+    #[test]
+    fn app_identity_cli_specs_use_documented_arguments() {
+        let data = Path::new("data");
+        let label = app_label_command_spec(data, "com.example.app").unwrap();
+        assert_eq!(
+            label.args,
+            vec![
+                OsString::from("--data-dir"),
+                OsString::from("data"),
+                OsString::from("app"),
+                OsString::from("label"),
+                OsString::from("com.example.app"),
+                OsString::from("--json"),
+            ]
+        );
+        assert_eq!(label.working_dir, None);
+        assert!(app_label_command_spec(data, "../escape").is_err());
+
+        let icon = app_icon_command_spec(data, "com.example.app", Path::new("icon.bmp")).unwrap();
+        assert_eq!(
+            icon.args,
+            vec![
+                OsString::from("--data-dir"),
+                OsString::from("data"),
+                OsString::from("app"),
+                OsString::from("icon"),
+                OsString::from("com.example.app"),
+                OsString::from("--output"),
+                OsString::from("icon.bmp"),
+                OsString::from("--json"),
+            ]
+        );
+        assert_eq!(icon.working_dir, None);
+        assert!(app_icon_command_spec(data, "com.example.app", Path::new("")).is_err());
     }
 
     #[test]

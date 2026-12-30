@@ -2,6 +2,7 @@ use std::path::Path;
 
 use serapis_shell::scrcpy_runner::{
     ScrcpyError, ScrcpyOrchestrator, ScrcpySession, build_scrcpy_args, build_scrcpy_command,
+    list_apps,
 };
 
 #[test]
@@ -228,6 +229,23 @@ fn orchestrator_uses_configured_data_dir_and_rejects_invalid_packages() {
             .join("app-icons")
             .join("com.example.app")
     );
+}
+
+#[test]
+fn list_apps_rejects_invalid_serial_before_spawn_and_reports_missing_scrcpy() {
+    let missing = Path::new("definitely-missing-serapis-scrcpy");
+    assert!(matches!(
+        list_apps(missing, ""),
+        Err(ScrcpyError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        list_apps(missing, "-serial"),
+        Err(ScrcpyError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        list_apps(missing, "serial-1"),
+        Err(ScrcpyError::Spawn(_))
+    ));
 }
 
 #[test]

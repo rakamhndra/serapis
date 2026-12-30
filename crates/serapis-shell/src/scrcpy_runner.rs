@@ -5,14 +5,18 @@
 //! non-blockingly, and terminates every tracked window when the shell shuts down.
 
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::app_identity;
 use crate::phone_tools::{ToolKind, resolve_tool_path};
 
 const VD_NAME_MAX_CHARS: usize = 32;
 const WINDOW_TITLE_MAX_CHARS: usize = 80;
+const LIST_APPS_TIMEOUT: Duration = Duration::from_secs(15);
+const LIST_APPS_POLL: Duration = Duration::from_millis(10);
 
 /// One active scrcpy window shown by the launcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +128,65 @@ fn sanitize_window_title(label: &str) -> String {
     } else {
         limited.to_owned()
     }
+}
+
+/// Read `scrcpy --list-apps` output for one connected device with a bounded timeout.
+pub fn list_apps(scrcpy_path: &Path, serial: &str) -> Result<String, ScrcpyError> {
+    validate_identifier(serial, "device serial")?;
+    let mut command = Command::new(scrcpy_path);
+    command
+        .args([format!("--serial={serial}"), "--list-apps".to_owned()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| ScrcpyError::Spawn(error.to_string()))?;
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(stream) = stdout.as_mut() {
+            stream.read_to_end(&mut bytes)?;
+        }
+        Ok::<Vec<u8>, std::io::Error>(bytes)
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= LIST_APPS_TIMEOUT {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return Err(ScrcpyError::Poll("scrcpy --list-apps timed out".to_owned()));
+                }
+                std::thread::sleep(LIST_APPS_POLL);
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(ScrcpyError::Poll(error.to_string()));
+            }
+        }
+    };
+    let bytes = match reader.join() {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(error)) => return Err(ScrcpyError::Poll(error.to_string())),
+        Err(_) => {
+            return Err(ScrcpyError::Poll(
+                "scrcpy app list reader stopped".to_owned(),
+            ));
+        }
+    };
+    if !status.success() {
+        return Err(ScrcpyError::Spawn(format!(
+            "scrcpy --list-apps exited with {status}"
+        )));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Build the verified scrcpy v5.1+ argv for one virtual-display window.

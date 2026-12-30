@@ -12,8 +12,8 @@ use std::process::{Command, Output};
 use crate::shortcuts::{
     ShortcutAction, ShortcutEntry, ShortcutError, ShortcutLaunchSpec, ShortcutLocation,
     ShortcutManifest, ShortcutOwner, apply_plan_to_manifest, build_shortcut_launch_spec,
-    plan_aosp_sync, plan_custom_aosp_cleanup, plan_manual_pin, plan_manual_unpin,
-    remove_owned_shortcuts,
+    plan_aosp_sync_with_icons, plan_custom_aosp_cleanup, plan_manual_pin_with_icon,
+    plan_manual_unpin, remove_owned_shortcuts,
 };
 
 static SHORTCUT_LOCK: Mutex<()> = Mutex::new(());
@@ -158,13 +158,32 @@ pub fn set_phone_shortcut(
     label: &str,
     pinned: bool,
 ) -> Result<ShortcutApplyOutcome, ShortcutFsError> {
+    set_phone_shortcut_with_icon(data_dir, location, package, label, pinned, None)
+}
+
+/// Pin or unpin one My Phone app shortcut with an optional cached `.ico` path.
+pub fn set_phone_shortcut_with_icon(
+    data_dir: &Path,
+    location: ShortcutLocation,
+    package: &str,
+    label: &str,
+    pinned: bool,
+    icon_path: Option<&str>,
+) -> Result<ShortcutApplyOutcome, ShortcutFsError> {
     if !is_supported() {
         return Err(ShortcutFsError::UnsupportedPlatform);
     }
     let _guard = lock_shortcuts();
     let manifest = ShortcutManifest::load(data_dir)?;
     let actions = if pinned {
-        plan_manual_pin(&manifest, ShortcutOwner::MyPhone, location, package, label)?
+        plan_manual_pin_with_icon(
+            &manifest,
+            ShortcutOwner::MyPhone,
+            location,
+            package,
+            label,
+            icon_path,
+        )?
     } else {
         plan_manual_unpin(&manifest, location, package)
     };
@@ -176,12 +195,24 @@ pub fn sync_aosp_shortcuts(
     data_dir: &Path,
     apps: &[(&str, &str)],
 ) -> Result<ShortcutApplyOutcome, ShortcutFsError> {
+    let desired: Vec<(&str, &str, Option<&str>)> = apps
+        .iter()
+        .map(|(package, label)| (*package, *label, None))
+        .collect();
+    sync_aosp_shortcuts_with_icons(data_dir, &desired)
+}
+
+/// Sync Custom AOSP Start Menu shortcuts with cached `.ico` paths when available.
+pub fn sync_aosp_shortcuts_with_icons(
+    data_dir: &Path,
+    apps: &[(&str, &str, Option<&str>)],
+) -> Result<ShortcutApplyOutcome, ShortcutFsError> {
     if !is_supported() {
         return Err(ShortcutFsError::UnsupportedPlatform);
     }
     let _guard = lock_shortcuts();
     let manifest = ShortcutManifest::load(data_dir)?;
-    let actions = plan_aosp_sync(&manifest, apps)?;
+    let actions = plan_aosp_sync_with_icons(&manifest, apps)?;
     apply_plan_locked(data_dir, manifest, &actions)
 }
 
@@ -202,6 +233,16 @@ pub fn shortcut_creation_env(
     spec: &ShortcutLaunchSpec,
     target_exe: &Path,
 ) -> Result<Vec<(&'static str, OsString)>, ShortcutFsError> {
+    shortcut_creation_env_with_icon(folder, spec, target_exe, None)
+}
+
+/// Environment values passed to the hidden PowerShell `.lnk` writer with an optional icon.
+pub fn shortcut_creation_env_with_icon(
+    folder: &Path,
+    spec: &ShortcutLaunchSpec,
+    target_exe: &Path,
+    icon_path: Option<&Path>,
+) -> Result<Vec<(&'static str, OsString)>, ShortcutFsError> {
     let validated = build_shortcut_launch_spec(spec.owner, &spec.package, &spec.label)?;
     if validated != *spec {
         return Err(ShortcutFsError::Failed(
@@ -220,6 +261,32 @@ pub fn shortcut_creation_env(
             "shortcut target executable is empty".to_owned(),
         ));
     }
+    let icon_env = match icon_path {
+        Some(path) => {
+            if path.as_os_str().is_empty() {
+                return Err(ShortcutFsError::Failed(
+                    "shortcut icon path is empty".to_owned(),
+                ));
+            }
+            let text = path.to_string_lossy();
+            if text.chars().any(char::is_control) {
+                return Err(ShortcutFsError::Failed(
+                    "shortcut icon path contains a control character".to_owned(),
+                ));
+            }
+            if !path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("ico"))
+            {
+                return Err(ShortcutFsError::Failed(
+                    "shortcut icon must be an .ico file".to_owned(),
+                ));
+            }
+            path.as_os_str().to_os_string()
+        }
+        None => OsString::new(),
+    };
     Ok(vec![
         ("SERAPIS_SHORTCUT_PATH", destination.into_os_string()),
         (
@@ -235,6 +302,7 @@ pub fn shortcut_creation_env(
             OsString::from(format!("Launch {}", spec.label)),
         ),
         ("SERAPIS_SHORTCUT_AUMID", OsString::from(&spec.aumid)),
+        ("SERAPIS_SHORTCUT_ICON", icon_env),
     ])
 }
 
@@ -396,7 +464,13 @@ fn create_entry_file(entry: &ShortcutEntry) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("cannot inspect shortcut path: {error}")),
     }
-    let env = shortcut_creation_env(&root, &spec, &target).map_err(|error| error.to_string())?;
+    let env = shortcut_creation_env_with_icon(
+        &root,
+        &spec,
+        &target,
+        entry.icon_path.as_deref().map(Path::new),
+    )
+    .map_err(|error| error.to_string())?;
     match run_powershell_script(CREATE_SHORTCUT_SCRIPT, &env) {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -578,7 +652,11 @@ $shortcut.TargetPath = $env:SERAPIS_SHORTCUT_TARGET
 $shortcut.Arguments = $env:SERAPIS_SHORTCUT_ARGUMENTS
 $shortcut.WorkingDirectory = Split-Path -Parent $env:SERAPIS_SHORTCUT_TARGET
 $shortcut.Description = $env:SERAPIS_SHORTCUT_DESCRIPTION
-$shortcut.IconLocation = ($env:SERAPIS_SHORTCUT_TARGET + ',0')
+if ([string]::IsNullOrEmpty($env:SERAPIS_SHORTCUT_ICON)) {
+  $shortcut.IconLocation = ($env:SERAPIS_SHORTCUT_TARGET + ',0')
+} else {
+  $shortcut.IconLocation = ($env:SERAPIS_SHORTCUT_ICON + ',0')
+}
 $shortcut.Save()
 [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut)
 [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
@@ -704,6 +782,56 @@ mod tests {
         assert_eq!(
             env_value(&env, "SERAPIS_SHORTCUT_AUMID").and_then(|value| value.to_str()),
             Some("Serapis.App.com.example.phone")
+        );
+    }
+
+    #[test]
+    fn shortcut_creation_env_sets_icon_only_for_valid_ico_paths() {
+        let folder = Path::new("fixtures").join("Serapis");
+        let target = folder.join("serapis-shell.exe");
+        let spec =
+            build_shortcut_launch_spec(ShortcutOwner::MyPhone, "com.example.phone", "Phone App")
+                .unwrap();
+        let icon = folder.join("icon.ico");
+        let env = shortcut_creation_env_with_icon(&folder, &spec, &target, Some(&icon)).unwrap();
+        assert_eq!(
+            env_value(&env, "SERAPIS_SHORTCUT_ICON"),
+            Some(&icon.into_os_string())
+        );
+
+        let without = shortcut_creation_env_with_icon(&folder, &spec, &target, None).unwrap();
+        assert_eq!(
+            env_value(&without, "SERAPIS_SHORTCUT_ICON"),
+            Some(&OsString::new())
+        );
+        assert!(
+            shortcut_creation_env_with_icon(&folder, &spec, &target, Some(Path::new("icon.png")))
+                .is_err()
+        );
+        assert!(
+            shortcut_creation_env_with_icon(&folder, &spec, &target, Some(Path::new(""))).is_err()
+        );
+        assert!(
+            shortcut_creation_env_with_icon(
+                &folder,
+                &spec,
+                &target,
+                Some(Path::new("bad\nicon.ico"))
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn create_shortcut_script_applies_cached_icon_with_exe_fallback() {
+        assert!(CREATE_SHORTCUT_SCRIPT.contains("SERAPIS_SHORTCUT_ICON"));
+        assert!(
+            CREATE_SHORTCUT_SCRIPT
+                .contains("$shortcut.IconLocation = ($env:SERAPIS_SHORTCUT_ICON + ',0')")
+        );
+        assert!(
+            CREATE_SHORTCUT_SCRIPT
+                .contains("$shortcut.IconLocation = ($env:SERAPIS_SHORTCUT_TARGET + ',0')")
         );
     }
 

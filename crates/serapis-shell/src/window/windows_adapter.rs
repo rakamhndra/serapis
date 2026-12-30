@@ -1,6 +1,7 @@
 //! WinUI 3 host adapter for the launcher controller.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,8 +17,7 @@ use crate::launcher::{
 };
 use crate::launcher_settings::LauncherMode;
 use crate::launcher_state::{
-    ErrorDialog, ImageTransferProgress, LauncherIntent, LauncherTab, LauncherView,
-    display_app_label,
+    ErrorDialog, ImageTransferProgress, LauncherIntent, LauncherTab, LauncherView, app_label_from,
 };
 
 use super::{App, IpcUiEffect, LauncherUiEffect};
@@ -227,6 +227,7 @@ struct Snapshot {
     has_pid: bool,
     busy: LauncherBusy,
     apps: Vec<String>,
+    app_labels: HashMap<String, String>,
     apps_loading: bool,
     apps_error: bool,
     install_path: String,
@@ -248,6 +249,7 @@ impl Snapshot {
             has_pid: view.pid.is_some(),
             busy: view.busy,
             apps: view.apps.clone(),
+            app_labels: view.app_labels.clone(),
             apps_loading: view.apps_loading,
             apps_error: view.apps_error.is_some(),
             install_path: view.install_path.clone(),
@@ -554,7 +556,7 @@ impl Launcher {
             app_rows.push(TextBlock::new().text(label).foreground(MUTED).into());
         } else {
             for package in &self.snapshot.apps {
-                let label = display_app_label(package);
+                let label = app_label_from(&self.snapshot.app_labels, package);
                 let package = package.clone();
                 app_rows.push(
                     Grid::new()

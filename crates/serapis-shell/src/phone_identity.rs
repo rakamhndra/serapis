@@ -6,6 +6,8 @@ use std::io::Cursor;
 use apk_info::structs::{ResTableEntry, ResourceValue, ResourceValueType};
 use apk_info::{ARSC, AXML, ZipEntry};
 
+use crate::app_identity::{CachedIcon, write_fallback_icon_cache, write_png_icon_cache};
+
 const ANDROID_MANIFEST_PATH: &str = "AndroidManifest.xml";
 const RESOURCE_TABLE_PATH: &str = "resources.arsc";
 const MAX_ICON_BYTES: usize = 8 * 1024 * 1024;
@@ -305,6 +307,20 @@ pub fn extract_apk_identity(bytes: &[u8]) -> Result<ApkIdentity, PhoneIdentityEr
     parse_apk_identity(&zip)
 }
 
+/// Write the extracted PNG icon, or the neutral fallback for WebP/vector/missing icons.
+pub fn write_apk_icon_cache(
+    data_dir: &std::path::Path,
+    package: &str,
+    identity: &ApkIdentity,
+) -> std::io::Result<CachedIcon> {
+    match identity.icon.as_ref() {
+        Some(icon) if icon.format == IconFormat::Png => {
+            write_png_icon_cache(data_dir, package, &icon.bytes)
+        }
+        _ => write_fallback_icon_cache(data_dir, package),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 mod tests {
@@ -384,5 +400,50 @@ mod tests {
             extract_apk_identity(b"not an apk"),
             Err(PhoneIdentityError::Zip(_))
         ));
+    }
+
+    #[test]
+    fn apk_icon_cache_writes_png_or_neutral_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "serapis-phone-identity-{}-cache",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let png = crate::app_identity::encode_png(&[255u8; 4 * 4 * 4], 4).unwrap();
+        let png_identity = ApkIdentity {
+            label: "Phone App".to_owned(),
+            icon: Some(EncodedIcon {
+                path: "res/icon.png".to_owned(),
+                format: IconFormat::Png,
+                bytes: png.clone(),
+            }),
+        };
+        let cached = write_apk_icon_cache(&dir, "com.example.phone", &png_identity).unwrap();
+        assert_eq!(std::fs::read(&cached.png).unwrap(), png);
+
+        let webp_identity = ApkIdentity {
+            label: "Phone App".to_owned(),
+            icon: Some(EncodedIcon {
+                path: "res/icon.webp".to_owned(),
+                format: IconFormat::WebP,
+                bytes: b"RIFF\0\0\0\0WEBP".to_vec(),
+            }),
+        };
+        let fallback = write_apk_icon_cache(&dir, "com.example.webp", &webp_identity).unwrap();
+        assert_eq!(
+            std::fs::read(&fallback.png).unwrap(),
+            std::fs::read(
+                write_fallback_icon_cache(&dir, "com.example.other")
+                    .unwrap()
+                    .png
+            )
+            .unwrap()
+        );
+        let no_icon = ApkIdentity {
+            label: "No Icon".to_owned(),
+            icon: None,
+        };
+        assert!(write_apk_icon_cache(&dir, "com.example.none", &no_icon).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

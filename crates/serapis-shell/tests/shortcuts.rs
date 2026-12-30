@@ -6,7 +6,8 @@ use serapis_shell::launcher_settings::LauncherMode;
 use serapis_shell::shortcuts::{
     ShortcutAction, ShortcutEntry, ShortcutLocation, ShortcutManifest, ShortcutOwner,
     app_user_model_id, apply_plan_to_manifest, build_shortcut_launch_spec, plan_aosp_sync,
-    plan_custom_aosp_cleanup, plan_manual_pin, plan_manual_unpin, remove_owned_shortcuts,
+    plan_aosp_sync_with_icons, plan_custom_aosp_cleanup, plan_manual_pin,
+    plan_manual_pin_with_icon, plan_manual_unpin, remove_owned_shortcuts,
     sanitize_shortcut_filename,
 };
 use serapis_shell::shortcuts_win::{desktop_folder_for, start_menu_folder_for};
@@ -51,6 +52,7 @@ fn entry(
         label: label.to_owned(),
         filename: sanitize_shortcut_filename(label).unwrap(),
         aumid: app_user_model_id(package).unwrap(),
+        icon_path: None,
     }
 }
 
@@ -287,6 +289,7 @@ fn manifest_save_rejects_inconsistent_entry() {
         label: "Phone App".to_owned(),
         filename: "Other.lnk".to_owned(),
         aumid: app_user_model_id("com.example.phone").unwrap(),
+        icon_path: None,
     };
     let manifest = ShortcutManifest {
         schema_version: 1,
@@ -645,6 +648,7 @@ fn remove_owned_shortcuts_refuses_path_traversal_and_non_lnk_names() {
     text_file.filename = "Safe.txt".to_owned();
     let missing = ShortcutEntry {
         filename: "Missing.lnk".to_owned(),
+        icon_path: None,
         ..traversal.clone()
     };
 
@@ -897,6 +901,124 @@ fn custom_aosp_sync_and_cleanup_preserve_my_phone_manual_pins() {
     let cleanup = plan_custom_aosp_cleanup(&synced);
     let cleaned = apply_plan_to_manifest(&synced, &cleanup).unwrap();
     assert_eq!(cleaned.entries, vec![phone_start, phone_desktop]);
+}
+
+#[test]
+fn manifest_load_accepts_legacy_entries_without_icon_path() {
+    let dir = TempDir::new("manifest-legacy-no-icon");
+    let path = ShortcutManifest::path(dir.path());
+    std::fs::write(
+        &path,
+        br#"{"schema_version":1,"entries":[{"owner":"custom_aosp","location":"start_menu","package":"com.example.app","label":"App","filename":"App.lnk","aumid":"Serapis.App.com.example.app"}]}"#,
+    )
+    .unwrap();
+    let manifest = ShortcutManifest::load(dir.path()).unwrap();
+    assert_eq!(manifest.entries.len(), 1);
+    assert_eq!(manifest.entries[0].icon_path, None);
+}
+
+#[test]
+fn manifest_round_trips_optional_icon_and_planner_updates_changed_icons() {
+    let dir = TempDir::new("manifest-icon-roundtrip");
+    let icon = r"C:\fixture\serapis\app-icons\com.example.app\icon.ico";
+    let actions = plan_aosp_sync_with_icons(
+        &ShortcutManifest::default(),
+        &[("com.example.app", "App", Some(icon))],
+    )
+    .unwrap();
+    assert_eq!(actions.len(), 1);
+    let created = match &actions[0] {
+        ShortcutAction::Create(entry) => entry.clone(),
+        other => panic!("expected create, got {other:?}"),
+    };
+    assert_eq!(created.icon_path.as_deref(), Some(icon));
+
+    let manifest = ShortcutManifest {
+        schema_version: 1,
+        entries: vec![created.clone()],
+    };
+    manifest.save(dir.path()).unwrap();
+    let loaded = ShortcutManifest::load(dir.path()).unwrap();
+    assert_eq!(loaded, manifest);
+    assert_eq!(loaded.entries[0].icon_path.as_deref(), Some(icon));
+
+    let same =
+        plan_aosp_sync_with_icons(&loaded, &[("com.example.app", "App", Some(icon))]).unwrap();
+    assert!(
+        same.is_empty(),
+        "unchanged icon must not re-create: {same:?}"
+    );
+
+    let other = r"C:\fixture\serapis\app-icons\com.example.app\other.ico";
+    let changed =
+        plan_aosp_sync_with_icons(&loaded, &[("com.example.app", "App", Some(other))]).unwrap();
+    assert_eq!(
+        changed,
+        vec![
+            ShortcutAction::Remove(created.clone()),
+            ShortcutAction::Create(ShortcutEntry {
+                icon_path: Some(other.to_owned()),
+                ..created
+            }),
+        ]
+    );
+    assert!(
+        plan_aosp_sync_with_icons(
+            &ShortcutManifest::default(),
+            &[("com.example.app", "App", Some("bad.png"))]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn manual_pin_with_icon_round_trips_in_manifest() {
+    let dir = TempDir::new("manifest-pin-icon");
+    let icon = r"C:\fixture\serapis\app-icons\com.example.phone\icon.ico";
+    let actions = plan_manual_pin_with_icon(
+        &ShortcutManifest::default(),
+        ShortcutOwner::MyPhone,
+        ShortcutLocation::StartMenu,
+        "com.example.phone",
+        "Phone App",
+        Some(icon),
+    )
+    .unwrap();
+    let manifest = apply_plan_to_manifest(&ShortcutManifest::default(), &actions).unwrap();
+    assert_eq!(manifest.entries[0].icon_path.as_deref(), Some(icon));
+    manifest.save(dir.path()).unwrap();
+    let loaded = ShortcutManifest::load(dir.path()).unwrap();
+    assert_eq!(loaded, manifest);
+    assert!(
+        plan_manual_pin_with_icon(
+            &loaded,
+            ShortcutOwner::MyPhone,
+            ShortcutLocation::StartMenu,
+            "com.example.phone",
+            "Phone App",
+            Some(icon),
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
+#[test]
+fn manifest_load_rejects_non_ico_or_non_string_icon() {
+    let dir = TempDir::new("manifest-icon-invalid");
+    let path = ShortcutManifest::path(dir.path());
+    std::fs::write(
+        &path,
+        br#"{"schema_version":1,"entries":[{"owner":"custom_aosp","location":"start_menu","package":"com.example.app","label":"App","filename":"App.lnk","aumid":"Serapis.App.com.example.app","icon":"bad.png"}]}"#,
+    )
+    .unwrap();
+    assert!(ShortcutManifest::load(dir.path()).is_err());
+    std::fs::write(
+        &path,
+        br#"{"schema_version":1,"entries":[{"owner":"custom_aosp","location":"start_menu","package":"com.example.app","label":"App","filename":"App.lnk","aumid":"Serapis.App.com.example.app","icon":7}]}"#,
+    )
+    .unwrap();
+    assert!(ShortcutManifest::load(dir.path()).is_err());
 }
 
 #[test]
