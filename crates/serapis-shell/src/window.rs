@@ -79,9 +79,69 @@ use crate::tasks::{
 
 const MAX_RESIZE_RETRIES: u8 = 2;
 const PENDING_PHONE_LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bound for a shortcut launch waiting on the local AOSP session to reach `Ready`.
+///
+/// Covers the measured 23-65 s cold boot with margin over the supervisor's 90 s boot timeout.
+const PENDING_AOSP_LAUNCH_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn resize_retry_allowed(attempts: u8) -> bool {
     attempts < MAX_RESIZE_RETRIES
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingAospStep {
+    RequestStart,
+    Wait,
+    Launch,
+    Fail(&'static str),
+}
+
+/// Decides the next pending-launch action for the local AOSP backend without side effects.
+fn pending_aosp_step(
+    phase: LauncherPhase,
+    busy_start_stop: bool,
+    session_requested: bool,
+    elapsed: Duration,
+) -> PendingAospStep {
+    match phase {
+        LauncherPhase::Ready => PendingAospStep::Launch,
+        _ if elapsed >= PENDING_AOSP_LAUNCH_TIMEOUT => {
+            PendingAospStep::Fail("Timed out waiting for the session")
+        }
+        LauncherPhase::Booting => PendingAospStep::Wait,
+        LauncherPhase::Stopped | LauncherPhase::Error => {
+            if session_requested {
+                if busy_start_stop {
+                    PendingAospStep::Wait
+                } else if phase == LauncherPhase::Error {
+                    PendingAospStep::Fail("Session failed to start")
+                } else {
+                    PendingAospStep::Fail("Session stopped before the app launched")
+                }
+            } else if busy_start_stop {
+                PendingAospStep::Wait
+            } else {
+                PendingAospStep::RequestStart
+            }
+        }
+    }
+}
+
+/// Replaces any pending launch request with a new one and returns the replaced package.
+fn queue_pending_launch(
+    pending: &mut Option<PendingLaunchApp>,
+    package: String,
+    backend: LauncherMode,
+    now: Instant,
+) -> Option<String> {
+    let previous = pending.as_ref().map(|request| request.package.clone());
+    *pending = Some(PendingLaunchApp {
+        package,
+        backend,
+        started: now,
+        session_requested: false,
+    });
+    previous
 }
 
 struct LaunchOutcome {
@@ -167,6 +227,8 @@ struct PendingLaunchApp {
     package: String,
     backend: LauncherMode,
     started: Instant,
+    /// True after this request asked the local session to start, so an error fails instead of looping.
+    session_requested: bool,
 }
 
 #[derive(Debug)]
@@ -303,6 +365,9 @@ pub struct App {
     last_runtime_log: Option<String>,
     scrcpy: ScrcpyOrchestrator,
     pending_launch_app: Option<PendingLaunchApp>,
+    /// Last reported count of top-level crosvm windows hidden for a headless session.
+    hidden_guest_windows: usize,
+    hidden_guest_windows_error: Option<String>,
     app_cache: AppCache,
     apps_identity_running: bool,
     last_vm_apps: Option<Vec<String>>,
@@ -405,6 +470,7 @@ impl App {
             package,
             backend: effective_mode,
             started: Instant::now(),
+            session_requested: false,
         });
         if let Err(error) = image_setup::recover_stale_staging(&data_dir) {
             crate::shell_log!("image staging recovery failed: {error}");
@@ -460,6 +526,8 @@ impl App {
             last_runtime_log: None,
             scrcpy,
             pending_launch_app,
+            hidden_guest_windows: 0,
+            hidden_guest_windows_error: None,
             app_cache,
             apps_identity_running: false,
             last_vm_apps: None,
@@ -518,6 +586,7 @@ impl App {
         }
         let ipc_effects = self.poll_ipc();
         self.drive_pending_launch_app();
+        self.enforce_headless_scanouts();
         for window in self.scrcpy.reap_exited() {
             crate::shell_log!("scrcpy window {} ({}) closed", window.id, window.package);
             if window.is_media_owner {
@@ -1139,19 +1208,38 @@ impl App {
             }
         }
         match request.backend {
-            LauncherMode::CustomAosp => match self.launcher.phase {
-                LauncherPhase::Stopped | LauncherPhase::Error => {
-                    if !self.launcher.busy.start_stop {
-                        self.start_session();
+            LauncherMode::CustomAosp => {
+                match pending_aosp_step(
+                    self.launcher.phase,
+                    self.launcher.busy.start_stop,
+                    request.session_requested,
+                    request.started.elapsed(),
+                ) {
+                    PendingAospStep::RequestStart => {
+                        if self.start_session() {
+                            if let Some(pending) = self.pending_launch_app.as_mut() {
+                                pending.session_requested = true;
+                            }
+                        } else {
+                            self.pending_launch_app = None;
+                        }
+                    }
+                    PendingAospStep::Wait => {}
+                    PendingAospStep::Launch => {
+                        self.pending_launch_app = None;
+                        self.package = request.package;
+                        self.launch();
+                    }
+                    PendingAospStep::Fail(message) => {
+                        self.pending_launch_app = None;
+                        crate::shell_log!(
+                            "pending launch for {} failed: {message}",
+                            request.package
+                        );
+                        self.report_error("Action failed", message);
                     }
                 }
-                LauncherPhase::Ready => {
-                    self.pending_launch_app = None;
-                    self.package = request.package;
-                    self.launch();
-                }
-                LauncherPhase::Booting => {}
-            },
+            }
             LauncherMode::MyPhone => {
                 let timed_out = request.started.elapsed() >= PENDING_PHONE_LAUNCH_TIMEOUT;
                 if self.launcher.adb_status.is_none() || self.launcher.scrcpy_status.is_none() {
@@ -1189,6 +1277,40 @@ impl App {
                 } else if timed_out {
                     self.pending_launch_app = None;
                     self.report_error("Action failed", "Timed out");
+                }
+            }
+        }
+    }
+
+    fn enforce_headless_scanouts(&mut self) {
+        let active = matches!(
+            self.launcher.phase,
+            LauncherPhase::Booting | LauncherPhase::Ready
+        );
+        if !active {
+            self.hidden_guest_windows = 0;
+            self.hidden_guest_windows_error = None;
+            return;
+        }
+        match crate::native::hide_guest_windows() {
+            Ok(count) => {
+                self.hidden_guest_windows_error = None;
+                if count != self.hidden_guest_windows {
+                    if count > 0 {
+                        crate::shell_log!(
+                            "hid {count} crosvm scanout window(s) for the headless session"
+                        );
+                    } else {
+                        crate::shell_log!("no top-level crosvm scanout windows to hide");
+                    }
+                    self.hidden_guest_windows = count;
+                }
+            }
+            Err(error) => {
+                let message = format!("guest window hide failed: {error}");
+                if self.hidden_guest_windows_error.as_deref() != Some(message.as_str()) {
+                    crate::shell_log!("{message}");
+                    self.hidden_guest_windows_error = Some(message);
                 }
             }
         }
@@ -1872,9 +1994,22 @@ impl App {
                     crate::shell_log!("APK requested by another instance: {}", path.display());
                     self.queue_apk_request(path, "ipc");
                 }
-                // Launch forwarding is wired in Phase 3; the IPC command is accepted now.
                 IpcCommand::LaunchApp { package } => {
-                    crate::shell_log!("launch requested by another instance: {package}");
+                    let backend = self.launcher.mode;
+                    let previous = queue_pending_launch(
+                        &mut self.pending_launch_app,
+                        package.clone(),
+                        backend,
+                        Instant::now(),
+                    );
+                    if let Some(previous) = previous {
+                        crate::shell_log!(
+                            "launch requested by another instance: {package} (replaces pending {previous})"
+                        );
+                    } else {
+                        crate::shell_log!("launch requested by another instance: {package}");
+                    }
+                    self.wake.wake();
                 }
             }
         }
@@ -2900,8 +3035,12 @@ impl App {
 
     fn cleanup_tasks(&mut self) {
         for (_, attachment) in self.attached.drain() {
+            let guest = attachment.guest_window;
             if let Err(error) = attachment.detach() {
                 crate::shell_log!("task window detach failed: {error}");
+            }
+            if let Err(error) = crate::native::hide_window(guest) {
+                crate::shell_log!("task window hide failed: {error}");
             }
         }
         self.registry.clear();
@@ -2977,13 +3116,13 @@ impl App {
         self.spawn_launcher_job(move || LauncherEvent::Preflight(run_preflight(&data_dir)));
     }
 
-    fn start_session(&mut self) {
+    fn start_session(&mut self) -> bool {
         if self.launcher.busy.start_stop {
-            return;
+            return false;
         }
         if self.image_check_running || self.image_transfer_cancel.is_some() {
             self.report_error("Action failed", "Image setup in progress");
-            return;
+            return false;
         }
         self.launcher.busy.start_stop = true;
         let data_dir = self.data_dir.clone();
@@ -2991,6 +3130,7 @@ impl App {
             let result = run_launcher_command(LauncherCommand::Start, &data_dir).map(|_| ());
             LauncherEvent::Start(result)
         });
+        true
     }
 
     fn stop_session(&mut self) {
@@ -3093,7 +3233,9 @@ impl App {
 
     fn handle_launcher_intent(&mut self, intent: LauncherIntent) -> Option<LauncherUiEffect> {
         match intent {
-            LauncherIntent::Start => self.start_session(),
+            LauncherIntent::Start => {
+                self.start_session();
+            }
             LauncherIntent::Stop => self.stop_session(),
             LauncherIntent::CollectDiagnostics => self.collect_diagnostics(),
             LauncherIntent::OpenDataFolder => self.open_data_folder(),
@@ -4229,6 +4371,119 @@ mod tests {
         assert!(resize_retry_allowed(0));
         assert!(resize_retry_allowed(MAX_RESIZE_RETRIES - 1));
         assert!(!resize_retry_allowed(MAX_RESIZE_RETRIES));
+    }
+
+    #[test]
+    fn pending_aosp_launch_starts_once_and_launches_when_ready() {
+        let fresh = Duration::ZERO;
+        for phase in [LauncherPhase::Stopped, LauncherPhase::Error] {
+            assert_eq!(
+                pending_aosp_step(phase, false, false, fresh),
+                PendingAospStep::RequestStart,
+                "{phase:?} without a prior start must request one session start"
+            );
+            assert_eq!(
+                pending_aosp_step(phase, true, false, fresh),
+                PendingAospStep::Wait,
+                "{phase:?} must wait while another start is in flight"
+            );
+            assert_eq!(
+                pending_aosp_step(phase, true, true, fresh),
+                PendingAospStep::Wait,
+                "{phase:?} must wait for the start it requested to finish"
+            );
+        }
+        assert_eq!(
+            pending_aosp_step(LauncherPhase::Booting, false, true, fresh),
+            PendingAospStep::Wait
+        );
+        assert_eq!(
+            pending_aosp_step(LauncherPhase::Ready, false, true, fresh),
+            PendingAospStep::Launch
+        );
+        assert_eq!(
+            pending_aosp_step(
+                LauncherPhase::Ready,
+                false,
+                true,
+                PENDING_AOSP_LAUNCH_TIMEOUT + Duration::from_secs(1)
+            ),
+            PendingAospStep::Launch,
+            "an already ready session launches even at the timeout boundary"
+        );
+    }
+
+    #[test]
+    fn pending_aosp_launch_fails_instead_of_restarting_after_error_or_timeout() {
+        let fresh = Duration::ZERO;
+        match pending_aosp_step(LauncherPhase::Error, false, true, fresh) {
+            PendingAospStep::Fail(message) => assert!(message.contains("failed"), "{message}"),
+            other => panic!("expected the failing session to clear the pending launch: {other:?}"),
+        }
+        match pending_aosp_step(LauncherPhase::Stopped, false, true, fresh) {
+            PendingAospStep::Fail(message) => assert!(message.contains("stopped"), "{message}"),
+            other => panic!("expected a stopped session to clear the pending launch: {other:?}"),
+        }
+        assert_eq!(
+            pending_aosp_step(
+                LauncherPhase::Booting,
+                false,
+                true,
+                PENDING_AOSP_LAUNCH_TIMEOUT - Duration::from_millis(1)
+            ),
+            PendingAospStep::Wait
+        );
+        match pending_aosp_step(
+            LauncherPhase::Booting,
+            false,
+            true,
+            PENDING_AOSP_LAUNCH_TIMEOUT,
+        ) {
+            PendingAospStep::Fail(message) => assert!(message.contains("Timed out"), "{message}"),
+            other => panic!("expected a boot timeout to clear the pending launch: {other:?}"),
+        }
+        match pending_aosp_step(
+            LauncherPhase::Error,
+            false,
+            false,
+            PENDING_AOSP_LAUNCH_TIMEOUT,
+        ) {
+            PendingAospStep::Fail(message) => assert!(message.contains("Timed out"), "{message}"),
+            other => panic!("expected the timeout to win before a start: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_new_ipc_launch_replaces_the_pending_request_and_resets_its_start() {
+        let now = Instant::now();
+        let mut pending = None;
+        assert_eq!(
+            queue_pending_launch(
+                &mut pending,
+                "com.example.one".to_owned(),
+                LauncherMode::CustomAosp,
+                now
+            ),
+            None
+        );
+        let first = pending.clone().unwrap();
+        assert_eq!(first.backend, LauncherMode::CustomAosp);
+        assert!(!first.session_requested);
+
+        let later = now + Duration::from_secs(5);
+        assert_eq!(
+            queue_pending_launch(
+                &mut pending,
+                "com.example.two".to_owned(),
+                LauncherMode::CustomAosp,
+                later
+            ),
+            Some("com.example.one".to_owned())
+        );
+        let second = pending.unwrap();
+        assert_eq!(second.package, "com.example.two");
+        assert_eq!(second.started, later);
+        assert!(!second.session_requested);
     }
 
     #[test]

@@ -26,6 +26,7 @@ fn main() -> ExitCode {
     };
     let data_dir = parsed
         .data_dir
+        .clone()
         .unwrap_or_else(serapis_cli::commands::default_data_dir);
     if let Some(path) = &parsed.install_apk
         && !serapis_shell::launcher::is_apk_path(path)
@@ -34,21 +35,23 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let has_launch_request = !parsed.launches.is_empty() || parsed.launch_app.is_some();
-    if has_launch_request {
+    let command = if has_launch_request {
+        launch_forward_command(&parsed)
+    } else if parsed.setup {
+        Some(IpcCommand::Setup)
+    } else {
+        match &parsed.install_apk {
+            Some(path) => Some(IpcCommand::InstallApk(path.clone())),
+            None => Some(IpcCommand::Focus),
+        }
+    };
+    if has_launch_request && command.is_none() {
         serapis_shell::shell_log!("skipping single-instance forward for --launch arguments");
     }
-    let claim = if !has_launch_request {
-        let command = if parsed.setup {
-            IpcCommand::Setup
-        } else {
-            match &parsed.install_apk {
-                Some(path) => IpcCommand::InstallApk(path.clone()),
-                None => IpcCommand::Focus,
-            }
-        };
+    if let Some(command) = &command {
         match single_instance::forward(
             single_instance::DEFAULT_PORTS,
-            &command,
+            command,
             single_instance::IO_TIMEOUT,
         ) {
             Ok(Some(port)) => {
@@ -61,9 +64,11 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
-        match single_instance::claim_or_bind(
+    }
+    let claim = match (&command, has_launch_request) {
+        (Some(command), false) => match single_instance::claim_or_bind(
             single_instance::DEFAULT_PORTS,
-            &command,
+            command,
             single_instance::IO_TIMEOUT,
         ) {
             Ok(claim) => claim,
@@ -71,12 +76,11 @@ fn main() -> ExitCode {
                 report_pre_gui(&format!("cannot encode single-instance request: {error}"));
                 return ExitCode::from(2);
             }
-        }
-    } else {
-        match single_instance::bind_first(single_instance::DEFAULT_PORTS) {
+        },
+        _ => match single_instance::bind_first(single_instance::DEFAULT_PORTS) {
             Some((listener, port)) => single_instance::InstanceClaim::Bound(listener, port),
             None => single_instance::InstanceClaim::Exhausted,
-        }
+        },
     };
     let ipc_wake = Wake::deferred();
     let ui_wake = AtomicWake::new();
@@ -121,6 +125,65 @@ fn main() -> ExitCode {
             report_pre_gui(&format!("shell exited with error: {error}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Local AOSP shortcut launches forward to a running instance; phone and plain launches bind first.
+#[cfg(windows)]
+fn launch_forward_command(
+    parsed: &serapis_shell::launcher::ShellArgs,
+) -> Option<serapis_shell::single_instance::IpcCommand> {
+    use serapis_shell::launcher_settings::LauncherMode;
+    use serapis_shell::single_instance::IpcCommand;
+
+    let package = parsed.launch_app.as_ref()?;
+    if parsed.launches.is_empty() && !matches!(parsed.launch_backend, Some(LauncherMode::MyPhone)) {
+        Some(IpcCommand::LaunchApp {
+            package: package.clone(),
+        })
+    } else {
+        None
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use serapis_shell::launcher::parse_shell_args;
+    use serapis_shell::launcher_settings::LauncherMode;
+    use serapis_shell::single_instance::IpcCommand;
+
+    #[test]
+    fn aosp_launch_app_requests_single_instance_forwarding() {
+        for args in [
+            vec!["--launch-app", "com.example.app"],
+            vec![
+                "--backend",
+                "custom_aosp",
+                "--launch-app",
+                "com.example.app",
+            ],
+        ] {
+            let parsed = parse_shell_args(args).expect("valid launch args");
+            assert_eq!(
+                launch_forward_command(&parsed),
+                Some(IpcCommand::LaunchApp {
+                    package: "com.example.app".to_owned()
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn phone_and_plain_launch_requests_keep_binding_first() {
+        let phone =
+            parse_shell_args(["--backend", "my_phone", "--launch-app", "com.example.phone"])
+                .expect("valid phone launch args");
+        assert_eq!(phone.launch_backend, Some(LauncherMode::MyPhone));
+        assert_eq!(launch_forward_command(&phone), None);
+
+        let plain = parse_shell_args(["--launch", "com.example.app"]).expect("valid launch args");
+        assert_eq!(launch_forward_command(&plain), None);
     }
 }
 

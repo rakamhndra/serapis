@@ -11,7 +11,8 @@ mod imp {
         destroy_task_window as win32_destroy_task_window,
         disable_close_button as win32_disable_close_button, find_unique_by_title,
         focus_child as win32_focus_child, foreground_window as win32_foreground_window,
-        guest_windows_by_area, hide_window as win32_hide_window, move_window,
+        guest_windows_by_area, hide_guest_windows as win32_hide_guest_windows,
+        hide_window as win32_hide_window, move_window,
         prevent_window_close as win32_prevent_window_close,
         set_app_user_model_id as win32_set_app_id, set_foreground as win32_set_foreground,
         set_window_icon as win32_set_window_icon, show_window as win32_show_window,
@@ -65,6 +66,10 @@ mod imp {
     pub fn guest_windows() -> io::Result<Vec<isize>> {
         let crosvm_windows = windows_with_class_prefix("CROSVM")?;
         guest_windows_by_area(&crosvm_windows)
+    }
+
+    pub fn hide_guest_windows() -> io::Result<usize> {
+        win32_hide_guest_windows()
     }
 
     pub fn foreground_window() -> Option<isize> {
@@ -200,6 +205,13 @@ mod imp {
         ))
     }
 
+    pub fn hide_guest_windows() -> io::Result<usize> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window hiding is implemented for Windows only",
+        ))
+    }
+
     pub fn foreground_window() -> Option<isize> {
         None
     }
@@ -303,7 +315,7 @@ mod imp {
 pub use imp::{
     Attachment, IconHandle, activate_window, allow_window_close, attach, clear_window_icon,
     client_size, create_task_window, destroy_task_window, disable_close_button, focus_child,
-    foreground_window, guest_windows, hide_window, prevent_window_close, resize_child,
-    set_app_user_model_id, set_foreground, set_launcher_app_user_model_id, set_window_icon,
-    show_window, take_task_window_close_requests,
+    foreground_window, guest_windows, hide_guest_windows, hide_window, prevent_window_close,
+    resize_child, set_app_user_model_id, set_foreground, set_launcher_app_user_model_id,
+    set_window_icon, show_window, take_task_window_close_requests,
 };

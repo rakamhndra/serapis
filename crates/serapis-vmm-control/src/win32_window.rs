@@ -188,6 +188,7 @@ unsafe extern "system" {
     fn AttachThreadInput(attach: Dword, attach_to: Dword, do_attach: Bool) -> Bool;
     fn SetFocus(window: Handle) -> Handle;
     fn ShowWindow(window: Handle, command: i32) -> Bool;
+    fn ShowWindowAsync(window: Handle, command: i32) -> Bool;
     fn RegisterClassExW(class: *const WndClassExW) -> u16;
     fn CreateWindowExW(
         ex_style: Dword,
@@ -334,6 +335,28 @@ pub fn show_window(handle: isize) -> io::Result<()> {
         ShowWindow(handle as Handle, SW_SHOWNOACTIVATE);
     }
     Ok(())
+}
+
+/// Hides every top-level `CROSVM` window on this desktop with a non-blocking show request.
+///
+/// Returns the number of windows for which `ShowWindowAsync` accepted the hide request; windows
+/// that vanish mid-enumeration are skipped. `EnumWindows` never enumerates child windows, so an
+/// attached scanout is left alone until its host calls [`show_window`].
+pub fn hide_guest_windows() -> io::Result<usize> {
+    let windows = windows_with_class_prefix("CROSVM")?;
+    Ok(windows
+        .iter()
+        .filter(|window| hide_guest_window(window.handle))
+        .count())
+}
+
+fn hide_guest_window(handle: isize) -> bool {
+    if !is_window(handle) {
+        return false;
+    }
+    // SAFETY: `handle` names a live top-level window; `ShowWindowAsync` only posts a visibility
+    // change to the owning thread's queue and returns zero when the window is gone or invalid.
+    unsafe { ShowWindowAsync(handle as Handle, SW_HIDE) != 0 }
 }
 
 /// The current parent of `handle`, or `None` when it sits on the desktop.
@@ -553,27 +576,30 @@ pub fn pick_main_window(windows: &[WindowInfo]) -> Option<&WindowInfo> {
         .max_by_key(|window| window.rect.area())
 }
 
-/// Orders the visible crosvm windows by distinct client area, largest scanout first.
+/// Orders the top-level crosvm scanout windows by distinct client area, largest first.
+///
+/// Hidden windows are included while they still have a positive client area, because the shell
+/// hides every scanout at boot and attaches them on demand. `EnumWindows` never reports child
+/// windows, so an attached scanout is excluded even though its class still starts with `CROSVM`.
 pub fn guest_windows_by_area(windows: &[WindowInfo]) -> io::Result<Vec<isize>> {
-    let mut visible: Vec<&WindowInfo> = windows
+    let mut scanouts: Vec<&WindowInfo> = windows
         .iter()
         .filter(|window| {
-            window.visible
-                && window.client_width > 0
+            window.client_width > 0
                 && window.client_height > 0
                 && window.class_name.starts_with("CROSVM")
         })
         .collect();
-    if visible.is_empty() {
+    if scanouts.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "no visible crosvm windows were found",
+            "no crosvm windows with a positive client area were found",
         ));
     }
-    visible.sort_by_key(|window| {
+    scanouts.sort_by_key(|window| {
         std::cmp::Reverse(i64::from(window.client_width) * i64::from(window.client_height))
     });
-    for pair in visible.windows(2) {
+    for pair in scanouts.windows(2) {
         let first = i64::from(pair[0].client_width) * i64::from(pair[0].client_height);
         let second = i64::from(pair[1].client_width) * i64::from(pair[1].client_height);
         if first == second {
@@ -583,7 +609,7 @@ pub fn guest_windows_by_area(windows: &[WindowInfo]) -> io::Result<Vec<isize>> {
             ));
         }
     }
-    Ok(visible.into_iter().map(|window| window.handle).collect())
+    Ok(scanouts.into_iter().map(|window| window.handle).collect())
 }
 
 /// Finds the one window with `title`; zero matches is `NotFound`, several is `InvalidData`.
@@ -2168,22 +2194,47 @@ mod tests {
     }
 
     #[test]
-    fn visible_crosvm_windows_are_ordered_by_distinct_client_area() {
+    fn crosvm_windows_are_ordered_by_distinct_client_area_including_hidden() {
         let mut small = titled(1, "", 500, 900);
         small.class_name = "CROSVM_1".to_owned();
         let mut large = titled(2, "", 700, 1200);
         large.class_name = "CROSVM_1".to_owned();
-        let hidden = WindowInfo {
-            visible: false,
-            ..large.clone()
-        };
+        let mut hidden = titled(3, "", 600, 1000);
+        hidden.class_name = "CROSVM_1".to_owned();
+        hidden.visible = false;
+        let mut other_class = titled(4, "", 4000, 4000);
+        other_class.class_name = "NotCrosvm".to_owned();
+        let mut zero_area = titled(5, "", 0, 1000);
+        zero_area.class_name = "CROSVM_1".to_owned();
+        zero_area.visible = false;
         assert_eq!(
-            guest_windows_by_area(&[small.clone(), hidden, large]).unwrap(),
-            vec![2, 1]
+            guest_windows_by_area(&[small.clone(), hidden.clone(), large, other_class, zero_area])
+                .unwrap(),
+            vec![2, 3, 1]
         );
 
-        let duplicate = small;
-        assert!(guest_windows_by_area(&[duplicate.clone(), duplicate]).is_err());
+        let duplicate = WindowInfo {
+            handle: 6,
+            ..small.clone()
+        };
+        assert!(guest_windows_by_area(&[small, duplicate]).is_err());
+
+        let error = guest_windows_by_area(&[zero_area_only()]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("crosvm"), "{error}");
+    }
+
+    fn zero_area_only() -> WindowInfo {
+        let mut hidden = titled(7, "", 0, 0);
+        hidden.class_name = "CROSVM_1".to_owned();
+        hidden.visible = false;
+        hidden
+    }
+
+    #[test]
+    fn hide_guest_window_skips_stale_handles() {
+        assert!(!hide_guest_window(0));
+        assert!(!hide_guest_window(1));
     }
 
     #[test]
