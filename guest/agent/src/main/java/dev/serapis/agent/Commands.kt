@@ -27,7 +27,7 @@ class Commands(private val context: Context) {
                 "get_status" -> Json.result(
                     request.id,
                     JSONObject()
-                        .put("boot_state", "ready")
+                        .put("boot_state", if (Shell.bootCompleted()) "ready" else "booting")
                         .put("agent_version", "0.1.0")
                         .toString(),
                 )
@@ -36,6 +36,7 @@ class Commands(private val context: Context) {
                 "resize_task" -> resizeTask(request)
                 "close_task" -> closeTask(request)
                 "get_app_icon" -> appIcon(request)
+                "get_app_label" -> appLabel(request)
                 "get_runtime_stats" -> runtimeStats(request)
                 "stop_app" -> stop(request)
                 "get_screenshot" -> screenshot(request)
@@ -168,6 +169,31 @@ class Commands(private val context: Context) {
             .put("height", AppIcon.EDGE)
             .put("format", "bgra")
             .put("data", encoded)
+        return Json.result(request.id, result.toString())
+    }
+
+    /** Returns an installed package's application label as reported by PackageManager. */
+    private fun appLabel(request: Json.Request): ByteArray {
+        val name = packageName(request)
+        if (name.isEmpty()) {
+            return Json.error(request.id, "package is required")
+        }
+        val label = try {
+            val info = context.packageManager.getApplicationInfo(
+                name,
+                PackageManager.ApplicationInfoFlags.of(0),
+            )
+            context.packageManager.getApplicationLabel(info).toString()
+        } catch (error: PackageManager.NameNotFoundException) {
+            return Json.error(request.id, "package not found: $name")
+        } catch (error: Throwable) {
+            val cause = error.cause ?: error
+            val detail = cause.message ?: cause.javaClass.simpleName
+            return Json.error(request.id, "label for $name failed: $detail")
+        }
+        val result = JSONObject()
+            .put("package_name", name)
+            .put("label", label)
         return Json.result(request.id, result.toString())
     }
 

@@ -1,5 +1,6 @@
 use serapis_agent_protocol::rpc::{
-    Method, Request, Response, decode_request, encode_request, parse_launch_task_id,
+    Method, Request, Response, decode_request, encode_request, parse_app_label,
+    parse_launch_task_id,
 };
 use serapis_agent_protocol::stats::{MAX_MEM_AVAIL_KB, MAX_SURFACE_LAYERS, parse_runtime_stats};
 use serapis_agent_protocol::{Frame, Kind, encode};
@@ -96,6 +97,47 @@ fn the_get_runtime_stats_method_serializes_to_get_runtime_stats_and_round_trips(
 
     let bytes = encode_request(&request).unwrap();
     assert_eq!(decode_request(&bytes).unwrap(), request);
+}
+
+#[test]
+fn the_get_app_label_method_serializes_to_get_app_label_and_round_trips() {
+    let request = Request {
+        id: 13,
+        method: Method::GetAppLabel,
+        params: r#"{"package_name":"com.android.settings"}"#.to_owned(),
+        deadline_ms: 5_000,
+    };
+
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(json["method"], "get_app_label");
+
+    let bytes = encode_request(&request).unwrap();
+    assert_eq!(decode_request(&bytes).unwrap(), request);
+}
+
+#[test]
+fn app_label_parses_both_wire_shapes_and_rejects_missing_or_blank_fields() {
+    let expected = serapis_agent_protocol::rpc::AppLabel {
+        package_name: "com.android.settings".to_owned(),
+        label: "Settings".to_owned(),
+    };
+    let raw = r#"{"package_name":"com.android.settings","label":"Settings"}"#;
+    assert_eq!(parse_app_label(Some(raw)).unwrap(), expected);
+    let quoted = serde_json::to_string(raw).unwrap();
+    assert_eq!(parse_app_label(Some(&quoted)).unwrap(), expected);
+
+    for case in [
+        r#"{"package_name":"com.android.settings"}"#,
+        r#"{"label":"Settings"}"#,
+        r#"{"package_name":"","label":"Settings"}"#,
+        r#"{"package_name":"com.android.settings","label":"  "}"#,
+        r#"{"package_name":1,"label":"Settings"}"#,
+        "{}",
+        "not json",
+    ] {
+        assert!(parse_app_label(Some(case)).is_err(), "must reject {case}");
+    }
+    assert!(parse_app_label(None).is_err());
 }
 
 #[test]

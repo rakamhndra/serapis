@@ -1,7 +1,7 @@
 use base64::Engine;
 use serapis_agent_protocol::rpc::{Method, Response};
 use serapis_cli::commands::{
-    INSTALL_CHUNK, app_icon_request, decode_screenshot, install_begin_request,
+    INSTALL_CHUNK, app_icon_request, app_label_request, decode_screenshot, install_begin_request,
     install_chunk_request, install_commit_request, launch_request, list_packages_request,
     runtime_stats_request, screenshot_request, status_request, stop_request,
 };
@@ -86,6 +86,23 @@ fn an_app_icon_request_asks_for_the_named_package() {
         serde_json::json!({ "package_name": "com.android.settings" })
     );
     assert!(app_icon_request(13, "   ").is_err());
+}
+
+#[test]
+fn an_app_label_request_asks_for_the_named_package() {
+    let request = app_label_request(13, "com.android.settings").unwrap();
+    assert_eq!(request.id, 13);
+    assert_eq!(request.method, Method::GetAppLabel);
+    assert_eq!(request.deadline_ms, 5_000);
+    let params: serde_json::Value = serde_json::from_str(&request.params).unwrap();
+    assert_eq!(
+        params,
+        serde_json::json!({
+            "package_name": "com.android.settings",
+            "package": "com.android.settings",
+        })
+    );
+    assert!(app_label_request(13, "   ").is_err());
 }
 
 #[test]

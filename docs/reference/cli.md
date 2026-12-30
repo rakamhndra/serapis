@@ -17,7 +17,7 @@ serapis <group> <command> [options]
 | `status` | `status` | session state: stopped, booting, ready, doze, failed |
 | `session` | `start [--displays <N>]`, `stop` | VM and window lifecycle; `--displays` allocates 1-16 guest scanouts |
 | `container` | `start`, `stop`, `restart` | Android lifecycle inside the VM, without touching the window |
-| `app` | `list`, `install`, `uninstall`, `launch`, `focus`, `resize`, `stop`, `shot` | application operations |
+| `app` | `list`, `install`, `uninstall`, `launch`, `focus`, `resize`, `close`, `icon`, `label`, `stop`, `shot` | application operations |
 | `log` | `log` | stream `logcat` or the supervisor log |
 | `logs` | `collect [--output <path>]` | collect a host diagnostics bundle without contacting the VM |
 | `prop` | `prop` | read the active `androidboot.serapis_*` properties |
@@ -37,6 +37,7 @@ must be finished in M1, not M3.
 | `serapis app resize <task_id> --width <px> --height <px> --dpi <dpi>` | resize a task's display and density, returning the applied `ResizeState` |
 | `serapis app close <task_id>` | close a task by clearing its display overrides and stopping the app, leaving the package installed |
 | `serapis app icon <pkg> -o file.bmp` | write the guest-rendered 96x96 app icon as a 32-bit BMP |
+| `serapis app label <pkg> [--json]` | print the application label Android's `PackageManager` reports for the package |
 | `serapis app stop <pkg>` | stop the app's task and processes, leaving the package installed |
 | `serapis log --follow --level warn` | stream logs without opening the UI |
 | `serapis status --json` | machine output, for scripts |
@@ -55,6 +56,7 @@ Each extra display gets a distinct initial window size so the shell can map scan
 Since 2026-12-19 `app resize` maps to `resizeTask` for per-window resize and DPI ([ADR-0019](../adr/0019-m3-resize-and-per-window-dpi.md)).
 Since 2026-12-19 `app close` maps to `closeTask`, which clears the task display's forced overrides and stops the app through the `stopApp` path ([ADR-0020](../adr/0020-m3-close-task.md)).
 Since 2026-12-19 `app icon` maps to `getAppIcon`, which returns the guest-rendered 96x96 BGRA icon for a package ([ADR-0021](../adr/0021-m3-taskbar-icons.md)).
+Since 2026-12-30 `app label` maps to `getAppLabel`, which returns the label that Android's `PackageManager` reports for the package.
 Since 2026-12-19 `dev stats` maps to `getRuntimeStats`, which returns the SurfaceFlinger layer count and guest available memory ([ADR-0022](../adr/0022-m3-runtime-stats.md)).
 
 ## 3. Global options

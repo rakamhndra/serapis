@@ -55,7 +55,7 @@ This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreens
 
 | Method | Input | Output |
 |---|---|---|
-| `getStatus` | none | `boot_state`, `uptime_ms`, `gpu_mode`, `profile`, `agent_version` (M1 returns `boot_state`, `agent_version`) |
+| `getStatus` | none | `boot_state`, `uptime_ms`, `gpu_mode`, `profile`, `agent_version` (M1 returns `boot_state`, `agent_version`; `boot_state` is `booting` until the framework sets `sys.boot_completed=1`, then `ready`) |
 | `getProperties` | list of keys | map of active `androidboot.serapis_*` values |
 | `shutdown` | `force: bool` | `ok` |
 | `reboot` | none | `ok` |
@@ -74,6 +74,7 @@ This is the v1 target. M1 ships `getStatus`, `launchApp`, `stopApp`, `getScreens
 | `resizeTask` | `task_id`, `width`, `height`, `dpi` | `task_id`, `display_id`, `width`, `height`, `dpi` |
 | `closeTask` | `task_id` | `task_id`, `display_id`, `cleared`, `stopped` |
 | `getAppIcon` | `package_name` | `package_name`, `width`, `height`, `format` (`bgra`), `data` (base64 BGRA) |
+| `getAppLabel` | `package_name` (legacy `package`) | `package_name`, `label` |
 
 ### Display
 
@@ -154,6 +155,7 @@ the rest are stubs.
 | `serapis app resize <task_id> --width <px> --height <px> --dpi <dpi>` | `resizeTask` |
 | `serapis app close <task_id>` | `closeTask` |
 | `serapis app icon <pkg> -o out.bmp` | `getAppIcon` |
+| `serapis app label <pkg> [--json]` | `getAppLabel` |
 | `serapis app shot <pkg> -o out.png` | `getScreenshot` |
 | `serapis log` | `streamLogcat` |
 | `serapis prop` | `getProperties` |

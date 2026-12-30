@@ -87,6 +87,24 @@ fn app_icon_accepts_a_package_and_output_path() {
 }
 
 #[test]
+fn app_label_accepts_a_package_and_json() {
+    let cli =
+        Cli::try_parse_from(["serapis", "app", "label", "com.android.settings", "--json"]).unwrap();
+
+    match cli.command {
+        Command::App {
+            command: AppCommand::Label { package },
+        } => {
+            assert!(cli.json);
+            assert_eq!(package, "com.android.settings");
+        }
+        _ => panic!("expected command: app label"),
+    }
+
+    assert!(Cli::try_parse_from(["serapis", "app", "label"]).is_err());
+}
+
+#[test]
 fn app_close_accepts_a_positive_task_id() {
     let cli = Cli::try_parse_from(["serapis", "app", "close", "14", "--json"]).unwrap();
 

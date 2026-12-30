@@ -177,6 +177,20 @@ pub fn app_icon_request(id: u64, package: &str) -> Result<Request, String> {
     })
 }
 
+/// `getAppLabel` returns the installed package's application label.
+pub fn app_label_request(id: u64, package: &str) -> Result<Request, String> {
+    if package.trim().is_empty() {
+        return Err("package must not be empty".to_owned());
+    }
+    Ok(Request {
+        id,
+        method: Method::GetAppLabel,
+        // Same dual key as `launchApp` and `stopApp`; the agent accepts either spelling.
+        params: serde_json::json!({ "package_name": package, "package": package }).to_string(),
+        deadline_ms: TIMEOUT_MS,
+    })
+}
+
 /// Encodes the guest's top-down BGRA rows as a 32-bit bottom-up BMP file.
 pub fn encode_app_icon_bmp(
     icon: &serapis_agent_protocol::window::AppIcon,
@@ -479,6 +493,22 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
                     icon.height,
                     bmp.len()
                 );
+            }
+            Ok(())
+        }
+        Command::App {
+            command: AppCommand::Label { package },
+        } => {
+            let request = app_label_request(13, package)
+                .map_err(|message| Failure::new(AppError::Usage, message))?;
+            let response = call(&path, &request).map_err(from_client)?;
+            let result = payload(&response).map_err(Failure::general)?;
+            let app = serapis_agent_protocol::rpc::parse_app_label(Some(result))
+                .map_err(Failure::general)?;
+            if cli.json {
+                println!("{}", serde_json::json!(&app));
+            } else {
+                println!("{}", app.label);
             }
             Ok(())
         }
