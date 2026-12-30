@@ -599,6 +599,23 @@ fn delete_image_enabled(snapshot: &Snapshot) -> bool {
         && snapshot.image_ready
 }
 
+#[derive(Default)]
+struct RootFocus {
+    pending: bool,
+}
+
+impl RootFocus {
+    fn arm(&mut self) {
+        self.pending = true;
+    }
+
+    fn step(&mut self, request: impl FnOnce() -> bool) {
+        if self.pending && request() {
+            self.pending = false;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EscapeAction {
     DismissError,
@@ -753,6 +770,8 @@ enum Message {
 
 struct Launcher {
     snapshot: Snapshot,
+    root: ElementRef,
+    root_focus: RootFocus,
     tab: LauncherTab,
     setup_choice: LauncherMode,
     was_setup_active: bool,
@@ -773,6 +792,12 @@ struct Launcher {
 }
 
 impl Launcher {
+    fn focus_root(&mut self) {
+        self.root_focus.arm();
+        let root = self.root.clone();
+        self.root_focus.step(|| root.request_focus());
+    }
+
     fn request_quit(&self, context: &ComponentContext<Self>) {
         let quit = context.input().quit.borrow().clone();
         match quit {
@@ -796,6 +821,7 @@ impl Launcher {
             self.setup_choice = snapshot.setup_choice;
             self.delete_confirm = false;
             self.delete_tools_confirm = false;
+            self.focus_root();
         }
         if self.was_setup_active && !snapshot.setup_active {
             self.tab = LauncherTab::Home;
@@ -2162,8 +2188,12 @@ impl Component for Launcher {
         }) {
             crate::shell_log!("launcher window capture was not staged");
         }
+        let mut root_focus = RootFocus::default();
+        root_focus.arm();
         Self {
             snapshot,
+            root: context.root(),
+            root_focus,
             tab: LauncherTab::Home,
             setup_choice,
             was_setup_active,
@@ -2187,6 +2217,8 @@ impl Component for Launcher {
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         match message {
             Message::Tick => {
+                let root = self.root.clone();
+                self.root_focus.step(|| root.request_focus());
                 let handle = context.input().window.get();
                 if handle != 0 && crate::native::take_window_close_requests().contains(&handle) {
                     // Runs the session shutdown and exit path for the title-bar Close request; the
@@ -2206,6 +2238,7 @@ impl Component for Launcher {
                         IpcUiEffect::ShowLauncher => {
                             restore_launcher_window(context.input().window.get());
                             let _ = context.activate_window();
+                            self.focus_root();
                         }
                     }
                 }
@@ -2229,6 +2262,7 @@ impl Component for Launcher {
                 if let Err(error) = crate::native::prevent_window_close(handle) {
                     crate::shell_log!("cannot guard launcher window close: {error}");
                 }
+                self.focus_root();
             }
             Message::Tab(tab) => {
                 self.tab = tab;
@@ -2244,8 +2278,13 @@ impl Component for Launcher {
                 if closes_setup {
                     self.open_setup = false;
                 }
+                let removed_focus =
+                    closes_setup || self.delete_confirm || self.delete_tools_confirm;
                 self.delete_confirm = false;
                 self.delete_tools_confirm = false;
+                if removed_focus {
+                    self.focus_root();
+                }
                 self.refresh(context.input());
             }
             Message::SetupChoice(mode) => self.setup_choice = mode,
@@ -2259,6 +2298,7 @@ impl Component for Launcher {
                     app.launcher.dismiss_error_dialog();
                     app.wake.wake();
                 }
+                self.focus_root();
             }
             Message::ErrorAction(ErrorAction::OpenSettings) => {
                 self.error_open = false;
@@ -2268,6 +2308,7 @@ impl Component for Launcher {
                     app.launcher.dismiss_error_dialog();
                     app.wake.wake();
                 }
+                self.focus_root();
             }
             Message::Escape => {
                 let action = escape_action(
@@ -2304,6 +2345,9 @@ impl Component for Launcher {
                         }
                     }
                     EscapeAction::None => {}
+                }
+                if action != EscapeAction::None {
+                    self.focus_root();
                 }
             }
             Message::TextInput(field, value) => {
@@ -2363,17 +2407,28 @@ impl Component for Launcher {
             Message::DeleteStart => {
                 if delete_image_enabled(&self.snapshot) {
                     self.delete_confirm = true;
+                    self.focus_root();
                 }
             }
-            Message::DeleteCancel => self.delete_confirm = false,
-            Message::DeleteToolsStart => self.delete_tools_confirm = true,
-            Message::DeleteToolsCancel => self.delete_tools_confirm = false,
+            Message::DeleteCancel => {
+                self.delete_confirm = false;
+                self.focus_root();
+            }
+            Message::DeleteToolsStart => {
+                self.delete_tools_confirm = true;
+                self.focus_root();
+            }
+            Message::DeleteToolsCancel => {
+                self.delete_tools_confirm = false;
+                self.focus_root();
+            }
             Message::DismissError => {
                 self.error_open = false;
                 {
                     let mut app = context.input().app.borrow_mut();
                     app.launcher.dismiss_error_dialog();
                 }
+                self.focus_root();
             }
             Message::DismissNotice => {
                 self.notice_open = false;
@@ -2382,6 +2437,7 @@ impl Component for Launcher {
                     app.launcher.dismiss_notice();
                     app.wake.wake();
                 }
+                self.focus_root();
             }
             Message::Drop(data) => {
                 if let DroppedData::StorageItems(items) = data
@@ -2474,6 +2530,7 @@ impl Component for Launcher {
             .children((hint_line.grid_row(0), body.grid_row(1)));
         let escape = context.callback(|()| Message::Escape);
         Border::new()
+            .is_tab_stop(true)
             .background(SURFACE)
             .padding(Thickness::uniform(16.0))
             .drop_policy(
@@ -2658,6 +2715,38 @@ mod tests {
         view.phase = LauncherPhase::Ready;
         let running = Snapshot::from_view(&view);
         assert!(!delete_image_enabled(&running));
+    }
+
+    #[test]
+    fn root_focus_retries_until_request_is_accepted() {
+        let mut focus = RootFocus::default();
+        let mut calls = 0;
+        focus.step(|| {
+            calls += 1;
+            false
+        });
+        assert_eq!(calls, 0);
+
+        focus.arm();
+        focus.step(|| {
+            calls += 1;
+            false
+        });
+        assert_eq!(calls, 1);
+        assert!(focus.pending);
+
+        focus.step(|| {
+            calls += 1;
+            true
+        });
+        assert_eq!(calls, 2);
+        assert!(!focus.pending);
+
+        focus.step(|| {
+            calls += 1;
+            true
+        });
+        assert_eq!(calls, 2);
     }
 
     #[test]
