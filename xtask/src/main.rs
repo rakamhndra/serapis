@@ -1030,7 +1030,7 @@ mod tests {
             assert!(script.contains(required), "missing {required:?}");
         }
         let section = script
-            .find("Section /o \"Associate .apk files with Serapis (optional)\" SEC_APK")
+            .find("Section \"Associate .apk files with Serapis\" SEC_APK")
             .unwrap();
         let on_init = script.find("Function .onInit").unwrap();
         assert!(
@@ -1144,21 +1144,34 @@ mod tests {
     }
 
     #[test]
-    fn the_apk_association_is_opt_in_hkcu_only_and_does_not_overwrite() {
+    fn the_apk_association_is_automatic_for_clean_installs_and_hkcu_only() {
         let script = read_serapis_nsi();
         assert!(
-            script.contains("Section /o "),
-            "the .apk association section must be optional and unchecked by default"
+            !script.contains("Section /o "),
+            "the .apk association section must not be optional"
         );
+        assert!(script.contains("Section \"Associate .apk files with Serapis\" SEC_APK"));
+        assert!(!script.contains("Associate .apk files?"));
+        assert!(!script.contains("SectionSetFlags ${SEC_APK} ${SF_SELECTED}"));
         assert!(script.contains("HKCU \"Software\\Classes\\.apk\""));
         assert!(script.contains("HKCU \"Software\\Classes\\Serapis.APK\\shell\\open\\command\""));
         assert!(script.contains("--install-apk \"%1\""));
         assert!(script.contains("ReadRegStr $0 HKCR \".apk\""));
-        assert!(script.contains("Associate .apk files?"));
-        assert!(script.contains("SectionSetFlags ${SEC_APK} ${SF_SELECTED}"));
+        assert!(script.contains("ReadRegStr $0 HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.apk\\UserChoice\" \"ProgId\""));
+        assert!(script.contains("StrCmp $0 \"Serapis.APK\" check_user_choice"));
+        assert!(script.contains("StrCmp $0 \"Serapis.APK\" register_apk"));
         assert!(script.contains("Leaving it unchanged") || script.contains("leaving it unchanged"));
-        assert!(script.contains("DeleteRegValue HKCU \"Software\\Classes\\.apk\" \"\""));
-        assert!(script.contains("DeleteRegKey HKCU \"Software\\Classes\\Serapis.APK\""));
+        let uninstall_start = script.find("Section \"Uninstall\"").unwrap();
+        let uninstall_section = &script[uninstall_start..];
+        assert!(uninstall_section.contains("ReadRegStr $0 HKCU \"Software\\Classes\\.apk\" \"\""));
+        assert!(uninstall_section.contains("${If} $0 == \"Serapis.APK\""));
+        assert!(uninstall_section.contains("DeleteRegValue HKCU \"Software\\Classes\\.apk\" \"\""));
+        assert!(uninstall_section.contains("DeleteRegKey HKCU \"Software\\Classes\\Serapis.APK\""));
+        assert!(
+            uninstall_section
+                .contains("${EndIf}\n  DeleteRegKey HKCU \"Software\\Classes\\Serapis.APK\""),
+            "uninstall must remove the .apk default only inside the Serapis-owned guard"
+        );
         for deferred in [".apks", ".apkm", ".xapk"] {
             assert!(
                 !script.contains(deferred),

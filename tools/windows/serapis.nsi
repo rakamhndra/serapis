@@ -150,18 +150,19 @@ Section "Serapis" SEC_MAIN
   ${EndIf}
 SectionEnd
 
-; Optional and unchecked by default. Only HKCU classes are written, and an existing non-Serapis
-; .apk default is left alone.
-Section /o "Associate .apk files with Serapis (optional)" SEC_APK
+; Automatic for clean installs. Only HKCU classes are written, and an existing non-Serapis
+; .apk default or UserChoice is left alone.
+Section "Associate .apk files with Serapis" SEC_APK
   ReadRegStr $0 HKCR ".apk" ""
   StrCmp $0 "" check_user_choice
-  StrCmp $0 "Serapis.APK" register_apk
+  StrCmp $0 "Serapis.APK" check_user_choice
     DetailPrint "An existing .apk association is set to $0; leaving it unchanged."
     Goto apk_done
 
   check_user_choice:
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.apk\UserChoice" "ProgId"
   StrCmp $0 "" register_apk
+  StrCmp $0 "Serapis.APK" register_apk
     DetailPrint "The .apk UserChoice is $0; leaving it unchanged."
     Goto apk_done
 
@@ -206,11 +207,6 @@ Function .onInit
   SetRegView 64
   StrCpy $SetupMode "custom_aosp"
   StrCpy $RemoveData "0"
-  ${IfNot} ${Silent}
-    MessageBox MB_YESNO|MB_ICONQUESTION "Associate .apk files?" IDNO skip_apk
-    SectionSetFlags ${SEC_APK} ${SF_SELECTED}
-    skip_apk:
-  ${EndIf}
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Serapis" "InstallLocation"
   ${If} $0 != ""
     StrCpy $INSTDIR $0
