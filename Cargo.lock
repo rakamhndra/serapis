@@ -1748,7 +1748,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "serapis-agent-protocol"
-version = "0.5.0-alpha"
+version = "0.6.0-alpha"
 dependencies = [
  "base64",
  "serde",
@@ -1758,7 +1758,7 @@ dependencies = [
 
 [[package]]
 name = "serapis-cli"
-version = "0.5.0-alpha"
+version = "0.6.0-alpha"
 dependencies = [
  "base64",
  "clap",
@@ -1774,7 +1774,7 @@ dependencies = [
 
 [[package]]
 name = "serapis-core"
-version = "0.5.0-alpha"
+version = "0.6.0-alpha"
 dependencies = [
  "proptest",
  "serde",
@@ -1784,11 +1784,11 @@ dependencies = [
 
 [[package]]
 name = "serapis-hypervisor"
-version = "0.5.0-alpha"
+version = "0.6.0-alpha"
 
 [[package]]
 name = "serapis-provision"
-version = "0.5.0-alpha"
+version = "0.6.0-alpha"
 dependencies = [
  "serde",
  "serde_json",
@@ -1798,7 +1798,7 @@ dependencies = [
 
 [[package]]
 name = "serapis-shell"
-version = "0.5.0-alpha"
+version = "0.6.0-alpha"
 dependencies = [
  "apk-info",
  "gtk4",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "serapis-supervisor"
-version = "0.5.0-alpha"
+version = "0.6.0-alpha"
 dependencies = [
  "getrandom 0.3.4",
  "serapis-agent-protocol",
@@ -1833,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "serapis-vmm-control"
-version = "0.5.0-alpha"
+version = "0.6.0-alpha"
 dependencies = [
  "thiserror",
 ]
@@ -2558,7 +2558,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.5.0-alpha"
+version = "0.6.0-alpha"
 dependencies = [
  "sha2 0.10.9",
 ]

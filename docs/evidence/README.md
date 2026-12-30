@@ -87,6 +87,8 @@ that produced them, not a comfortable summary.
 | `2026-12-24-v0.5-shortcut-pinning.md` | v0.5 | PR-14 live shortcut pinning: CLI `--launch-app`/`--backend`, manifest-tracked My Phone Start Menu/Desktop pin and unpin, Custom AOSP Start Menu sync and cleanup, safe env-based PowerShell `.lnk` writer smoke, 38 shortcut tests, 6 `shortcuts_win` tests, `cargo xtask ci` PASS, docs 151 valid, i18n 0 Indonesian |
 | `2026-12-24-v0.5.0-alpha-package.md` | v0.5.0-alpha | published as `v0.5.0-alpha` at commit `6e13176` on 2026-12-25T05:09:29Z; rebased on `origin/main` `91cb4f4` (PR #66) and rebuilt: portable zip 10,048,926 B (`604a78e5...`) with 99 B sidecar and NSIS 3.10 setup 7,029,140 B (`2e125a82...`) with 105 B sidecar; 16 checksum entries with 0 mismatches/unlisted; `serapis 0.5.0-alpha`; preflight 13 PASS with 24 GiB floor; PE icon/version and `WINDOWS_GUI` subsystem 2 shell; Release-CRT `r8Brain.dll`; silent install/uninstall preserved throwaway data, confirmed shortcut AUMID and removed shortcuts; release-shell runtime smoke; PR #66 write-only status-message writes removed while logging and progress/cancel/result state stayed intact |
 
+| `2026-12-30-v0.6.0-alpha-gate.md` | v0.6.0-alpha | release gate on Windows 10 22H2: `cargo xtask ci` pass, WinUI/tray/focus smoke, Win32 task host tests, blocked live VM/phone/installer/Linux rows and OCR tool failures recorded |
+
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.
 

@@ -6,6 +6,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `0.x` versions mean no API
 is stable yet, and `-alpha` marks a build that runs but is not supported.
 
+## 0.6.0-alpha - 2026-12-30
+
+Prepared on 2026-12-30; not yet published as a release artifact. The NSIS installer build requires `makensis`, and live AOSP VM, phone ADB, and Linux KVM/GPU gates remain unverified on the release host.
+
+### Added
+
+- **Toolkit-neutral shell controller (AGENTS, ADR-0039/0040):** extracted `wake`, `palette`, `launcher_state`, `hint`, `window.rs` controller and egui adapter seam, plus `single_instance` `LaunchApp` command.
+- **Native Windows WinUI 3 shell (ADR-0039):** `windows-reactor 0.101.0` launcher with tray NotifyIcon, fixed 4:5 dark non-maximizable window, delayed hover hints, APK picker/drop, InfoBar errors, self-contained Windows App SDK runtime build with Windows 10 delay-load link args.
+- **Native Win32 task windows:** task host windows created in `serapis-vmm-control` with close guard, icon/AUMID identity, headless scanout hiding, and controller tick loop.
+- **AOSP background and identity (ADR-0041/0043):** honest `boot_completed` gate on `sys.boot_completed=1`, lazy shortcut launch IPC, `get_app_label` RPC and CLI `app label`, `app-icons` cache with ICO/PNG encoders, `scrcpy --list-apps` labels, `apk-info` phone APK label/icon extraction, `SCRCPY_ICON_DIR` per child, Start Menu shortcut icon paths and startup sync from cache.
+- **Two-option installer (ADR-0042):** NSIS setup-mode page (AOSP recommended / ADB-scrcpy), `--setup-mode` and `--tray` shell flags, tray Run autostart entry, and self-contained runtime payload staging in `xtask`.
+- **Linux seam (ADR-0040):** `relm4 0.11.0`, `gtk4 0.11.5`, `libadwaita 0.9.2`, `tray-icon` ksni dependencies, minimal Adwaita launcher/tick wiring, and Ubuntu CI GTK4 dependency step.
+- **Phase 0 research:** Windows-reactor, scrcpy identity, headless scanout, and AOSP startup tuning reports under `docs/research/`.
+
+### Changed
+
+- **Host UI stack:** removed egui/eframe, Material 3 Expressive renderer modules, Roboto, and Material Symbols assets; rewrote `DESIGN.md` as a native toolkit-neutral contract; raised workspace MSRV to 1.95.
+- **Version:** workspace version bumped from `0.5.0-alpha` to `0.6.0-alpha`.
+
+### Fixed
+
+- **Honest readiness and pending launch:** `boot_completed` waits for framework readiness and pending AOSP launch has a bounded timeout with no restart loop.
+- **Tray independence:** `--tray` keeps the controller tick alive while the launcher window is hidden and restores it for Focus/Setup IPC.
+- **Documentation:** hardened plans, ADRs, references, alpha docs, and evidence index for v0.6.0-alpha.
+
 ## 0.5.0-alpha - 2026-12-25
 
 Published on 2026-12-25 as the latest Windows x64 pre-release ([v0.5.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.5.0-alpha), commit `6e13176`, PRs #60-#66).
