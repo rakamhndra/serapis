@@ -32,9 +32,11 @@ use super::{App, IpcUiEffect, LauncherUiEffect};
 const TICK_INTERVAL: Duration = Duration::from_millis(100);
 const WINDOW_WIDTH: f64 = 800.0;
 const WINDOW_HEIGHT: f64 = 600.0;
-const SURFACE: Color = Color::rgb(32, 32, 32);
-const CARD: Color = Color::rgb(43, 43, 43);
-const MUTED: Color = Color::rgb(180, 180, 180);
+const SURFACE: Color = role_color(DARK.surface);
+const CARD: Color = role_color(DARK.surface_container);
+const MUTED: Color = role_color(DARK.on_surface_variant);
+const PRIMARY: Color = role_color(DARK.primary);
+const ON_PRIMARY: Color = role_color(DARK.on_primary);
 
 const fn role_color(role: Rgb) -> Color {
     Color::rgb(role.r, role.g, role.b)
@@ -42,6 +44,46 @@ const fn role_color(role: Rgb) -> Color {
 
 const ERROR_TEXT: Color = role_color(DARK.error);
 const OK_TEXT: Color = role_color(DARK.secondary);
+
+fn accent_resources() -> ResourceOverrides {
+    ResourceOverrides::new()
+        .set("AccentButtonBackground", PRIMARY)
+        .set(
+            "AccentButtonBackgroundPointerOver",
+            role_color(DARK.secondary),
+        )
+        .set(
+            "AccentButtonBackgroundPressed",
+            role_color(DARK.primary_container),
+        )
+        .set(
+            "AccentButtonBackgroundDisabled",
+            role_color(DARK.surface_container_highest),
+        )
+        .set("AccentButtonForeground", ON_PRIMARY)
+        .set(
+            "AccentButtonForegroundPointerOver",
+            role_color(DARK.on_secondary),
+        )
+        .set(
+            "AccentButtonForegroundPressed",
+            role_color(DARK.on_primary_container),
+        )
+        .set("AccentButtonForegroundDisabled", MUTED)
+        .set("AccentButtonBorderBrush", PRIMARY)
+        .set(
+            "AccentButtonBorderBrushPointerOver",
+            role_color(DARK.secondary),
+        )
+        .set(
+            "AccentButtonBorderBrushPressed",
+            role_color(DARK.primary_container),
+        )
+        .set(
+            "AccentButtonBorderBrushDisabled",
+            role_color(DARK.outline_variant),
+        )
+}
 
 type SharedShell = Rc<RefCell<App>>;
 
@@ -217,7 +259,7 @@ impl Application for ShellApplication {
                     .on_activate(context.callback(|_: ScreenPoint| AppMessage::OpenLauncher))
                     .menu(Menu::new(
                         [
-                            MenuItem::item("open", "Open Launcher"),
+                            MenuItem::item("open", "Open launcher"),
                             MenuItem::separator("separator"),
                             MenuItem::item("toggle", self.tray_label),
                             MenuItem::separator("separator2"),
@@ -369,23 +411,6 @@ impl Snapshot {
         }
     }
 
-    fn phone_hero_headline(&self) -> &'static str {
-        if let Some(blocker) = self.adb_tool_blocker() {
-            return blocker;
-        }
-        if self.selected_connected_device().is_some() {
-            return "Phone connected";
-        }
-        match self.selected_adb_device().map(|device| device.state) {
-            Some(AdbDeviceState::Unauthorized) => "Unauthorized",
-            Some(AdbDeviceState::Offline) => "Offline",
-            Some(AdbDeviceState::Unknown) => "Unknown",
-            Some(AdbDeviceState::Device) => "Pairing pending",
-            None if self.adb_connection_mode == AdbConnectionMode::Wired => "No device",
-            None => "Pairing pending",
-        }
-    }
-
     fn adb_connection_status(&self) -> (&'static str, Color) {
         if self.adb_busy {
             return ("Working...", MUTED);
@@ -510,6 +535,103 @@ fn device_transport_label(transport: AdbTransport) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ErrorAction {
+    OpenSetup,
+    OpenSettings,
+}
+
+impl ErrorAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::OpenSetup => "Open setup",
+            Self::OpenSettings => "Open settings",
+        }
+    }
+}
+
+fn error_action_for(dialog: &ErrorDialog) -> ErrorAction {
+    let text = format!("{} {}", dialog.title, dialog.message).to_ascii_lowercase();
+    if [
+        "session", "setup", "image", "channel", "download", "import", "tools",
+    ]
+    .iter()
+    .any(|keyword| text.contains(keyword))
+    {
+        ErrorAction::OpenSetup
+    } else {
+        ErrorAction::OpenSettings
+    }
+}
+
+fn short_error_cause(dialog: &ErrorDialog) -> String {
+    let message = dialog.message.to_ascii_lowercase();
+    let cause = if message.contains("no session config")
+        || message.contains("session config")
+        || message.contains("serapis init")
+        || message.contains("no session")
+    {
+        "No session configured"
+    } else if message.contains("stop session first") {
+        "Stop session first"
+    } else if message.contains("stop image setup first") {
+        "Stop image setup first"
+    } else if message.contains("image setup in progress") {
+        "Image setup in progress"
+    } else if message.contains("device required") {
+        "Device required"
+    } else if message.contains("not an apk") {
+        "Not an APK"
+    } else if message.contains("timed out") {
+        "Timed out"
+    } else if message.contains("os error 2") || message.contains("cannot find") {
+        "File not found"
+    } else {
+        "Check shell log"
+    };
+    cause.to_owned()
+}
+
+fn delete_image_enabled(snapshot: &Snapshot) -> bool {
+    snapshot.phase == LauncherPhase::Stopped
+        && !snapshot.image_check_running
+        && snapshot.image_transfer.is_none()
+        && snapshot.image_ready
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EscapeAction {
+    DismissError,
+    DismissNotice,
+    CancelDelete,
+    CancelDeleteTools,
+    CancelSetup,
+    None,
+}
+
+fn escape_action(
+    snapshot: &Snapshot,
+    error_open: bool,
+    notice_open: bool,
+    delete_confirm: bool,
+    delete_tools_confirm: bool,
+    open_setup: bool,
+) -> EscapeAction {
+    if error_open || snapshot.error_dialog.is_some() {
+        EscapeAction::DismissError
+    } else if notice_open || snapshot.notice.is_some() {
+        EscapeAction::DismissNotice
+    } else if delete_confirm {
+        EscapeAction::CancelDelete
+    } else if delete_tools_confirm {
+        EscapeAction::CancelDeleteTools
+    } else if open_setup || snapshot.setup_active {
+        EscapeAction::CancelSetup
+    } else {
+        EscapeAction::None
+    }
+}
+
 fn hint_text(target: &str) -> &'static str {
     match target {
         "home" => "Shows session and apps",
@@ -534,7 +656,10 @@ fn hint_text(target: &str) -> &'static str {
         "refresh_tools" => "Checks ADB and scrcpy again",
         "setup_tools" => "Installs scrcpy and ADB",
         "locate_tools" => "Picks the tools folder",
+        "tools_folder" => "Saves the tools folder",
         "cancel_tools" => "Stops the phone tools setup",
+        "open_setup" => "Opens device setup",
+        "error_action" => "Opens the next step",
         "adb_mode" => "Chooses USB or wireless",
         "connect" => "Connects to the phone",
         "pair" => "Pairs with the phone",
@@ -610,6 +735,9 @@ enum Message {
     PickerFailed(String),
     TextInput(TextField, String),
     ApplyPhoneToolsDir,
+    OpenSetup,
+    ErrorAction(ErrorAction),
+    Escape,
     DeleteStart,
     DeleteCancel,
     DismissError,
@@ -628,6 +756,7 @@ struct Launcher {
     tab: LauncherTab,
     setup_choice: LauncherMode,
     was_setup_active: bool,
+    open_setup: bool,
     delete_confirm: bool,
     timer: Option<ComponentTimer>,
     hint: DelayedHover,
@@ -695,13 +824,29 @@ impl Launcher {
     }
 
     fn error_bar(&self, dialog: &ErrorDialog, context: &ViewContext<Self>) -> View {
-        InfoBar::new()
+        let action = error_action_for(dialog);
+        let info = InfoBar::new()
             .severity(InfoBarSeverity::Error)
             .title(dialog.title.clone())
-            .message(dialog.message.clone())
+            .message(short_error_cause(dialog))
             .is_open(self.error_open && self.snapshot.error_dialog.is_some())
             .is_closable(true)
-            .on_closed(context.callback(|()| Message::DismissError))
+            .on_closed(context.callback(|()| Message::DismissError));
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                info,
+                hinted_at(
+                    context,
+                    "error_action",
+                    1,
+                    Button::new()
+                        .content(action.label())
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .on_click(context.callback(move |()| Message::ErrorAction(action))),
+                ),
+            ))
             .into()
     }
 
@@ -728,6 +873,7 @@ impl Launcher {
                     } else {
                         ButtonStyle::Default
                     })
+                    .resource_overrides(accent_resources())
                     .on_click(context.callback(move |()| Message::Tab(value))),
             )
         };
@@ -764,22 +910,47 @@ impl Launcher {
 
     fn phone_tools_box(&self, context: &ViewContext<Self>) -> View {
         let apply = context.callback(|()| Message::ApplyPhoneToolsDir);
-        Border::new()
-            .background(Color::transparent())
-            .on_preview_key_down(RoutedCallback::new(move |info: KeyEventInfo| {
-                if info.key == VirtualKey::ENTER {
-                    apply.call(());
-                    true
-                } else {
-                    false
-                }
-            }))
-            .content(self.phone_text_box(
-                context,
-                TextField::PhoneToolsDir,
-                &self.snapshot.phone_tools_dir_input,
-                "Tools folder",
-                "Tools folder",
+        let enter_apply = apply.clone();
+        let entry = hinted_border(
+            context,
+            "tools_folder",
+            Border::new()
+                .background(Color::transparent())
+                .on_preview_key_down(RoutedCallback::new(move |info: KeyEventInfo| {
+                    if info.key == VirtualKey::ENTER {
+                        enter_apply.call(());
+                        true
+                    } else {
+                        false
+                    }
+                }))
+                .content(self.phone_text_box(
+                    context,
+                    TextField::PhoneToolsDir,
+                    &self.snapshot.phone_tools_dir_input,
+                    "Tools folder",
+                    "Tools folder",
+                )),
+        );
+        StackPanel::new()
+            .spacing(6.0)
+            .children((
+                TextBlock::new().text("Tools folder").foreground(MUTED),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        entry,
+                        hinted_at(
+                            context,
+                            "tools_folder",
+                            1,
+                            Button::new()
+                                .content("Apply")
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .on_click(apply),
+                        ),
+                    )),
             ))
             .into()
     }
@@ -792,17 +963,9 @@ impl Launcher {
                 .columns([GridLength::STAR, GridLength::Auto])
                 .column_spacing(8.0)
                 .children((
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(8.0)
-                        .children((
-                            TextBlock::new()
-                                .text("Phone tools")
-                                .font_weight(FontWeight::SEMI_BOLD),
-                            TextBlock::new()
-                                .text(snapshot.phone_hero_headline())
-                                .foreground(MUTED),
-                        )),
+                    TextBlock::new()
+                        .text("Phone tools")
+                        .font_weight(FontWeight::SEMI_BOLD),
                     hinted_at(
                         context,
                         "refresh_tools",
@@ -880,12 +1043,13 @@ impl Launcher {
                     .value(f64::from(percent))
                     .is_indeterminate(total.is_none())
                     .height(8.0)
+                    .automation_name("Phone tools progress")
                     .into(),
             );
             rows.push(hinted(
                 context,
                 "cancel_tools",
-                Button::new().content("Cancel").on_click(
+                Button::new().content("Cancel transfer").on_click(
                     context.callback(|()| Message::Intent(LauncherIntent::CancelPhoneToolsSetup)),
                 ),
             ));
@@ -924,6 +1088,7 @@ impl Launcher {
                     Button::new()
                         .content("Setup phone tools")
                         .style(ButtonStyle::Accent)
+                        .resource_overrides(accent_resources())
                         .on_click(
                             context.callback(|()| Message::Intent(LauncherIntent::SetupPhoneTools)),
                         ),
@@ -982,6 +1147,7 @@ impl Launcher {
                             } else {
                                 ButtonStyle::Default
                             })
+                            .resource_overrides(accent_resources())
                             .on_click(context.callback(|()| {
                                 Message::Intent(LauncherIntent::SetAdbConnectionMode(
                                     AdbConnectionMode::Wired,
@@ -998,6 +1164,7 @@ impl Launcher {
                             } else {
                                 ButtonStyle::Accent
                             })
+                            .resource_overrides(accent_resources())
                             .on_click(context.callback(|()| {
                                 Message::Intent(LauncherIntent::SetAdbConnectionMode(
                                     AdbConnectionMode::Wireless,
@@ -1084,6 +1251,7 @@ impl Launcher {
                             Button::new()
                                 .content("Connect")
                                 .style(ButtonStyle::Accent)
+                                .resource_overrides(accent_resources())
                                 .is_enabled(can_connect)
                                 .on_click(context.callback(move |()| {
                                     Message::Intent(LauncherIntent::ConnectPhone(
@@ -1186,11 +1354,6 @@ impl Launcher {
                     "device",
                     Button::new()
                         .content(label)
-                        .style(if selected {
-                            ButtonStyle::Accent
-                        } else {
-                            ButtonStyle::Default
-                        })
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .horizontal_content_alignment(HorizontalAlignment::Left)
                         .on_click(context.callback(move |()| {
@@ -1198,13 +1361,7 @@ impl Launcher {
                         })),
                 ));
             }
-            rows.push(
-                ScrollViewer::new()
-                    .max_height(180.0)
-                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                    .content(StackPanel::new().spacing(6.0).children(device_rows))
-                    .into(),
-            );
+            rows.push(StackPanel::new().spacing(6.0).children(device_rows).into());
         }
         card(StackPanel::new().spacing(8.0).children(rows)).into()
     }
@@ -1320,7 +1477,6 @@ impl Launcher {
                         1,
                         Button::new()
                             .content("Launch")
-                            .style(ButtonStyle::Accent)
                             .is_enabled(launch_enabled)
                             .on_click(context.callback(move |()| {
                                 Message::Intent(LauncherIntent::LaunchPhoneApp {
@@ -1386,13 +1542,7 @@ impl Launcher {
             }
             app_rows.push(StackPanel::new().spacing(6.0).children(row_children).into());
         }
-        rows.push(
-            ScrollViewer::new()
-                .max_height(260.0)
-                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                .content(StackPanel::new().spacing(10.0).children(app_rows))
-                .into(),
-        );
+        rows.push(StackPanel::new().spacing(10.0).children(app_rows).into());
         card(StackPanel::new().spacing(8.0).children(rows)).into()
     }
 
@@ -1449,13 +1599,7 @@ impl Launcher {
                         .into(),
                 );
             }
-            rows.push(
-                ScrollViewer::new()
-                    .max_height(140.0)
-                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                    .content(StackPanel::new().spacing(8.0).children(window_rows))
-                    .into(),
-            );
+            rows.push(StackPanel::new().spacing(8.0).children(window_rows).into());
         }
         card(StackPanel::new().spacing(8.0).children(rows)).into()
     }
@@ -1486,6 +1630,7 @@ impl Launcher {
                 Button::new()
                     .content("Install APK")
                     .style(ButtonStyle::Accent)
+                    .resource_overrides(accent_resources())
                     .is_enabled(enabled)
                     .on_click(context.callback(move |()| {
                         Message::Intent(LauncherIntent::InstallApk(path.clone()))
@@ -1558,6 +1703,10 @@ impl Launcher {
             return self.phone_home_view(context);
         }
         let availability = self.snapshot.availability();
+        let image_missing = !self.snapshot.image_ready
+            && self.snapshot.image_transfer.is_none()
+            && !self.snapshot.image_check_running;
+        let start_enabled = availability.start && self.snapshot.image_ready;
         let mut children: Vec<View> = Vec::new();
 
         let phase_row = Grid::new()
@@ -1570,36 +1719,52 @@ impl Launcher {
                     .font_weight(FontWeight::SEMI_BOLD)
                     .grid_column(1),
             ));
+        let mut status_children: Vec<View> = vec![phase_row.into()];
+        if !self.snapshot.image_ready {
+            status_children.push(
+                TextBlock::new()
+                    .text(self.snapshot.image_status())
+                    .foreground(MUTED)
+                    .into(),
+            );
+        }
+        let mut action_buttons: Vec<View> = vec![
+            hinted(
+                context,
+                "start",
+                Button::new()
+                    .content("Start Serapis")
+                    .style(ButtonStyle::Accent)
+                    .resource_overrides(accent_resources())
+                    .is_enabled(start_enabled)
+                    .on_click(context.callback(|()| Message::Intent(LauncherIntent::Start))),
+            ),
+            hinted(
+                context,
+                "stop",
+                Button::new()
+                    .content("Stop")
+                    .is_enabled(availability.stop)
+                    .on_click(context.callback(|()| Message::Intent(LauncherIntent::Stop))),
+            ),
+        ];
+        if image_missing {
+            action_buttons.push(hinted(
+                context,
+                "open_setup",
+                Button::new()
+                    .content("Open setup")
+                    .style(ButtonStyle::Accent)
+                    .resource_overrides(accent_resources())
+                    .on_click(context.callback(|()| Message::OpenSetup)),
+            ));
+        }
         let actions = StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(8.0)
-            .children((
-                hinted(
-                    context,
-                    "start",
-                    Button::new()
-                        .content("Start Serapis")
-                        .style(ButtonStyle::Accent)
-                        .is_enabled(availability.start)
-                        .on_click(context.callback(|()| Message::Intent(LauncherIntent::Start))),
-                ),
-                hinted(
-                    context,
-                    "stop",
-                    Button::new()
-                        .content("Stop")
-                        .is_enabled(availability.stop)
-                        .on_click(context.callback(|()| Message::Intent(LauncherIntent::Stop))),
-                ),
-            ));
-        children.push(
-            card(
-                StackPanel::new()
-                    .spacing(10.0)
-                    .children((phase_row, actions)),
-            )
-            .into(),
-        );
+            .children(action_buttons);
+        status_children.push(actions.into());
+        children.push(card(StackPanel::new().spacing(10.0).children(status_children)).into());
 
         let apps_header = StackPanel::new()
             .orientation(Orientation::Horizontal)
@@ -1632,6 +1797,11 @@ impl Launcher {
         } else if self.snapshot.apps.is_empty() {
             let label = if self.snapshot.phase == LauncherPhase::Ready {
                 "No apps"
+            } else if !self.snapshot.image_ready
+                && self.snapshot.image_transfer.is_none()
+                && !self.snapshot.image_check_running
+            {
+                "Image needed"
             } else {
                 "Session required"
             };
@@ -1680,8 +1850,9 @@ impl Launcher {
     fn setup_view(&self, context: &mut ViewContext<Self>) -> View {
         let aosp = self.setup_choice == LauncherMode::CustomAosp;
         let phone = self.setup_choice == LauncherMode::MyPhone;
-        let transfer_active =
-            self.snapshot.image_check_running || self.snapshot.image_transfer.is_some();
+        let transfer_active = self.snapshot.image_check_running
+            || self.snapshot.image_transfer.is_some()
+            || (phone && self.snapshot.phone_tools_progress.is_some());
         let mode = self.setup_choice;
         let choices = StackPanel::new()
             .orientation(Orientation::Horizontal)
@@ -1697,6 +1868,7 @@ impl Launcher {
                         } else {
                             ButtonStyle::Default
                         })
+                        .resource_overrides(accent_resources())
                         .on_click(
                             context.callback(|()| Message::SetupChoice(LauncherMode::CustomAosp)),
                         ),
@@ -1711,6 +1883,7 @@ impl Launcher {
                         } else {
                             ButtonStyle::Default
                         })
+                        .resource_overrides(accent_resources())
                         .on_click(
                             context.callback(|()| Message::SetupChoice(LauncherMode::MyPhone)),
                         ),
@@ -1727,12 +1900,13 @@ impl Launcher {
                         .maximum(100.0)
                         .value(f64::from(transfer.percent()))
                         .is_indeterminate(indeterminate)
-                        .height(8.0),
+                        .height(8.0)
+                        .automation_name("Download progress"),
                     hinted(
                         context,
                         "cancel_transfer",
                         Button::new()
-                            .content("Cancel")
+                            .content("Cancel transfer")
                             .is_enabled(transfer.cancellable)
                             .on_click(context.callback(|()| {
                                 Message::Intent(LauncherIntent::CancelImageTransfer)
@@ -1769,28 +1943,36 @@ impl Launcher {
                 ))
                 .into()
         };
+        let mut setup_action_views: Vec<View> = vec![hinted(
+            context,
+            "continue",
+            Button::new()
+                .content("Continue")
+                .style(if transfer_active {
+                    ButtonStyle::Default
+                } else {
+                    ButtonStyle::Accent
+                })
+                .resource_overrides(accent_resources())
+                .is_enabled(!transfer_active)
+                .on_click(
+                    context
+                        .callback(move |()| Message::Intent(LauncherIntent::SetupContinue(mode))),
+                ),
+        )];
+        if !transfer_active {
+            setup_action_views.push(hinted(
+                context,
+                "cancel",
+                Button::new()
+                    .content("Cancel")
+                    .on_click(context.callback(|()| Message::Intent(LauncherIntent::SetupCancel))),
+            ));
+        }
         let setup_actions = StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(8.0)
-            .children((
-                hinted(
-                    context,
-                    "continue",
-                    Button::new()
-                        .content("Continue")
-                        .style(ButtonStyle::Accent)
-                        .on_click(context.callback(move |()| {
-                            Message::Intent(LauncherIntent::SetupContinue(mode))
-                        })),
-                ),
-                hinted(
-                    context,
-                    "cancel",
-                    Button::new().content("Cancel").on_click(
-                        context.callback(|()| Message::Intent(LauncherIntent::SetupCancel)),
-                    ),
-                ),
-            ));
+            .children(setup_action_views);
         let setup_body: View = if phone {
             self.phone_tools_view(context)
         } else {
@@ -1843,6 +2025,7 @@ impl Launcher {
                                 } else {
                                     ButtonStyle::Default
                                 })
+                                .resource_overrides(accent_resources())
                                 .on_click(context.callback(|()| {
                                     Message::Intent(LauncherIntent::SetMode(
                                         LauncherMode::CustomAosp,
@@ -1859,6 +2042,7 @@ impl Launcher {
                                 } else {
                                     ButtonStyle::Default
                                 })
+                                .resource_overrides(accent_resources())
                                 .on_click(context.callback(|()| {
                                     Message::Intent(LauncherIntent::SetMode(LauncherMode::MyPhone))
                                 })),
@@ -1902,10 +2086,8 @@ impl Launcher {
                     .text_wrapping(TextWrapping::Wrap),
             )),
         );
-        let delete_enabled = self.snapshot.phase == LauncherPhase::Stopped
-            && !self.snapshot.image_check_running
-            && self.snapshot.image_transfer.is_none();
-        let delete_actions: Vec<View> = if self.delete_confirm {
+        let delete_enabled = delete_image_enabled(&self.snapshot);
+        let delete_actions: Vec<View> = if self.delete_confirm && delete_enabled {
             vec![
                 hinted(
                     context,
@@ -1985,6 +2167,7 @@ impl Component for Launcher {
             tab: LauncherTab::Home,
             setup_choice,
             was_setup_active,
+            open_setup: false,
             delete_confirm: false,
             timer,
             hint: DelayedHover::new(DEFAULT_HOVER_HINT_DELAY),
@@ -2053,12 +2236,76 @@ impl Component for Launcher {
                 self.delete_tools_confirm = false;
             }
             Message::Intent(intent) => {
+                let closes_setup = matches!(
+                    intent,
+                    LauncherIntent::SetupCancel | LauncherIntent::SetupContinue(_)
+                );
                 dispatch_intent(context.input(), intent);
+                if closes_setup {
+                    self.open_setup = false;
+                }
                 self.delete_confirm = false;
                 self.delete_tools_confirm = false;
                 self.refresh(context.input());
             }
             Message::SetupChoice(mode) => self.setup_choice = mode,
+            Message::OpenSetup | Message::ErrorAction(ErrorAction::OpenSetup) => {
+                self.error_open = false;
+                self.open_setup = true;
+                self.setup_choice = self.snapshot.setup_choice;
+                self.tab = LauncherTab::Home;
+                {
+                    let mut app = context.input().app.borrow_mut();
+                    app.launcher.dismiss_error_dialog();
+                    app.wake.wake();
+                }
+            }
+            Message::ErrorAction(ErrorAction::OpenSettings) => {
+                self.error_open = false;
+                self.tab = LauncherTab::Settings;
+                {
+                    let mut app = context.input().app.borrow_mut();
+                    app.launcher.dismiss_error_dialog();
+                    app.wake.wake();
+                }
+            }
+            Message::Escape => {
+                let action = escape_action(
+                    &self.snapshot,
+                    self.error_open,
+                    self.notice_open,
+                    self.delete_confirm,
+                    self.delete_tools_confirm,
+                    self.open_setup,
+                );
+                match action {
+                    EscapeAction::DismissError => {
+                        self.error_open = false;
+                        {
+                            let mut app = context.input().app.borrow_mut();
+                            app.launcher.dismiss_error_dialog();
+                        }
+                    }
+                    EscapeAction::DismissNotice => {
+                        self.notice_open = false;
+                        {
+                            let mut app = context.input().app.borrow_mut();
+                            app.launcher.dismiss_notice();
+                            app.wake.wake();
+                        }
+                    }
+                    EscapeAction::CancelDelete => self.delete_confirm = false,
+                    EscapeAction::CancelDeleteTools => self.delete_tools_confirm = false,
+                    EscapeAction::CancelSetup => {
+                        self.open_setup = false;
+                        if self.snapshot.setup_active {
+                            dispatch_intent(context.input(), LauncherIntent::SetupCancel);
+                            self.refresh(context.input());
+                        }
+                    }
+                    EscapeAction::None => {}
+                }
+            }
             Message::TextInput(field, value) => {
                 {
                     let mut app = context.input().app.borrow_mut();
@@ -2113,7 +2360,11 @@ impl Component for Launcher {
                 }
                 self.refresh(context.input());
             }
-            Message::DeleteStart => self.delete_confirm = true,
+            Message::DeleteStart => {
+                if delete_image_enabled(&self.snapshot) {
+                    self.delete_confirm = true;
+                }
+            }
             Message::DeleteCancel => self.delete_confirm = false,
             Message::DeleteToolsStart => self.delete_tools_confirm = true,
             Message::DeleteToolsCancel => self.delete_tools_confirm = false,
@@ -2199,7 +2450,7 @@ impl Component for Launcher {
         if let Some(dialog) = &self.snapshot.error_dialog {
             sections.push(self.error_bar(dialog, context));
         }
-        if self.snapshot.setup_active {
+        if self.open_setup || self.snapshot.setup_active {
             sections.push(self.setup_view(context));
         } else {
             sections.push(self.tabs(context));
@@ -2221,6 +2472,7 @@ impl Component for Launcher {
             .rows([GridLength::Auto, GridLength::STAR])
             .row_spacing(8.0)
             .children((hint_line.grid_row(0), body.grid_row(1)));
+        let escape = context.callback(|()| Message::Escape);
         Border::new()
             .background(SURFACE)
             .padding(Thickness::uniform(16.0))
@@ -2230,6 +2482,14 @@ impl Component for Launcher {
                 ),
             )
             .on_drop(context.callback(Message::Drop))
+            .on_preview_key_down(RoutedCallback::new(move |info: KeyEventInfo| {
+                if info.key == VirtualKey::ESCAPE {
+                    escape.call(());
+                    true
+                } else {
+                    false
+                }
+            }))
             .content(layout)
             .into()
     }
@@ -2287,7 +2547,6 @@ mod tests {
         assert!(snapshot.adb_ready());
         assert!(!snapshot.scrcpy_ready());
         assert_eq!(snapshot.adb_connection_status().0, "Connected");
-        assert_eq!(snapshot.phone_hero_headline(), "Phone connected");
         assert!(snapshot.phone_connection_blocker().is_none());
     }
 
@@ -2307,7 +2566,6 @@ mod tests {
         assert!(snapshot.adb_ready());
         assert_eq!(snapshot.adb_connection_status().0, "Unauthorized");
         assert_eq!(snapshot.phone_connection_blocker(), Some("Unauthorized"));
-        assert_eq!(snapshot.phone_hero_headline(), "Unauthorized");
     }
 
     #[test]
@@ -2315,13 +2573,11 @@ mod tests {
         let mut view = LauncherView::default();
         view.mode = LauncherMode::MyPhone;
         let checking = Snapshot::from_view(&view);
-        assert_eq!(checking.phone_hero_headline(), "Checking...");
         assert_eq!(checking.phone_connection_blocker(), Some("Checking..."));
         assert_eq!(checking.adb_connection_status().0, "Checking...");
 
         view.adb_status = Some(ToolStatus::Missing);
         let missing = Snapshot::from_view(&view);
-        assert_eq!(missing.phone_hero_headline(), "ADB missing");
         assert_eq!(missing.phone_connection_blocker(), Some("ADB missing"));
         assert_eq!(missing.adb_connection_status().0, "ADB missing");
 
@@ -2331,8 +2587,8 @@ mod tests {
             minimum: crate::phone_tools::MIN_ADB_VERSION,
         });
         let outdated = Snapshot::from_view(&view);
-        assert_eq!(outdated.phone_hero_headline(), "ADB outdated");
         assert_eq!(outdated.phone_connection_blocker(), Some("ADB outdated"));
+        assert_eq!(outdated.adb_connection_status().0, "ADB outdated");
     }
 
     #[test]
@@ -2368,5 +2624,76 @@ mod tests {
         view.scrcpy_status = Some(ToolStatus::Missing);
         let missing = Snapshot::from_view(&view);
         assert!(!missing.shows_delete_phone_tools());
+    }
+
+    #[test]
+    fn error_bar_shortens_the_cause_and_offers_one_action() {
+        let session = ErrorDialog::new(
+            "Session missing",
+            "no session config at <data-dir>/session.json: cannot read <data-dir>/session.json: The system cannot find the file specified. (os error 2). Run `serapis init` first.",
+        );
+        assert_eq!(short_error_cause(&session), "No session configured");
+        assert_eq!(error_action_for(&session), ErrorAction::OpenSetup);
+
+        let generic = ErrorDialog::new("Action failed", "cannot read <data-dir>: os error 2");
+        assert_eq!(short_error_cause(&generic), "File not found");
+        assert_eq!(error_action_for(&generic), ErrorAction::OpenSettings);
+    }
+
+    #[test]
+    fn delete_image_is_disabled_without_an_image() {
+        let mut view = LauncherView::default();
+        let stopped = Snapshot::from_view(&view);
+        assert!(!delete_image_enabled(&stopped));
+
+        view.image_ready = true;
+        let ready = Snapshot::from_view(&view);
+        assert!(delete_image_enabled(&ready));
+
+        view.image_check_running = true;
+        let checking = Snapshot::from_view(&view);
+        assert!(!delete_image_enabled(&checking));
+
+        view.image_check_running = false;
+        view.phase = LauncherPhase::Ready;
+        let running = Snapshot::from_view(&view);
+        assert!(!delete_image_enabled(&running));
+    }
+
+    #[test]
+    fn escape_dismisses_overlays_before_leaving_setup() {
+        let mut view = LauncherView::default();
+        let mut snapshot = Snapshot::from_view(&view);
+        assert_eq!(
+            escape_action(&snapshot, true, true, true, true, true),
+            EscapeAction::DismissError
+        );
+        assert_eq!(
+            escape_action(&snapshot, false, true, true, true, true),
+            EscapeAction::DismissNotice
+        );
+        assert_eq!(
+            escape_action(&snapshot, false, false, true, true, true),
+            EscapeAction::CancelDelete
+        );
+        assert_eq!(
+            escape_action(&snapshot, false, false, false, true, true),
+            EscapeAction::CancelDeleteTools
+        );
+        assert_eq!(
+            escape_action(&snapshot, false, false, false, false, true),
+            EscapeAction::CancelSetup
+        );
+        view.setup_active = true;
+        snapshot = Snapshot::from_view(&view);
+        assert_eq!(
+            escape_action(&snapshot, false, false, false, false, false),
+            EscapeAction::CancelSetup
+        );
+        let idle = Snapshot::from_view(&LauncherView::default());
+        assert_eq!(
+            escape_action(&idle, false, false, false, false, false),
+            EscapeAction::None
+        );
     }
 }

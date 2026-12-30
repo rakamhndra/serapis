@@ -553,7 +553,7 @@ fn build_tray(
     use tray_icon::{Icon, TrayIconBuilder};
 
     let menu = Menu::new();
-    let open = MenuItem::with_id("open", "Open Launcher", true, None);
+    let open = MenuItem::with_id("open", "Open launcher", true, None);
     let toggle = MenuItem::with_id("toggle", label, true, None);
     let quit = MenuItem::with_id("quit", "Quit", true, None);
     let separator_one = PredefinedMenuItem::separator();

@@ -108,8 +108,12 @@ pub(crate) fn tray_label_for(
     phase: LauncherPhase,
     active_phone_windows: usize,
 ) -> &'static str {
-    if tray_is_stop(mode, phase, active_phone_windows) {
+    if mode == LauncherMode::MyPhone && active_phone_windows > 0 {
+        "Close phone"
+    } else if tray_is_stop(mode, phase, active_phone_windows) {
         "Stop Serapis"
+    } else if mode == LauncherMode::MyPhone {
+        "Refresh phone"
     } else {
         "Start Serapis"
     }
@@ -5019,11 +5023,11 @@ mod tests {
         );
         assert_eq!(
             tray_label_for(LauncherMode::MyPhone, LauncherPhase::Stopped, 0),
-            "Start Serapis"
+            "Refresh phone"
         );
         assert_eq!(
             tray_label_for(LauncherMode::MyPhone, LauncherPhase::Stopped, 1),
-            "Stop Serapis"
+            "Close phone"
         );
     }
 
@@ -5062,11 +5066,13 @@ mod tests {
                 let label = tray_label_for(LauncherMode::MyPhone, phase, windows);
                 let action = tray_action_for(LauncherMode::MyPhone, phase, windows);
                 let performs_its_label = match action {
-                    TrayAction::ClosePhoneWindows => windows > 0,
+                    TrayAction::ClosePhoneWindows => windows > 0 && label == "Close phone",
                     TrayAction::StopSession => {
                         matches!(phase, LauncherPhase::Booting | LauncherPhase::Ready)
+                            && label == "Stop Serapis"
                     }
-                    TrayAction::StartSession | TrayAction::ProbePhone => label == "Start Serapis",
+                    TrayAction::StartSession => label == "Start Serapis",
+                    TrayAction::ProbePhone => label == "Refresh phone",
                 };
                 assert!(
                     performs_its_label,

@@ -82,8 +82,19 @@ pub fn classify(status: ExitStatus) -> ExitReason {
 pub fn command(spec: &LaunchSpec, crosvm: &Path) -> Command {
     let mut command = Command::new(crosvm);
     command.args(spec.argv());
+    hide_console(&mut command);
     command
 }
+
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut Command) {}
 
 /// Spawns a command with stderr piped into a bounded log file.
 ///

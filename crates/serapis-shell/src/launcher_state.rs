@@ -223,6 +223,19 @@ pub const UI_LABELS: &[&str] = &[
     "Add to Desktop",
     "Remove",
     "Shortcut failed",
+    "Open setup",
+    "Open settings",
+    "Open launcher",
+    "Apply",
+    "Cancel transfer",
+    "Refresh phone",
+    "Close phone",
+    "No session configured",
+    "Check shell log",
+    "Not an APK",
+    "File not found",
+    "Image setup in progress",
+    "Stop image setup first",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

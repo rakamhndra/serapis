@@ -811,18 +811,29 @@ fn install_from_channel(data: &Path, reference: &str) -> Result<PathBuf, Failure
     Ok(dir)
 }
 
+fn hide_console(command: &mut ProcessCommand) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 /// Runs `curl` and returns its stdout. Used for the small channel JSON.
 fn curl_text(url: &str) -> Result<String, Failure> {
-    let output = ProcessCommand::new("curl")
-        .args(["--fail", "--location", "--silent", "--show-error"])
-        .arg(url)
-        .output()
-        .map_err(|error| {
-            Failure::new(
-                AppError::Prerequisite,
-                format!("cannot run curl (needed for --channel): {error}"),
-            )
-        })?;
+    let mut command = ProcessCommand::new("curl");
+    command.args(["--fail", "--location", "--silent", "--show-error"]);
+    command.arg(url);
+    hide_console(&mut command);
+    let output = command.output().map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!("cannot run curl (needed for --channel): {error}"),
+        )
+    })?;
     if !output.status.success() {
         return Err(Failure::new(
             AppError::Prerequisite,
@@ -840,17 +851,18 @@ fn curl_text(url: &str) -> Result<String, Failure> {
 /// Streams `url` through `verify_to`, so the bytes are hashed as they arrive and the file only
 /// appears at `target` after both the size and the digest match.
 fn download_verified(url: &str, target: &Path, size: u64, sha256: &str) -> Result<(), Failure> {
-    let mut child = ProcessCommand::new("curl")
+    let mut command = ProcessCommand::new("curl");
+    command
         .args(["--fail", "--location", "--silent", "--show-error"])
         .arg(url)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            Failure::new(
-                AppError::Prerequisite,
-                format!("cannot run curl (needed for --channel): {error}"),
-            )
-        })?;
+        .stdout(Stdio::piped());
+    hide_console(&mut command);
+    let mut child = command.spawn().map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!("cannot run curl (needed for --channel): {error}"),
+        )
+    })?;
     let stdout = child.stdout.take().ok_or_else(|| {
         Failure::new(
             AppError::Prerequisite,
@@ -1295,8 +1307,10 @@ fn run_session_stop(cli: &Cli, control: &Path) -> Result<(), Failure> {
 /// Stop the supervisor and everything it spawned, by pid.
 #[cfg(windows)]
 fn terminate_tree(pid: u32) -> Result<(), Failure> {
-    let status = ProcessCommand::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
+    let mut command = ProcessCommand::new("taskkill");
+    command.args(["/PID", &pid.to_string(), "/T", "/F"]);
+    hide_console(&mut command);
+    let status = command
         .status()
         .map_err(|error| Failure::general(format!("cannot run taskkill: {error}")))?;
     if !status.success() {
@@ -1345,10 +1359,10 @@ fn wait_for_exit(pid: u32) {
 /// Whether the process with `pid` is still running.
 #[cfg(windows)]
 fn process_alive(pid: u32) -> bool {
-    match ProcessCommand::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-        .output()
-    {
+    let mut command = ProcessCommand::new("tasklist");
+    command.args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]);
+    hide_console(&mut command);
+    match command.output() {
         Ok(output) => String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")),
         // If the check cannot run, assume it is alive so the caller falls back to a termination.
         Err(_) => true,
