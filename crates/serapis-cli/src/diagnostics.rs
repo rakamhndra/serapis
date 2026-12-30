@@ -20,7 +20,7 @@ pub const MAX_FILES: usize = 4096;
 pub const MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 
 const SUMMARY_NAME: &str = "summary.txt";
-const ROOT_FILES: [&str; 10] = [
+const ROOT_FILES: [&str; 12] = [
     "crosvm.err.log",
     "crosvm.err.log.1",
     "state.json",
@@ -31,6 +31,8 @@ const ROOT_FILES: [&str; 10] = [
     "hvc2.log",
     "hvc3.log",
     "hvc4.log",
+    "shell.log",
+    "shell.log.1",
 ];
 const REQUIRED_ROOT_FILES: [&str; 4] = [
     "crosvm.err.log",
