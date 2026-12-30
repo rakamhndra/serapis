@@ -37,3 +37,12 @@ The Linux M1 shell is paused because there is no local KVM/GPU host for runtime 
 - The Linux shell binary has a temporary no-UI or gated placeholder between Phase 2 and Phase 5.
 - The honest GNOME tray limitation and the Wayland aspect-ratio caveat are documented instead of hidden.
 - Linux runtime acceptance still requires a non-nested KVM/GPU host, so Phase 5 carries the compile gate and runtime validation separately.
+
+## Phase 5 amendment (2026-12-30)
+
+- **Crates and preset.** `serapis-shell` depends on `relm4` 0.11.0 with its default features plus `libadwaita` and `gnome_45`, `gtk4` 0.11.5, and `libadwaita` 0.9.2 under `cfg(target_os = "linux")`, and the `gnome_45` preset sets the GTK 4.12 / libadwaita 1.4 system baseline.
+- **Tray crate and license.** The tray uses `tray-icon` 0.29.0 with `default-features = false, features = ["ksni"]`, which is MIT OR Apache-2.0 and avoids the GTK3/libappindicator stack, while its transitive `ksni` 0.3.9 dependency is Unlicense and accepted as a public-domain-compatible Linux-only exception.
+- **GNOME tray requirement.** The StatusNotifierItem tray appears only when a host such as the GNOME AppIndicator/KStatusNotifierItem extension is running, so the tray may be absent and the launcher stays usable without it.
+- **Wayland aspect-ratio caveat.** The launcher requests 560x700 (4:5) with `set_resizable(false)`, but Wayland compositors may ignore size or resizable hints because GTK 4 has no toplevel aspect-ratio API, so the fixed geometry is best-effort.
+- **GTK/libadwaita packaging baseline.** The first Linux build links the system GTK 4.12+ and libadwaita 1.4+ libraries, which Ubuntu 24.04 supplies as GTK 4.14 and libadwaita 1.5, and Flatpak runtime packaging is deferred to later work.
+- **CI compile gate.** The `test` job on `ubuntu-latest` installs `libgtk-4-dev`, `libadwaita-1-dev`, and `pkg-config` before Clippy and tests, so the Linux adapter is compile-checked in CI while runtime acceptance remains blocked on a KVM/GPU host.

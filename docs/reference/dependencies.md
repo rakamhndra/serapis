@@ -29,6 +29,10 @@ Rules:
 | `windows-reactor-setup` | 0.101 | MIT or Apache-2.0 | `serapis-shell` (Windows-only build dependency) | self-contained Windows App SDK runtime per [ADR-0039](../adr/0039-windows-winui3-shell.md) |
 | `windows-pickers` | 0.101 | MIT or Apache-2.0 | `serapis-shell` (Windows-only) | native file pickers via the reactor feature per [ADR-0039](../adr/0039-windows-winui3-shell.md) |
 | `apk-info` | 1.1.1 | Apache-2.0 | `serapis-shell` | APK manifest/resources label and icon parsing for phone app identity per [ADR-0043](../adr/0043-app-label-icon-identity.md) |
+| `gtk4` | 0.11.5 | MIT | `serapis-shell` (Linux-only) | GTK 4 widgets and `glib` timeout loop per [ADR-0040](../adr/0040-linux-relm4-gtk4-ui.md) |
+| `libadwaita` | 0.9.2 | MIT | `serapis-shell` (Linux-only) | Adwaita application window, dark color scheme, and GNOME 45 / libadwaita 1.4 baseline per [ADR-0040](../adr/0040-linux-relm4-gtk4-ui.md) |
+| `relm4` | 0.11.0 | Apache-2.0 OR MIT | `serapis-shell` (Linux-only) | Linux host UI component runtime with features `libadwaita` and `gnome_45` per [ADR-0040](../adr/0040-linux-relm4-gtk4-ui.md) |
+| `tray-icon` | 0.29.0 | MIT OR Apache-2.0 | `serapis-shell` (Linux-only) | StatusNotifierItem tray via `default-features = false, features = ["ksni"]` to avoid the GTK3/libappindicator stack; transitive `ksni` 0.3.9 is Unlicense (approved exception in [ADR-0040](../adr/0040-linux-relm4-gtk4-ui.md)) |
 
 Planned and named in the M1 plan, not yet added: `rfd`. Each one gets a
 row here before its task starts.

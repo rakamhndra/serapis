@@ -4,8 +4,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows_pickers::OpenFilePicker;
@@ -19,6 +17,7 @@ use crate::launcher_settings::LauncherMode;
 use crate::launcher_state::{
     ErrorDialog, ImageTransferProgress, LauncherIntent, LauncherTab, LauncherView, app_label_from,
 };
+use crate::wake::AtomicWake;
 
 use super::{App, IpcUiEffect, LauncherUiEffect};
 
@@ -28,44 +27,6 @@ const WINDOW_HEIGHT: f64 = 700.0;
 const SURFACE: Color = Color::rgb(32, 32, 32);
 const CARD: Color = Color::rgb(43, 43, 43);
 const MUTED: Color = Color::rgb(180, 180, 180);
-
-/// Wake sink that collapses background wakeups into the launcher timer cadence.
-#[derive(Clone, Debug)]
-pub struct AtomicWake {
-    flag: Arc<AtomicBool>,
-}
-
-impl AtomicWake {
-    pub fn new() -> Self {
-        Self {
-            flag: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    pub fn wake_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.flag)
-    }
-
-    pub fn take(&self) -> bool {
-        self.flag.swap(false, Ordering::Relaxed)
-    }
-}
-
-impl Default for AtomicWake {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl crate::wake::WakeSink for AtomicWake {
-    fn wake(&self) {
-        self.flag.store(true, Ordering::Relaxed);
-    }
-
-    fn wake_after(&self, _delay: Duration) {
-        self.wake();
-    }
-}
 
 type SharedShell = Rc<RefCell<App>>;
 

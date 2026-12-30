@@ -1,8 +1,49 @@
 //! Toolkit-neutral wake handle for forwarding repaint requests once a UI sink exists.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+
+/// Wake sink that collapses background wakeups into the launcher timer cadence.
+#[derive(Clone, Debug)]
+pub struct AtomicWake {
+    flag: Arc<AtomicBool>,
+}
+
+impl AtomicWake {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[must_use]
+    pub fn wake_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.flag)
+    }
+
+    pub fn take(&self) -> bool {
+        self.flag.swap(false, Ordering::Relaxed)
+    }
+}
+
+impl Default for AtomicWake {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WakeSink for AtomicWake {
+    fn wake(&self) {
+        self.flag.store(true, Ordering::Relaxed);
+    }
+
+    fn wake_after(&self, _delay: Duration) {
+        self.wake();
+    }
+}
 
 /// Receives wake requests from background work once the UI is ready.
 pub trait WakeSink: Send + Sync {

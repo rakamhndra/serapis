@@ -642,7 +642,7 @@ fn hide_console(command: &mut Command) {
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const CREATE_SHORTCUT_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 trap { [Console]::Error.WriteLine($_); exit 1 }

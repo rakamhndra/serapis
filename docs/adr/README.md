@@ -45,7 +45,7 @@ The design document answers "how the system works". An ADR answers "why not anot
 | [0037](0037-scrcpy-multi-window-orchestrator.md) | Scrcpy 5.1+ multi-window orchestrator and launcher UX contract | Accepted |
 | [0038](0038-aosp-ci-mirror-vendor-zip-channel.md) | AOSP CI mirror vendor zip channel | Accepted |
 | [0039](0039-windows-winui3-shell.md) | Windows host UI uses WinUI 3 through windows-reactor with Win32 task windows and a self-contained runtime | Accepted |
-| [0040](0040-linux-relm4-gtk4-ui.md) | Linux host UI uses relm4 0.11 with gtk4 0.11.5 and libadwaita 0.9.2 | Accepted |
+| [0040](0040-linux-relm4-gtk4-ui.md) | Linux host UI uses relm4 0.11 with gtk4 0.11.5 and libadwaita 0.9.2 | Accepted; Phase 5 implementation details amended 2026-12-30 |
 | [0041](0041-tray-resident-shell-and-lazy-aosp.md) | Tray-resident shell and lazy AOSP start | Accepted |
 | [0042](0042-two-option-installer-and-runtime-payload.md) | Two-option installer and self-contained Windows App SDK runtime payload | Accepted |
 | [0043](0043-app-label-icon-identity.md) | App label and icon identity | Accepted |

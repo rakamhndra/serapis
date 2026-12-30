@@ -9,19 +9,31 @@ fn report_pre_gui(message: &str) {
     serapis_shell::log_buffer::mirror_stderr(message);
 }
 
-#[cfg(windows)]
-fn main() -> ExitCode {
+#[cfg(any(windows, target_os = "linux"))]
+struct ShellRun {
+    app: serapis_shell::App,
+    ui_wake: serapis_shell::wake::AtomicWake,
+    start_hidden: bool,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+enum Startup {
+    Run(Box<ShellRun>),
+    Exit(ExitCode),
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn prepare_shell() -> Startup {
     use std::sync::Arc;
 
     use serapis_shell::single_instance::{self, IpcCommand};
-    use serapis_shell::wake::{Wake, WakeSink};
-    use serapis_shell::window::windows_adapter::{self, AtomicWake};
+    use serapis_shell::wake::{AtomicWake, Wake, WakeSink};
 
     let parsed = match serapis_shell::launcher::parse_shell_args(std::env::args_os().skip(1)) {
         Ok(parsed) => parsed,
         Err(error) => {
             report_pre_gui(&error);
-            return ExitCode::from(2);
+            return Startup::Exit(ExitCode::from(2));
         }
     };
     let data_dir = parsed
@@ -32,7 +44,7 @@ fn main() -> ExitCode {
         && !serapis_shell::launcher::is_apk_path(path)
     {
         report_pre_gui(&format!("{} is not an APK", path.display()));
-        return ExitCode::from(2);
+        return Startup::Exit(ExitCode::from(2));
     }
     let has_launch_request = !parsed.launches.is_empty() || parsed.launch_app.is_some();
     let command = if parsed.tray {
@@ -62,12 +74,12 @@ fn main() -> ExitCode {
                     serapis_shell::shell_log!(
                         "forwarded request to running instance on port {port}"
                     );
-                    return ExitCode::SUCCESS;
+                    return Startup::Exit(ExitCode::SUCCESS);
                 }
                 Ok(None) => {}
                 Err(error) => {
                     report_pre_gui(&format!("cannot forward to running instance: {error}"));
-                    return ExitCode::from(2);
+                    return Startup::Exit(ExitCode::from(2));
                 }
             }
         }
@@ -79,7 +91,7 @@ fn main() -> ExitCode {
                 serapis_shell::shell_log!(
                     "tray instance already running; leaving the existing instance in charge"
                 );
-                return ExitCode::SUCCESS;
+                return Startup::Exit(ExitCode::SUCCESS);
             }
         }
     } else {
@@ -92,7 +104,7 @@ fn main() -> ExitCode {
                 Ok(claim) => claim,
                 Err(error) => {
                     report_pre_gui(&format!("cannot encode single-instance request: {error}"));
-                    return ExitCode::from(2);
+                    return Startup::Exit(ExitCode::from(2));
                 }
             },
             _ => match single_instance::bind_first(single_instance::DEFAULT_PORTS) {
@@ -114,7 +126,7 @@ fn main() -> ExitCode {
         }
         single_instance::InstanceClaim::Forwarded(port) => {
             serapis_shell::shell_log!("forwarded race winner on port {port}");
-            return ExitCode::SUCCESS;
+            return Startup::Exit(ExitCode::SUCCESS);
         }
         single_instance::InstanceClaim::Exhausted => {
             serapis_shell::shell_log!("single-instance IPC disabled: all ports are occupied");
@@ -140,7 +152,16 @@ fn main() -> ExitCode {
     if !app.attach_wake(ui_sink) {
         serapis_shell::shell_log!("window wake sink already attached, keeping the first");
     }
-    match windows_adapter::run(app, ui_wake, start_hidden) {
+    Startup::Run(Box::new(ShellRun {
+        app,
+        ui_wake,
+        start_hidden,
+    }))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn finish_shell(result: Result<(), String>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             report_pre_gui(&format!("shell exited with error: {error}"));
@@ -149,8 +170,46 @@ fn main() -> ExitCode {
     }
 }
 
-/// Local AOSP shortcut launches forward to a running instance; phone and plain launches bind first.
 #[cfg(windows)]
+fn main() -> ExitCode {
+    match prepare_shell() {
+        Startup::Run(run) => {
+            let ShellRun {
+                app,
+                ui_wake,
+                start_hidden,
+            } = *run;
+            finish_shell(serapis_shell::window::windows_adapter::run(
+                app,
+                ui_wake,
+                start_hidden,
+            ))
+        }
+        Startup::Exit(code) => code,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn main() -> ExitCode {
+    match prepare_shell() {
+        Startup::Run(run) => {
+            let ShellRun {
+                app,
+                ui_wake,
+                start_hidden,
+            } = *run;
+            finish_shell(serapis_shell::window::linux_adapter::run(
+                app,
+                ui_wake,
+                start_hidden,
+            ))
+        }
+        Startup::Exit(code) => code,
+    }
+}
+
+/// Local AOSP shortcut launches forward to a running instance; phone and plain launches bind first.
+#[cfg(any(windows, target_os = "linux"))]
 fn launch_forward_command(
     parsed: &serapis_shell::launcher::ShellArgs,
 ) -> Option<serapis_shell::single_instance::IpcCommand> {
@@ -167,7 +226,7 @@ fn launch_forward_command(
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
     use serapis_shell::launcher::parse_shell_args;
@@ -208,7 +267,7 @@ mod tests {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() -> ExitCode {
     report_pre_gui("shell UI adapter is not attached yet");
     ExitCode::FAILURE

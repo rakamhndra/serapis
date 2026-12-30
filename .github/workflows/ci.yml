@@ -35,6 +35,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
 
+      # ubuntu-latest is 24.04 with libadwaita 1.5 (>= 1.4 for relm4's gnome_45 preset).
+      - name: Install Linux GTK4 dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+
       - name: Format
         run: cargo fmt --all --check
 

@@ -1,5 +1,7 @@
 //! The one host window: the guest surface plus pointer mapping.
 
+#[cfg(target_os = "linux")]
+pub mod linux_adapter;
 #[cfg(windows)]
 pub mod windows_adapter;
 
