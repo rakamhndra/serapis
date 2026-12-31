@@ -6,9 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `0.x` versions mean no API
 is stable yet, and `-alpha` marks a build that runs but is not supported.
 
-## 0.6.0-alpha - 2026-12-30
+## 0.6.0-alpha - 2026-12-31
 
-Prepared on 2026-12-30; not yet published as a release artifact. The NSIS installer build requires `makensis`, and live AOSP VM, phone ADB, and Linux KVM/GPU gates remain unverified on the release host.
+Prepared on 2026-12-31; not yet published as a release artifact.
+The NSIS installer was built and exercised on a Windows 10 22H2/WHPX host, including live AOSP and phone runs.
+The Linux relm4/GTK4 runtime, the stock channel image with the agent, and the Windows light theme remain unverified as recorded in the [release evidence](docs/evidence/2026-12-31-v0.6.0-alpha-release-evidence.md).
 
 ### Added
 
@@ -30,9 +32,14 @@ Prepared on 2026-12-30; not yet published as a release artifact. The NSIS instal
 ### Fixed
 
 - **Honest readiness and pending launch:** `boot_completed` waits for framework readiness and pending AOSP launch has a bounded timeout with no restart loop.
-- **Tray independence:** `--tray` keeps the controller tick alive while the launcher window is hidden and restores it for Focus/Setup IPC.
+- **Tray independence:** `--tray` keeps the controller tick alive while the launcher window is hidden and restores it for Focus/Setup IPC, and the title-bar Minimize button hides the launcher to the tray while the resident core stays alive.
+- **Launcher layout and chrome:** removed the duplicate Minimize and Close buttons from the launcher header so those controls live only in the native title bar, and removed the empty top gap above the Home, Settings, Setup, and Error content.
 - **Launcher contract fixes:** title-bar close runs the session stop and exit path, My Phone tray stop always performs a real action, startup `--install-apk` waits for the phone device probe, phone status names the real ADB blocker, Linux adapter labels and quit path match the contract, and launcher app refresh runs only on entry to `Ready`.
 - **Diagnostics and documentation:** `shell.log` joins the diagnostics allow-list, ADR-0024, ADR-0039, ADR-0040, and the alpha docs record the `shell.log`, close, tray, and 4:3 contract.
+- **AOSP task windows:** the scanout lookup ignores the 15 hidden 1x1 placeholder windows, task titles start neutral (`Android app`) and switch to the cached real app label when it arrives, and the shell posts host-side unlock swipes after `Ready` so launches are not hidden behind the keyguard.
+- **No child console windows:** the channel v2 downloader, supervisor, and shell child commands suppress console windows, so no console flashes during download, boot, APK install, or phone launches.
+- **UI audit fixes:** launcher colours use the `palette::DARK` roles, InfoBar errors show a short cause with an action and the detail stays in `shell.log`, Escape closes errors and cancel confirmations, empty Home offers `Open setup`, `Delete image` is disabled without an image, the Tools folder has a permanent label with `Apply` and a delayed hint, Setup shows one `Cancel transfer` and disables `Continue` during download, progress bars carry accessible names, and Escape leaves Setup from the root pane.
+- **Title-bar close queue:** `serapis-vmm-control` queues launcher title-bar close requests so the controller runs the session stop and exit path.
 - **Documentation:** hardened plans, ADRs, references, alpha docs, and evidence index for v0.6.0-alpha.
 
 ## 0.5.0-alpha - 2026-12-25
