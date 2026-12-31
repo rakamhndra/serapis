@@ -2518,16 +2518,25 @@ impl Component for Launcher {
         let body = ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .content(StackPanel::new().spacing(12.0).children(sections));
-        let hint_line = TextBlock::new()
-            .text(self.hint_visible.map(hint_text).unwrap_or(""))
-            .height(20.0)
-            .foreground(MUTED)
-            .text_wrapping(TextWrapping::Wrap)
-            .vertical_alignment(VerticalAlignment::Center);
-        let layout = Grid::new()
-            .rows([GridLength::Auto, GridLength::STAR])
-            .row_spacing(8.0)
-            .children((hint_line.grid_row(0), body.grid_row(1)));
+        // Overlay the hint so it never reserves empty space above the content.
+        let mut layout_children: Vec<View> = vec![body.into()];
+        if let Some(target) = self.hint_visible {
+            layout_children.push(
+                Border::new()
+                    .background(SURFACE)
+                    .padding(Thickness::xy(8.0, 4.0))
+                    .is_hit_test_visible(false)
+                    .vertical_alignment(VerticalAlignment::Bottom)
+                    .content(
+                        TextBlock::new()
+                            .text(hint_text(target))
+                            .foreground(MUTED)
+                            .text_wrapping(TextWrapping::Wrap),
+                    )
+                    .into(),
+            );
+        }
+        let layout = Grid::new().children(layout_children);
         let escape = context.callback(|()| Message::Escape);
         Border::new()
             .is_tab_stop(true)
