@@ -1,5 +1,8 @@
 # Plan M1: single-window MVP
 
+> **Historical status note:** this Linux x64 M1 plan is a historical record and its Linux start steps and `eframe` references are not current guidance.
+> M1 on Linux is paused and the current plan is [2026-12-29-v0.6.0-alpha-native-ui.md](2026-12-29-v0.6.0-alpha-native-ui.md).
+
 > **For the implementer:** M1 is Linux x64 only. Windows 10/11 x64 is v1.5
 > ([ADR-0011](../adr/0011-m1-scope-after-m0.md)). Read §0 before any task; the VM tasks wait
 > for a non-nested KVM host with a GPU.

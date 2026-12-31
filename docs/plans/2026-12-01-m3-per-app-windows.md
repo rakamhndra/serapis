@@ -1,5 +1,8 @@
 # M3 plan: per-app windows
 
+> **Historical status note:** this closed Windows/WHPX plan records the M3 implementation; `eframe` references in its task notes are historical because [ADR-0039](../adr/0039-windows-winui3-shell.md) replaced that shell with WinUI 3 and Win32 task windows.
+> The current plan is [2026-12-29-v0.6.0-alpha-native-ui.md](2026-12-29-v0.6.0-alpha-native-ui.md).
+
 > **Status: Task 1's vertical slice passed on 2026-12-18, Task 2 passed on 2026-12-18, Task 3 passed on 2026-12-19, Task 4 passed on 2026-12-19, Task 5 passed on 2026-12-19, Task 6 passed on 2026-12-19, Task 7 passed on 2026-12-19, and Task 8 passed on 2026-12-20.**
 > **Task 8 passed on 2026-12-20:** all five §4 exit gates are met for Windows/WHPX and the live single-window M1 regression passes on `efd9196` with `gpt-agent.raw` `6ad9dba6...`; evidence: [M3 acceptance](../evidence/2026-12-20-m3-acceptance.md).
 > **Task 7 passed on 2026-12-19:** eight apps ran in eight windows for 30 minutes; `dumpsys SurfaceFlinger --list` stayed flat per wave (318 then 326/326) with two close/reopen churns and no layer accumulation (final 298), 8 guest displays and 8 touch devices bound, GDI/USER handles and process memory stayed flat, and only the pre-existing Bluetooth `am_crash` lines appeared; evidence: [Task 7 probe](../evidence/2026-12-19-m3-task7-stress-8win.md).

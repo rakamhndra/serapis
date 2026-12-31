@@ -1,9 +1,9 @@
-; Serapis per-user Windows installer (ADR-0026, ADR-0034).
+; Serapis per-user Windows installer (ADR-0026, ADR-0034, ADR-0042).
 ;
 ; Built by `cargo xtask installer` with /DVERSION, /DSTAGE_DIR, /DOUT_FILE and /DREPO_ROOT.
 ; The payload is the shared staging directory produced for the portable zip; this script never
 ; keeps a second file list. No elevation, no HKLM writes, no services.
-; Interactive installs use three pages: Welcome, InstFiles, and Finish.
+; Interactive installs use four pages: Welcome, Setup (AOSP or ADB-scrcpy), InstFiles, and Finish.
 
 !ifndef VERSION
   !error "VERSION must be passed by cargo xtask installer"
@@ -50,6 +50,7 @@ UninstallIcon "${REPO_ROOT}\assets\brand\serapis.ico"
 
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
+Page custom SetupPage SetupPageLeave
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
@@ -68,6 +69,9 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "Apache-2.0"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "${VERSION}"
 
+Var SetupMode
+Var SetupModeAosp
+Var SetupModeAdb
 Var RemoveDataCheckbox
 Var RemoveData
 
@@ -95,7 +99,7 @@ Var RemoveData
 
 Function LaunchSerapisSetup
   ${IfNot} ${Silent}
-    Exec '"$INSTDIR\serapis-shell.exe" --setup'
+    Exec '"$INSTDIR\serapis-shell.exe" --setup --setup-mode $SetupMode'
   ${EndIf}
 FunctionEnd
 
@@ -115,6 +119,8 @@ Section "Serapis" SEC_MAIN
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKCU "Software\Serapis" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "Software\Serapis" "SetupMode" "$SetupMode"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Serapis" '"$INSTDIR\serapis-shell.exe" --tray'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Serapis" "DisplayName" "Serapis"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Serapis" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Serapis" "Publisher" "Serapis contributors"
@@ -144,18 +150,19 @@ Section "Serapis" SEC_MAIN
   ${EndIf}
 SectionEnd
 
-; Optional and unchecked by default. Only HKCU classes are written, and an existing non-Serapis
-; .apk default is left alone.
-Section /o "Associate .apk files with Serapis (optional)" SEC_APK
+; Automatic for clean installs. Only HKCU classes are written, and an existing non-Serapis
+; .apk default or UserChoice is left alone.
+Section "Associate .apk files with Serapis" SEC_APK
   ReadRegStr $0 HKCR ".apk" ""
   StrCmp $0 "" check_user_choice
-  StrCmp $0 "Serapis.APK" register_apk
+  StrCmp $0 "Serapis.APK" check_user_choice
     DetailPrint "An existing .apk association is set to $0; leaving it unchanged."
     Goto apk_done
 
   check_user_choice:
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.apk\UserChoice" "ProgId"
   StrCmp $0 "" register_apk
+  StrCmp $0 "Serapis.APK" register_apk
     DetailPrint "The .apk UserChoice is $0; leaving it unchanged."
     Goto apk_done
 
@@ -168,14 +175,38 @@ Section /o "Associate .apk files with Serapis (optional)" SEC_APK
   apk_done:
 SectionEnd
 
+Function SetupPage
+  !insertmacro MUI_HEADER_TEXT "Choose your setup" "Pick how Serapis runs Android apps. You can change this later in Settings."
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateRadioButton} 0 0u 100% 12u "AOSP (recommended)"
+  Pop $SetupModeAosp
+  ${NSD_CreateRadioButton} 0 16u 100% 12u "ADB-scrcpy"
+  Pop $SetupModeAdb
+  ${If} $SetupMode == "my_phone"
+    ${NSD_Check} $SetupModeAdb
+  ${Else}
+    ${NSD_Check} $SetupModeAosp
+  ${EndIf}
+  nsDialogs::Show
+FunctionEnd
+
+Function SetupPageLeave
+  ${NSD_GetState} $SetupModeAdb $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $SetupMode "my_phone"
+  ${Else}
+    StrCpy $SetupMode "custom_aosp"
+  ${EndIf}
+FunctionEnd
+
 Function .onInit
   SetRegView 64
+  StrCpy $SetupMode "custom_aosp"
   StrCpy $RemoveData "0"
-  ${IfNot} ${Silent}
-    MessageBox MB_YESNO|MB_ICONQUESTION "Associate .apk files?" IDNO skip_apk
-    SectionSetFlags ${SEC_APK} ${SF_SELECTED}
-    skip_apk:
-  ${EndIf}
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Serapis" "InstallLocation"
   ${If} $0 != ""
     StrCpy $INSTDIR $0
@@ -225,6 +256,7 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Classes\Serapis.APK"
 
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Serapis"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Serapis"
   DeleteRegKey HKCU "Software\Serapis"
 
   SetOutPath "$TEMP"

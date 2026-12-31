@@ -21,6 +21,18 @@ pub enum WindowState {
     Detached,
 }
 
+/// Neutral task window title shown until the real app label is known.
+pub const NEUTRAL_TASK_TITLE: &str = "Android app";
+
+/// The host window title for one task: the real app label, or a neutral text while it is unknown.
+pub fn task_window_title(label: Option<&str>) -> String {
+    label
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or(NEUTRAL_TASK_TITLE)
+        .to_owned()
+}
+
 /// One registered task and the host/guest handles for its window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskEntry {
@@ -39,6 +51,7 @@ pub struct TaskEntry {
 pub enum RegistryError {
     ZeroTask,
     EmptyPackage,
+    EmptyTitle,
     DuplicateTask(u64),
     UnknownTask(u64),
     UnknownDisplay(u32),
@@ -53,6 +66,7 @@ impl std::fmt::Display for RegistryError {
         match self {
             Self::ZeroTask => formatter.write_str("task id must be positive"),
             Self::EmptyPackage => formatter.write_str("package must not be empty"),
+            Self::EmptyTitle => formatter.write_str("task title must not be empty"),
             Self::DuplicateTask(task) => write!(formatter, "task {task} is already registered"),
             Self::UnknownTask(task) => write!(formatter, "task {task} is not registered"),
             Self::UnknownDisplay(display) => {
@@ -383,12 +397,29 @@ impl TaskRegistry {
             package: package.to_owned(),
             scanout,
             display_id,
-            title: format!("Serapis task {task_id}"),
+            title: task_window_title(None),
             host_window: None,
             guest_window: None,
             state: WindowState::Pending,
         };
         Ok(self.tasks.entry(task_id).or_insert(entry))
+    }
+
+    /// Replaces a task's window title; returns whether it changed.
+    pub fn set_title(&mut self, task_id: u64, title: &str) -> Result<bool, RegistryError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(RegistryError::EmptyTitle);
+        }
+        let entry = self
+            .tasks
+            .get_mut(&task_id)
+            .ok_or(RegistryError::UnknownTask(task_id))?;
+        if entry.title == title {
+            return Ok(false);
+        }
+        entry.title = title.to_owned();
+        Ok(true)
     }
 
     pub fn set_attached(
@@ -435,10 +466,10 @@ impl TaskRegistry {
     /// Removes one task and frees its display slot; callers detach the guest window first.
     pub fn remove(&mut self, task_id: u64) -> Option<TaskEntry> {
         let entry = self.tasks.remove(&task_id)?;
-        if let Some(slot) = self.slots.get_mut(entry.scanout) {
-            if slot.occupant == Some(task_id) {
-                slot.occupant = None;
-            }
+        if let Some(slot) = self.slots.get_mut(entry.scanout)
+            && slot.occupant == Some(task_id)
+        {
+            slot.occupant = None;
         }
         Some(entry)
     }
@@ -447,10 +478,10 @@ impl TaskRegistry {
     pub fn clear(&mut self) -> Vec<TaskEntry> {
         let entries: Vec<TaskEntry> = self.tasks.values().cloned().collect();
         for entry in &entries {
-            if let Some(slot) = self.slots.get_mut(entry.scanout) {
-                if slot.occupant == Some(entry.task_id) {
-                    slot.occupant = None;
-                }
+            if let Some(slot) = self.slots.get_mut(entry.scanout)
+                && slot.occupant == Some(entry.task_id)
+            {
+                slot.occupant = None;
             }
         }
         self.tasks.clear();
@@ -467,7 +498,25 @@ mod tests {
     }
 
     #[test]
-    fn three_tasks_get_three_distinct_displays_and_titles() {
+    fn task_title_starts_neutral_and_switches_to_the_real_app_label() {
+        let mut registry = registry();
+        let first = registry
+            .register(10, "org.videolan.vlc", 0)
+            .unwrap()
+            .clone();
+        assert_eq!(first.title, task_window_title(None));
+        assert!(!first.title.contains("org.videolan.vlc"));
+        assert_eq!(task_window_title(Some("VLC")), "VLC");
+        assert_eq!(task_window_title(Some("  Firefox  ")), "Firefox");
+        assert_eq!(task_window_title(Some("   ")), task_window_title(None));
+        assert!(registry.set_title(10, "VLC").unwrap());
+        assert_eq!(registry.task(10).unwrap().title, "VLC");
+        assert!(!registry.set_title(10, "VLC").unwrap());
+        assert!(registry.set_title(99, "Ghost").is_err());
+    }
+
+    #[test]
+    fn three_tasks_get_three_distinct_displays_and_neutral_titles() {
         let mut registry = registry();
         let first = registry.register(10, "com.example.one", 0).unwrap().clone();
         let second = registry.register(11, "com.example.two", 2).unwrap().clone();
@@ -478,7 +527,8 @@ mod tests {
 
         assert_ne!(first.display_id, second.display_id);
         assert_ne!(second.display_id, third.display_id);
-        assert_ne!(first.title, second.title);
+        assert_eq!(first.title, NEUTRAL_TASK_TITLE);
+        assert_eq!(second.title, NEUTRAL_TASK_TITLE);
         assert!(registry.next_free_slot().is_some());
         assert_eq!(registry.tasks().count(), 3);
     }

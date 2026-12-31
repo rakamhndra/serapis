@@ -74,8 +74,11 @@ Channels `hvc0` through `hvc2` are text streams with no message boundary guarant
 
 ## 4. Boot sequence the host expects
 
+`boot_completed` means Android's framework has set `sys.boot_completed=1`, not merely that the agent opened its channels.
+The guest agent polls `getprop sys.boot_completed` until it returns `1` before writing the event.
+
 ```
-1. guest writes `boot_completed` on hvc4 once the agent is serving
+1. guest writes `boot_completed` on hvc4 once `sys.boot_completed=1`
 2. host waits for that event
 3. host writes the session token on hvc3 and expects it echoed (the handshake)
 4. host marks READY and shows the window

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serapis_shell::phone_setup::{
-    ArchivePathError, SCRCPY_WIN64_SHA256, SCRCPY_WIN64_URL, progress_percent,
+    ArchivePathError, SCRCPY_WIN64_SHA256, SCRCPY_WIN64_URL, delete_phone_tools, progress_percent,
     validate_archive_entry, verify_downloaded_archive,
 };
 
@@ -69,6 +69,69 @@ fn downloaded_archive_verification_removes_temp_file_on_mismatch() {
     assert!(error.contains("SHA-256"), "{error}");
     assert!(!file.exists(), "mismatched temp archive must be removed");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn delete_phone_tools_removes_the_managed_folder_and_leaves_data_alone() {
+    let data = temp_dir("delete-managed");
+    let managed = data.join("tools").join("scrcpy");
+    std::fs::create_dir_all(&managed).unwrap();
+    std::fs::write(managed.join("adb.exe"), b"adb").unwrap();
+    std::fs::write(managed.join("scrcpy.exe"), b"scrcpy").unwrap();
+    let downloads = data.join("tools").join(".downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    std::fs::write(downloads.join("scrcpy.zip"), b"zip").unwrap();
+    let keep = data.join("keep.txt");
+    std::fs::write(&keep, b"keep").unwrap();
+
+    delete_phone_tools(&data, Some(&managed)).unwrap();
+
+    assert!(
+        !data.join("tools").exists(),
+        "managed tools must be removed"
+    );
+    assert!(keep.is_file(), "files outside the tools root must survive");
+    assert!(data.is_dir(), "the data directory itself must survive");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn delete_phone_tools_clears_a_configured_folder_without_touching_siblings() {
+    let data = temp_dir("delete-configured-data");
+    let parent = temp_dir("delete-configured-root");
+    let custom = parent.join("my-tools");
+    std::fs::create_dir_all(&custom).unwrap();
+    std::fs::write(custom.join("adb.exe"), b"adb").unwrap();
+    std::fs::write(custom.join("scrcpy.exe"), b"scrcpy").unwrap();
+    let sibling = parent.join("keep.txt");
+    std::fs::write(&sibling, b"keep").unwrap();
+
+    delete_phone_tools(&data, Some(&custom)).unwrap();
+
+    assert!(!custom.exists(), "configured tools folder must be removed");
+    assert!(sibling.is_file(), "sibling files must survive");
+    assert!(data.is_dir(), "the data directory itself must survive");
+    let _ = std::fs::remove_dir_all(&parent);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn delete_phone_tools_refuses_the_data_dir_and_its_ancestors() {
+    let data = temp_dir("delete-guard");
+    let marker = data.join("state.json");
+    std::fs::write(&marker, b"state").unwrap();
+    assert!(delete_phone_tools(&data, Some(&data)).is_err());
+    assert!(
+        marker.is_file(),
+        "refused delete must not remove data files"
+    );
+    let parent = data.parent().unwrap();
+    assert!(delete_phone_tools(&data, Some(parent)).is_err());
+    assert!(
+        marker.is_file(),
+        "refused delete must not remove data files"
+    );
+    let _ = std::fs::remove_dir_all(&data);
 }
 
 #[test]

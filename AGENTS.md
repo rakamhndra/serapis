@@ -24,7 +24,7 @@ Run the gates before every commit; review the branch diff with `ocr_review`.
 | `crates/serapis-cli` | command surface, control-socket client, RPC request builders |
 | `crates/serapis-agent-protocol` | frames, RPC envelope, task and window state parsers |
 | `crates/serapis-supervisor` | VM lifecycle, control socket, agent bridge |
-| `crates/serapis-shell` | eframe management window and one viewport per task |
+| `crates/serapis-shell` | native WinUI 3 shell, toolkit-neutral controller, Win32 task windows |
 | `crates/serapis-vmm-control` | the only `unsafe` crate: Win32 FFI and crosvm control |
 | `crates/serapis-core`, `serapis-hypervisor`, `serapis-provision` | profiles, boot, image handling |
 | `guest/agent` | Android system app answering RPC on `hvc3` (see `guest/agent/AGENTS.md`) |

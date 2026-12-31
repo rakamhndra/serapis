@@ -74,7 +74,7 @@ is in [prior art research](../research/2026-12-01-prior-art.md).
 
 | # | Component | Language | Role | Risk |
 |---|---|---|---|---|
-| 1 | Shell | Rust + egui/Tauri | app list, launcher, settings, window management | low |
+| 1 | Shell | Windows WinUI 3 ([ADR-0039](../adr/0039-windows-winui3-shell.md)); Linux relm4/GTK4/libadwaita ([ADR-0040](../adr/0040-linux-relm4-gtk4-ui.md)) | app list, launcher, settings, window management | low |
 | 2 | VM Supervisor | Rust | wraps crosvm; `trait Hypervisor { Kvm, Whpx }` | **high** on Windows |
 | 3 | Guest Agent | Kotlin (system app) | RPC over `hvc3`: launch, list, resize, clipboard, file-open | medium |
 | 4 | AOSP image | Android 17 + GKI kernel 6.12 | guest userspace + virtio drivers | medium |

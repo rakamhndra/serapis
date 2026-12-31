@@ -1,5 +1,10 @@
 # Post-v0.2.0-alpha reference audit
 
+> **Status: historical and superseded (baseline `v0.2.0-alpha`).**
+> The baseline statements and recommendations below are kept as the original 2026-12-20 record and must not be read as current project state.
+> Features that shipped after that baseline include the launcher GUI, NSIS installer, diagnostics bundle, Windows audio path, guest image repack with desktop profile, dual local-VM/ADB-phone backends, shortcut pinning, and real app labels and icons.
+> Later decisions are in [ADR-0038](../adr/0038-aosp-ci-mirror-vendor-zip-channel.md) through [ADR-0043](../adr/0043-app-label-icon-identity.md), and current work is tracked in [docs/plans](../plans/README.md).
+
 Status: research complete, ready to use as design input.
 Date: 2026-12-20.
 Scope: read-only audit of three external Windows/Android projects against Serapis after `v0.2.0-alpha`.

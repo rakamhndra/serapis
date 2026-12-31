@@ -21,6 +21,7 @@ pub enum Method {
     ResizeTask,
     CloseTask,
     GetAppIcon,
+    GetAppLabel,
     GetRuntimeStats,
     GetScreenshot,
     SendTouch,
@@ -52,6 +53,41 @@ pub struct Response {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+}
+
+/// The installed application's label returned by `getAppLabel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppLabel {
+    pub package_name: String,
+    pub label: String,
+}
+
+/// Parses the agent's app label result, accepting either the JSON-string envelope or an object.
+///
+/// The guest is untrusted input, so both fields must be present and non-blank.
+pub fn parse_app_label(result: Option<&str>) -> Result<AppLabel, String> {
+    let raw = result.ok_or_else(|| "the agent returned no app label".to_owned())?;
+    let outer: serde_json::Value =
+        serde_json::from_str(raw).map_err(|error| format!("invalid app label result: {error}"))?;
+    let value = match outer {
+        serde_json::Value::String(inner) => serde_json::from_str::<serde_json::Value>(&inner)
+            .map_err(|error| format!("invalid app label JSON: {error}"))?,
+        other => other,
+    };
+    let package_name = value
+        .get("package_name")
+        .and_then(serde_json::Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| "app label result has no package_name".to_owned())?;
+    let label = value
+        .get("label")
+        .and_then(serde_json::Value::as_str)
+        .filter(|label| !label.trim().is_empty())
+        .ok_or_else(|| "app label result has no label".to_owned())?;
+    Ok(AppLabel {
+        package_name: package_name.to_owned(),
+        label: label.to_owned(),
+    })
 }
 
 /// Reads the optional `task_id` returned by `launchApp`.

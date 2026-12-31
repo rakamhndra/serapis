@@ -7,8 +7,9 @@ use serapis_shell::launcher::{
     ActionAvailability, CliCommandSpec, DiagnosticsOutput, FolderOpenSpec, LauncherBusy,
     LauncherCommand, LauncherPhase, PreflightCheck, PreflightLevel, PreflightSummary, TargetOs,
     action_availability, cli_command_spec, folder_open_command, is_apk_path, parse_app_list,
-    parse_diagnostics_output,
+    parse_diagnostics_output, parse_shell_args,
 };
+use serapis_shell::launcher_settings::LauncherMode;
 
 fn record(state: State) -> SessionRecord {
     SessionRecord::now(state, 4242)
@@ -278,7 +279,7 @@ fn apk_drop_accepts_mixed_case_extension() {
 
 #[test]
 fn launcher_settings_keep_logs_hidden_by_default() {
-    let view = serapis_shell::launcher_ui::LauncherView::default();
+    let view = serapis_shell::launcher_state::LauncherView::default();
     assert!(!view.show_logs);
 }
 
@@ -301,4 +302,21 @@ fn launcher_command_and_state_types_are_send_and_debug() {
     assert_send_debug::<LauncherCommand>();
     assert_send_debug::<CliCommandSpec>();
     assert_send_debug::<PreflightSummary>();
+}
+
+#[test]
+fn shell_args_parse_setup_mode_and_tray_flags() {
+    let setup = parse_shell_args(["--setup", "--setup-mode", "my_phone"]).unwrap();
+    assert!(setup.setup);
+    assert_eq!(setup.setup_mode, Some(LauncherMode::MyPhone));
+    assert!(!setup.tray);
+
+    let tray = parse_shell_args(["--tray"]).unwrap();
+    assert!(tray.tray);
+    assert!(!tray.setup);
+    assert_eq!(tray.setup_mode, None);
+
+    assert!(parse_shell_args(["--setup-mode", "my_phone"]).is_err());
+    assert!(parse_shell_args(["--setup", "--setup-mode", "other"]).is_err());
+    assert!(parse_shell_args(["--tray", "--setup"]).is_err());
 }

@@ -148,6 +148,9 @@ pub enum AppCommand {
         #[arg(short, long)]
         output: PathBuf,
     },
+    Label {
+        package: String,
+    },
     Stop {
         package: String,
     },

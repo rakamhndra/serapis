@@ -22,6 +22,17 @@ object Shell {
     }
 
     /**
+     * True once Android's framework has finished booting (`sys.boot_completed=1`). Uses `getprop`
+     * because `SystemProperties` is a hidden API; a failed probe reports false so callers retry.
+     */
+    fun bootCompleted(): Boolean = try {
+        val (code, output) = run("getprop", "sys.boot_completed")
+        code == 0 && output.trim() == "1"
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
      * Launches the package's default activity through the framework. `monkey` runs as the app uid
      * and is killed (exit 137), while `getLaunchIntentForPackage` + `startActivity` runs in-process
      * with the agent's own identity. A non-null [displayId] targets a secondary scanout through

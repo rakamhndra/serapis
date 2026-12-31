@@ -131,7 +131,7 @@ with a message naming both versions.
 - The desktop debloat profile is opt-in via `--profile`; when used, `artifacts.json` records the
   profile SHA-256, removed/missing/skipped paths, and tuning metadata.
 
-## 6. Sources
+## 7. Sources
 
 - Waydroid, `tools/helpers/images.py` and `tools/config/__init__.py`: the `response` schema,
   `id` verification as SHA-256, two channels, `preinstalled_images_paths`:

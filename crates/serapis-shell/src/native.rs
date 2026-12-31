@@ -5,12 +5,21 @@ mod imp {
     use std::io;
 
     use serapis_vmm_control::win32_window::{
-        AttachedWindow, OwnedIcon, activate_window as win32_activate_window, attach_window,
-        client_rect, find_unique_by_title, focus_child as win32_focus_child,
-        foreground_window as win32_foreground_window, guest_windows_by_area,
-        hide_window as win32_hide_window, move_window, set_app_user_model_id as win32_set_app_id,
-        set_window_icon as win32_set_window_icon, task_app_user_model_id, windows_for_process,
-        windows_with_class_prefix,
+        AttachedWindow, OwnedIcon, activate_window as win32_activate_window,
+        allow_window_close as win32_allow_window_close, attach_window, client_rect,
+        create_task_window as win32_create_task_window,
+        destroy_task_window as win32_destroy_task_window,
+        disable_close_button as win32_disable_close_button, find_unique_by_title,
+        focus_child as win32_focus_child, foreground_window as win32_foreground_window,
+        guest_windows_by_area, hide_guest_windows as win32_hide_guest_windows,
+        hide_window as win32_hide_window, move_window, post_swipe_up as win32_post_swipe_up,
+        prevent_window_close as win32_prevent_window_close,
+        set_app_user_model_id as win32_set_app_id, set_foreground as win32_set_foreground,
+        set_window_icon as win32_set_window_icon, set_window_title as win32_set_window_title,
+        show_window as win32_show_window,
+        take_task_window_close_requests as win32_take_task_window_close_requests,
+        take_window_close_requests as win32_take_window_close_requests, task_app_user_model_id,
+        windows_for_process, windows_with_class_prefix,
     };
 
     /// An icon owned by one task window; clear it before that window is destroyed.
@@ -61,6 +70,10 @@ mod imp {
         guest_windows_by_area(&crosvm_windows)
     }
 
+    pub fn hide_guest_windows() -> io::Result<usize> {
+        win32_hide_guest_windows()
+    }
+
     pub fn foreground_window() -> Option<isize> {
         win32_foreground_window()
     }
@@ -86,9 +99,27 @@ mod imp {
         win32_hide_window(guest)
     }
 
-    pub fn attach(title: &str, guest: isize) -> io::Result<Attachment> {
-        let shell_windows = windows_for_process(std::process::id())?;
-        let host = find_unique_by_title(&shell_windows, title)?.handle;
+    pub fn show_window(handle: isize) -> io::Result<()> {
+        win32_show_window(handle)
+    }
+
+    pub fn set_foreground(handle: isize) -> io::Result<bool> {
+        win32_set_foreground(handle)
+    }
+
+    pub fn disable_close_button(handle: isize) -> io::Result<()> {
+        win32_disable_close_button(handle)
+    }
+
+    pub fn prevent_window_close(handle: isize) -> io::Result<()> {
+        win32_prevent_window_close(handle)
+    }
+
+    pub fn allow_window_close(handle: isize) -> io::Result<()> {
+        win32_allow_window_close(handle)
+    }
+
+    pub fn attach(host: isize, guest: isize) -> io::Result<Attachment> {
         let bounds = client_rect(host)?;
         let inner = attach_window(guest, host, bounds)?;
         Ok(Attachment {
@@ -96,6 +127,30 @@ mod imp {
             host_window: host,
             guest_window: guest,
         })
+    }
+
+    pub fn set_window_title(host: isize, title: &str) -> io::Result<()> {
+        win32_set_window_title(host, title)
+    }
+
+    pub fn swipe_up(handle: isize) -> io::Result<()> {
+        win32_post_swipe_up(handle)
+    }
+
+    pub fn create_task_window(title: &str, width: i32, height: i32) -> io::Result<isize> {
+        win32_create_task_window(title, width, height)
+    }
+
+    pub fn destroy_task_window(handle: isize) -> io::Result<()> {
+        win32_destroy_task_window(handle)
+    }
+
+    pub fn take_task_window_close_requests() -> Vec<isize> {
+        win32_take_task_window_close_requests()
+    }
+
+    pub fn take_window_close_requests() -> Vec<isize> {
+        win32_take_window_close_requests()
     }
 }
 
@@ -162,6 +217,13 @@ mod imp {
         ))
     }
 
+    pub fn hide_guest_windows() -> io::Result<usize> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window hiding is implemented for Windows only",
+        ))
+    }
+
     pub fn foreground_window() -> Option<isize> {
         None
     }
@@ -201,16 +263,90 @@ mod imp {
         ))
     }
 
-    pub fn attach(_title: &str, _guest: isize) -> io::Result<Attachment> {
+    pub fn show_window(_handle: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window showing is implemented for Windows only",
+        ))
+    }
+
+    pub fn set_foreground(_handle: isize) -> io::Result<bool> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window focus is implemented for Windows only",
+        ))
+    }
+
+    pub fn disable_close_button(_handle: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window frame styles are implemented for Windows only",
+        ))
+    }
+
+    pub fn prevent_window_close(_handle: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window close guards are implemented for Windows only",
+        ))
+    }
+
+    pub fn allow_window_close(_handle: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "window close guards are implemented for Windows only",
+        ))
+    }
+
+    pub fn attach(_host: isize, _guest: isize) -> io::Result<Attachment> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "window embedding is implemented for Windows only",
         ))
     }
+
+    pub fn set_window_title(_host: isize, _title: &str) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "task window titles are implemented for Windows only",
+        ))
+    }
+
+    pub fn swipe_up(_handle: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "guest unlock swipes are implemented for Windows only",
+        ))
+    }
+
+    pub fn create_task_window(_title: &str, _width: i32, _height: i32) -> io::Result<isize> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "task host windows are implemented for Windows only",
+        ))
+    }
+
+    pub fn destroy_task_window(_handle: isize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "task host windows are implemented for Windows only",
+        ))
+    }
+
+    pub fn take_task_window_close_requests() -> Vec<isize> {
+        Vec::new()
+    }
+
+    pub fn take_window_close_requests() -> Vec<isize> {
+        Vec::new()
+    }
 }
 
 pub use imp::{
-    Attachment, IconHandle, activate_window, attach, clear_window_icon, client_size, focus_child,
-    foreground_window, guest_windows, hide_window, resize_child, set_app_user_model_id,
-    set_launcher_app_user_model_id, set_window_icon,
+    Attachment, IconHandle, activate_window, allow_window_close, attach, clear_window_icon,
+    client_size, create_task_window, destroy_task_window, disable_close_button, focus_child,
+    foreground_window, guest_windows, hide_guest_windows, hide_window, prevent_window_close,
+    resize_child, set_app_user_model_id, set_foreground, set_launcher_app_user_model_id,
+    set_window_icon, set_window_title, show_window, swipe_up, take_task_window_close_requests,
+    take_window_close_requests,
 };

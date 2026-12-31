@@ -125,6 +125,66 @@ pub fn validate_tools_folder(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Remove the Serapis-managed tools root and any configured tools folder.
+///
+/// The managed `<data-dir>/tools` root is always removed when present.
+/// A configured folder outside that root is removed only when it is not the data directory, an
+/// ancestor of the data directory, or a filesystem root, so a stale setting cannot delete user data.
+pub fn delete_phone_tools(data_dir: &Path, configured: Option<&Path>) -> Result<(), String> {
+    let managed_root = data_dir.join("tools");
+    if let Some(directory) = configured
+        && !directory.starts_with(&managed_root)
+        && !is_safe_configured_tools_dir(directory, data_dir)
+    {
+        crate::shell_log!(
+            "phone tools delete refused unsafe folder: {}",
+            directory.display()
+        );
+        return Err("Delete failed".to_owned());
+    }
+    remove_tools_path(&managed_root)?;
+    if let Some(directory) = configured
+        && !directory.starts_with(&managed_root)
+    {
+        remove_tools_path(directory)?;
+    }
+    Ok(())
+}
+
+fn is_safe_configured_tools_dir(directory: &Path, data_dir: &Path) -> bool {
+    if directory.as_os_str().is_empty() || directory.parent().is_none() {
+        return false;
+    }
+    let absolute = |path: &Path| {
+        std::fs::canonicalize(path)
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let directory = absolute(directory);
+    let data_dir = absolute(data_dir);
+    directory != data_dir && !data_dir.starts_with(&directory)
+}
+
+fn remove_tools_path(path: &Path) -> Result<(), String> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            crate::shell_log!("phone tools delete probe failed: {error}");
+            return Err("Delete failed".to_owned());
+        }
+    };
+    let result = if metadata.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    result.map_err(|error| {
+        crate::shell_log!("phone tools delete failed: {error}");
+        "Delete failed".to_owned()
+    })
+}
+
 /// Download, verify, extract, and install the pinned scrcpy release into `<data-dir>/tools/scrcpy`.
 pub fn setup_phone_tools<F>(
     data_dir: &Path,
@@ -239,13 +299,13 @@ where
         return Err("Download cancelled".to_owned());
     }
     let staging = tools_root.join(format!(".scrcpy-stage-{}", std::process::id()));
-    if staging.exists() {
-        if let Err(error) = std::fs::remove_dir_all(&staging) {
-            crate::shell_log!("scrcpy staging cleanup failed: {error}");
-            let cleanup = remove_file_if_exists(&archive);
-            cleanup?;
-            return Err("Cleanup failed".to_owned());
-        }
+    if staging.exists()
+        && let Err(error) = std::fs::remove_dir_all(&staging)
+    {
+        crate::shell_log!("scrcpy staging cleanup failed: {error}");
+        let cleanup = remove_file_if_exists(&archive);
+        cleanup?;
+        return Err("Cleanup failed".to_owned());
     }
     if let Err(error) = std::fs::create_dir_all(&staging) {
         crate::shell_log!("scrcpy staging creation failed: {error}");
@@ -437,10 +497,10 @@ fn read_content_length(headers: &Path) -> Option<u64> {
             length = None;
             continue;
         }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse::<u64>().ok();
-            }
+        if let Some((name, value)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse::<u64>().ok();
         }
     }
     length
@@ -649,34 +709,28 @@ fn install_directory(source: &Path, destination: &Path) -> Result<(), String> {
         return Err("Install failed".to_owned());
     }
     let backup = parent.join(format!(".scrcpy-backup-{}", std::process::id()));
-    if backup.exists() {
-        if let Err(error) = std::fs::remove_dir_all(&backup) {
-            crate::shell_log!("scrcpy backup cleanup failed: {error}");
-            return Err("Cleanup failed".to_owned());
-        }
+    if backup.exists()
+        && let Err(error) = std::fs::remove_dir_all(&backup)
+    {
+        crate::shell_log!("scrcpy backup cleanup failed: {error}");
+        return Err("Cleanup failed".to_owned());
     }
     let had_existing = destination.exists();
-    if had_existing {
-        if let Err(error) = std::fs::rename(destination, &backup) {
-            crate::shell_log!("scrcpy old install move failed: {error}");
-            return Err("Install failed".to_owned());
-        }
+    if had_existing && let Err(error) = std::fs::rename(destination, &backup) {
+        crate::shell_log!("scrcpy old install move failed: {error}");
+        return Err("Install failed".to_owned());
     }
     match std::fs::rename(source, destination) {
         Ok(()) => {
-            if had_existing {
-                if let Err(error) = std::fs::remove_dir_all(&backup) {
-                    crate::shell_log!("scrcpy backup cleanup failed: {error}");
-                }
+            if had_existing && let Err(error) = std::fs::remove_dir_all(&backup) {
+                crate::shell_log!("scrcpy backup cleanup failed: {error}");
             }
             Ok(())
         }
         Err(error) => {
             crate::shell_log!("scrcpy install rename failed: {error}");
-            if had_existing {
-                if let Err(restore) = std::fs::rename(&backup, destination) {
-                    crate::shell_log!("scrcpy backup restore failed: {restore}");
-                }
+            if had_existing && let Err(restore) = std::fs::rename(&backup, destination) {
+                crate::shell_log!("scrcpy backup restore failed: {restore}");
             }
             Err("Install failed".to_owned())
         }

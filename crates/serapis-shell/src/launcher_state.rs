@@ -1,28 +1,15 @@
-//! Material 3 Expressive landscape bento launcher. It renders state and returns intents to
-//! `window.rs` without performing I/O.
+//! Toolkit-neutral launcher state and pure helpers.
 
-mod home;
-mod image_ui;
-mod phone_tools_ui;
-mod settings;
-mod setup;
-
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
-
-use eframe::egui::{self, RichText, Ui};
 
 use crate::adb_client::{AdbDevice, AdbTransport, PhoneApp};
-use crate::icons::Icon;
-use crate::launcher::{LauncherBusy, LauncherPhase, PreflightSummary, action_availability};
+use crate::launcher::{LauncherBusy, LauncherPhase, PreflightSummary};
 use crate::launcher_settings::LauncherMode;
 use crate::phone_setup::{PhoneToolsProgress, progress_percent};
 use crate::phone_tools::ToolStatus;
 use crate::scrcpy_runner::ScrcpyWindowInfo;
 use crate::shortcuts::{ShortcutEntry, ShortcutLocation, ShortcutOwner};
-use crate::theme;
-use crate::ui_components::{self, ActionButton};
 
 /// Every fixed visible launcher label, kept together for minimal-copy checks.
 pub const UI_LABELS: &[&str] = &[
@@ -128,7 +115,7 @@ pub const UI_LABELS: &[&str] = &[
     "Pairing code",
     "Connect",
     "Connecting...",
-    "Pair Phone",
+    "Pair phone",
     "Pairing complete",
     "Pairing...",
     "Disconnect",
@@ -191,7 +178,8 @@ pub const UI_LABELS: &[&str] = &[
     "Session missing",
     "No logs yet",
     "Toggle theme",
-    "Setup Phone Tools",
+    "Setup phone tools",
+    "Delete phone tools",
     "Locate folder",
     "Tools folder",
     "Tools folder saved",
@@ -235,6 +223,19 @@ pub const UI_LABELS: &[&str] = &[
     "Add to Desktop",
     "Remove",
     "Shortcut failed",
+    "Open setup",
+    "Open settings",
+    "Open launcher",
+    "Apply",
+    "Cancel transfer",
+    "Refresh phone",
+    "Close phone",
+    "No session configured",
+    "Check shell log",
+    "Not an APK",
+    "File not found",
+    "Image setup in progress",
+    "Stop image setup first",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -363,6 +364,7 @@ pub enum LauncherIntent {
     DeleteImage,
     RefreshPhoneTools,
     SetupPhoneTools,
+    DeletePhoneTools,
     CancelPhoneToolsSetup,
     LocatePhoneToolsFolder,
     SetPhoneToolsDir(PathBuf),
@@ -373,7 +375,7 @@ pub enum LauncherIntent {
 
 const ERROR_DIALOG_QUEUE_LIMIT: usize = 8;
 
-/// One dismissible Material 3 AlertDialog error message.
+/// One dismissible error dialog message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorDialog {
     pub title: String,
@@ -395,7 +397,7 @@ impl ErrorDialog {
     }
 }
 
-/// Outcome of one frame of the Material 3 error dialog.
+/// Outcome of one frame of the error dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorDialogAction {
     Copy(String),
@@ -438,13 +440,22 @@ fn matches_needle(label: &str, package: &str, needle_lower: &str) -> bool {
 
 /// Filter installed AOSP packages by their display label or package name.
 pub fn filter_aosp_apps<'a>(apps: &'a [String], query: &str) -> Vec<&'a str> {
+    filter_aosp_apps_with_labels(apps, &HashMap::new(), query)
+}
+
+/// Filter installed AOSP packages using cached real labels with the package-tail fallback.
+pub fn filter_aosp_apps_with_labels<'a>(
+    apps: &'a [String],
+    labels: &HashMap<String, String>,
+    query: &str,
+) -> Vec<&'a str> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return apps.iter().map(String::as_str).collect();
     }
     apps.iter()
         .map(String::as_str)
-        .filter(|package| matches_needle(&display_app_label(package), package, &needle))
+        .filter(|package| matches_needle(&app_label_from(labels, package), package, &needle))
         .collect()
 }
 
@@ -468,6 +479,7 @@ pub struct LauncherView {
     pub preflight: Option<PreflightSummary>,
     pub preflight_running: bool,
     pub apps: Vec<String>,
+    pub app_labels: HashMap<String, String>,
     pub apps_error: Option<String>,
     pub apps_loading: bool,
     pub install_path: String,
@@ -504,19 +516,27 @@ pub struct LauncherView {
     pub audio_volume_ready: bool,
     pub audio_volume_error: Option<String>,
     pub phone_tools_dir_input: String,
+    pub phone_tools_dir: Option<PathBuf>,
     pub phone_tools_progress: Option<PhoneToolsProgress>,
     pub phone_tools_error: Option<String>,
     pub image_transfer: Option<ImageTransferProgress>,
     pub channel_error: Option<String>,
     pub image_import_error: Option<String>,
+    pub notice: Option<String>,
     pub error_dialog: Option<ErrorDialog>,
     error_dialog_queue: VecDeque<ErrorDialog>,
     pub app_search_input: String,
     pub phone_app_search_input: String,
-    logs_generation: u64,
-    logs_text: String,
-    logs_rich: Option<Arc<RichText>>,
-    logs_cached_dark: bool,
+    #[expect(
+        dead_code,
+        reason = "the WinUI 3 logs dock adapter lands in the next slice"
+    )]
+    pub(crate) logs_generation: u64,
+    #[expect(
+        dead_code,
+        reason = "the WinUI 3 logs dock adapter lands in the next slice"
+    )]
+    pub(crate) logs_text: String,
 }
 
 impl Default for LauncherView {
@@ -528,6 +548,7 @@ impl Default for LauncherView {
             preflight: None,
             preflight_running: false,
             apps: Vec::new(),
+            app_labels: HashMap::new(),
             apps_error: None,
             apps_loading: false,
             install_path: String::new(),
@@ -564,24 +585,29 @@ impl Default for LauncherView {
             audio_volume_ready: false,
             audio_volume_error: None,
             phone_tools_dir_input: String::new(),
+            phone_tools_dir: None,
             phone_tools_progress: None,
             phone_tools_error: None,
             image_transfer: None,
             channel_error: None,
             image_import_error: None,
+            notice: None,
             error_dialog: None,
             error_dialog_queue: VecDeque::new(),
             app_search_input: String::new(),
             phone_app_search_input: String::new(),
             logs_generation: 0,
             logs_text: String::new(),
-            logs_rich: None,
-            logs_cached_dark: false,
         }
     }
 }
 
 impl LauncherView {
+    /// Cached real label for one AOSP package, falling back to the package-tail heuristic.
+    pub fn app_label(&self, package: &str) -> String {
+        app_label_from(&self.app_labels, package)
+    }
+
     /// Whether the cached adb probe is ready for live My Phone operations.
     pub fn adb_ready(&self) -> bool {
         matches!(self.adb_status.as_ref(), Some(ToolStatus::Ready { .. }))
@@ -615,7 +641,7 @@ impl LauncherView {
         matches!(self.scrcpy_status.as_ref(), Some(ToolStatus::Ready { .. }))
     }
 
-    /// Open a dismissible Material 3 error dialog for an action failure.
+    /// Open a dismissible error dialog for an action failure.
     pub fn open_error_dialog(&mut self, title: impl Into<String>, message: impl Into<String>) {
         let dialog = ErrorDialog::new(title, message);
         if self.error_dialog.as_ref() == Some(&dialog) || self.error_dialog_queue.contains(&dialog)
@@ -644,6 +670,11 @@ impl LauncherView {
         self.error_dialog = self.error_dialog_queue.pop_front();
     }
 
+    /// Clear the dismissible success notice.
+    pub fn dismiss_notice(&mut self) {
+        self.notice = None;
+    }
+
     /// Dismiss the error dialog when Escape is pressed; returns whether it closed.
     pub fn handle_error_dialog_escape(&mut self, escape_pressed: bool) -> bool {
         if escape_pressed && self.error_dialog.is_some() {
@@ -655,175 +686,15 @@ impl LauncherView {
     }
 }
 
-/// Draw the centered Material 3 AlertDialog over a subtle scrim and return any action.
-pub fn error_dialog(ctx: &egui::Context, view: &mut LauncherView) -> Option<ErrorDialogAction> {
-    view.error_dialog.as_ref()?;
-    let spring_id = egui::Id::new("serapis_error_dialog_spring");
-    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        theme::forget_spring(ctx, spring_id);
-        return Some(ErrorDialogAction::Dismiss);
-    }
-    let dialog = view.error_dialog.as_ref()?;
-    let dark = view.dark;
-    let roles = theme::roles(dark);
-    let screen = ctx.screen_rect();
-    let open_t = theme::animate_spring_with_initial(
-        ctx,
-        spring_id,
-        true,
-        theme::MOTION_SPATIAL_DEFAULT,
-        0.0,
-    )
-    .clamp(0.0, 1.0);
-    let alpha = (0.45 * open_t * 255.0).round().clamp(0.0, 255.0) as u8;
-    egui::Area::new(egui::Id::new("serapis_error_dialog_scrim"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter().rect_filled(
-                rect,
-                egui::CornerRadius::ZERO,
-                egui::Color32::from_rgba_unmultiplied(0, 0, 0, alpha),
-            );
-        });
-    let width = (screen.width() * 0.9).clamp(280.0, 480.0);
-    let offset = egui::Vec2::new(0.0, (1.0 - open_t) * 12.0);
-    let mut action = None;
-    egui::Area::new(egui::Id::new("serapis_error_dialog"))
-        .order(egui::Order::Tooltip)
-        .anchor(egui::Align2::CENTER_CENTER, offset)
-        .show(ctx, |ui| {
-            egui::Frame::NONE
-                .fill(roles.surface_container_high)
-                .corner_radius(theme::corner(theme::CORNER_EXTRA_LARGE))
-                .stroke(egui::Stroke::new(1.0_f32, roles.outline_variant))
-                .inner_margin(egui::Margin::same(24))
-                .show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.label(
-                        RichText::new(&dialog.title)
-                            .font(theme::font_title_lg())
-                            .color(roles.on_surface),
-                    );
-                    egui::ScrollArea::vertical()
-                        .max_height(220.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&dialog.message)
-                                        .font(theme::font_body_md())
-                                        .color(roles.on_surface_variant),
-                                )
-                                .selectable(true)
-                                .wrap(),
-                            );
-                        });
-                    ui.add_space(8.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if ui_components::ActionButton::primary("OK")
-                            .height(34.0)
-                            .padding_x(16.0)
-                            .show(ui, true, dark, roles)
-                        {
-                            action = Some(ErrorDialogAction::Dismiss);
-                        }
-                        if ui_components::ActionButton::tonal("Copy")
-                            .height(34.0)
-                            .padding_x(14.0)
-                            .show(ui, true, dark, roles)
-                        {
-                            action = Some(ErrorDialogAction::Copy(dialog.copy_text()));
-                        }
-                    });
-                });
-        });
-    if matches!(action, Some(ErrorDialogAction::Dismiss)) {
-        theme::forget_spring(ctx, spring_id);
-    }
-    action
-}
-
-/// Draw the top navigation bar: pill tabs plus theme button, or the setup version chip.
-pub fn top_navigation(ui: &mut Ui, view: &mut LauncherView) -> Vec<LauncherIntent> {
-    let roles = theme::roles(view.dark);
-    let dark = view.dark;
-    let mut intents = Vec::new();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        if view.setup_active {
-            let version = format!("v{}", env!("CARGO_PKG_VERSION"));
-            ui_components::chip(
-                ui,
-                &version,
-                roles.surface_container_high,
-                roles.on_surface_variant,
-            );
-        } else {
-            let labels = [LauncherTab::Home.label(), LauncherTab::Settings.label()];
-            let selected = match view.tab {
-                LauncherTab::Home => 0,
-                LauncherTab::Settings => 1,
-            };
-            if let Some(index) = ui_components::pill_tabs(ui, &labels, selected, dark, roles) {
-                view.tab = if index == 0 {
-                    LauncherTab::Home
-                } else {
-                    LauncherTab::Settings
-                };
-                view.image_confirm = false;
-            }
-        }
-        if ui_components::icon_button(ui, Icon::Contrast, "Toggle theme", dark, roles) {
-            intents.push(LauncherIntent::ToggleTheme);
-        }
-    });
-    intents
-}
-
-/// Draw the launcher panel and return the requested actions without performing I/O.
-pub fn show(ui: &mut Ui, view: &mut LauncherView) -> Vec<LauncherIntent> {
-    let roles = theme::roles(view.dark);
-    let mut availability = action_availability(view.phase, view.pid.is_some(), &view.busy);
-    if view.image_check_running {
-        availability.start = false;
-    }
-    let mut intents = Vec::new();
-
-    if view.setup_active {
-        setup::setup_view(ui, view, roles, &mut intents);
-        return intents;
-    }
-
-    match view.tab {
-        LauncherTab::Home => {
-            if view.mode == LauncherMode::MyPhone {
-                home::phone_home_view(ui, view, roles, availability, &mut intents);
-            } else {
-                home::aosp_home_view(ui, view, roles, availability, &mut intents);
-            }
-        }
-        LauncherTab::Settings => {
-            settings::settings_view(ui, view, roles, availability, &mut intents);
-        }
-    }
-
-    intents
-}
-
-/// Width below which two-column launcher layouts stack into one column.
-pub(super) const STACK_BREAKPOINT: f32 = 760.0;
-
-pub(super) fn split_widths(ui: &Ui, left_fraction: f32) -> (f32, f32, f32) {
-    let gap = theme::SPACE[2];
-    let total = ui.available_width();
-    let usable = (total - gap).max(0.0);
-    let left = (usable * left_fraction).floor();
-    let right = (usable - left).max(0.0);
-    (left, gap, right)
+/// Cached real app label, or the package-tail heuristic when the cache has none.
+pub fn app_label_from(labels: &HashMap<String, String>, package: &str) -> String {
+    labels
+        .get(package)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| display_app_label(package))
 }
 
 pub fn display_app_label(package: &str) -> String {
@@ -837,97 +708,4 @@ pub fn display_app_label(package: &str) -> String {
         }
         None => package.to_owned(),
     }
-}
-
-/// Draw the compact bottom Logs dock bar and, only when expanded, Copy/Clear and the log text.
-pub fn logs_dock(ui: &mut Ui, view: &mut LauncherView) -> Vec<LauncherIntent> {
-    let roles = theme::roles(view.dark);
-    let dark = view.dark;
-    let mut intents = Vec::new();
-    if view.show_logs {
-        if let Some((generation, text)) =
-            crate::log_buffer::snapshot_if_changed(view.logs_generation)
-        {
-            view.logs_generation = generation;
-            view.logs_text = text;
-            view.logs_rich = None;
-        }
-        if view.logs_cached_dark != view.dark {
-            view.logs_cached_dark = view.dark;
-            view.logs_rich = None;
-        }
-    }
-    let has_logs = !view.logs_text.is_empty();
-    let expanded = view.show_logs;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(
-            RichText::new("Logs")
-                .font(theme::font_title_md())
-                .color(roles.on_surface),
-        );
-        let toggle_label = if expanded { "Hide" } else { "Show" };
-        if ActionButton::tonal(toggle_label)
-            .height(28.0)
-            .padding_x(12.0)
-            .font(theme::font_label_md())
-            .show(ui, true, dark, roles)
-        {
-            view.show_logs = !view.show_logs;
-        }
-        if expanded {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if ActionButton::tonal("Clear")
-                    .height(28.0)
-                    .padding_x(12.0)
-                    .show(ui, has_logs, dark, roles)
-                {
-                    intents.push(LauncherIntent::ClearLogs);
-                }
-                if ActionButton::tonal("Copy")
-                    .height(28.0)
-                    .padding_x(12.0)
-                    .show(ui, has_logs, dark, roles)
-                {
-                    intents.push(LauncherIntent::CopyLogs);
-                }
-            });
-        }
-    });
-    if !expanded {
-        return intents;
-    }
-    ui.add_space(theme::SPACE[1]);
-    if !has_logs {
-        ui.label(
-            RichText::new("No logs yet")
-                .font(theme::font_body_md())
-                .color(roles.on_surface_variant),
-        );
-        return intents;
-    }
-    if view.logs_rich.is_none() {
-        view.logs_rich = Some(Arc::new(
-            RichText::new(view.logs_text.clone())
-                .font(theme::font_mono_sm())
-                .color(roles.on_surface),
-        ));
-    }
-    if let Some(logs) = view.logs_rich.clone() {
-        egui::Frame::NONE
-            .fill(roles.surface_container_lowest)
-            .corner_radius(theme::corner(theme::CORNER_MEDIUM))
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        ui.add(egui::Label::new(logs).selectable(true).wrap());
-                    });
-            });
-    }
-    intents
 }

@@ -30,13 +30,16 @@ const PACKAGE_DOCS: [&str; 4] = [
     "uninstall.md",
 ];
 
-const PACKAGE_TOP_LEVEL_FILES: [&str; 12] = [
+const PACKAGE_TOP_LEVEL_FILES: [&str; 15] = [
     "serapis.exe",
     "serapis-supervisor.exe",
     "serapis-shell.exe",
     "crosvm.exe",
     "libslirp-0.dll",
     "r8Brain.dll",
+    "Microsoft.WindowsAppRuntime.dll",
+    "Microsoft.ui.xaml.dll",
+    "Microsoft.Web.WebView2.Core.dll",
     "launcher.ps1",
     "preflight-windows.ps1",
     "README.txt",
@@ -44,6 +47,98 @@ const PACKAGE_TOP_LEVEL_FILES: [&str; 12] = [
     "NOTICE",
     "ATTRIBUTION.md",
 ];
+
+/// Cargo profile directories that are never part of the Windows App SDK runtime payload.
+const CARGO_PROFILE_DIRS: [&str; 5] = ["build", "deps", "examples", "incremental", "doc"];
+
+/// DLLs staged explicitly from the crosvm directory instead of taken from the release dir.
+const EXPLICIT_RUNTIME_DLLS: [&str; 2] = ["libslirp-0.dll", "r8Brain.dll"];
+
+/// True for release-root files staged by `windows-reactor-setup`: runtime DLLs and PRI files,
+/// excluding the crosvm DLLs that `stage_release` copies explicitly.
+fn is_windows_runtime_file(name: &str) -> bool {
+    let has_runtime_extension = name.rsplit_once('.').is_some_and(|(_, extension)| {
+        extension.eq_ignore_ascii_case("dll") || extension.eq_ignore_ascii_case("pri")
+    });
+    has_runtime_extension
+        && !EXPLICIT_RUNTIME_DLLS
+            .iter()
+            .any(|dll| dll.eq_ignore_ascii_case(name))
+}
+
+/// True for release-root directories staged by `windows-reactor-setup`: `Microsoft.UI.Xaml`
+/// resources and per-locale `.mui` resource directories. Cargo directories are excluded.
+fn is_windows_runtime_dir(name: &str) -> bool {
+    if CARGO_PROFILE_DIRS
+        .iter()
+        .any(|dir| dir.eq_ignore_ascii_case(name))
+    {
+        return false;
+    }
+    if name.eq_ignore_ascii_case("Microsoft.UI.Xaml") {
+        return true;
+    }
+    let mut parts = name.split('-');
+    let Some(language) = parts.next() else {
+        return false;
+    };
+    if !(2..=3).contains(&language.len())
+        || !language
+            .chars()
+            .all(|character| character.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    let tags: Vec<&str> = parts.collect();
+    !tags.is_empty()
+        && tags.iter().all(|part| {
+            (2..=8).contains(&part.len())
+                && part
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+        })
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let target = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if entry.file_type()?.is_file() {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies the self-contained Windows App SDK runtime staged beside `serapis-shell.exe` into the
+/// shared stage: runtime DLL/PRI files at the release root and the UI/locale resource directories.
+fn copy_windows_runtime(release: &Path, stage: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(release)
+        .map_err(|error| std::format!("cannot list {}: {error}", release.display()))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| std::format!("cannot read {}: {error}", release.display()))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|error| std::format!("cannot inspect {}: {error}", path.display()))?;
+        if file_type.is_file() && is_windows_runtime_file(name) {
+            fs::copy(&path, stage.join(name))
+                .map_err(|error| std::format!("cannot copy {}: {error}", path.display()))?;
+        } else if file_type.is_dir() && is_windows_runtime_dir(name) {
+            copy_tree(&path, &stage.join(name))
+                .map_err(|error| std::format!("cannot copy {}: {error}", path.display()))?;
+        }
+    }
+    Ok(())
+}
 
 fn required_package_files() -> Vec<String> {
     let mut files: Vec<String> = PACKAGE_TOP_LEVEL_FILES
@@ -291,6 +386,10 @@ fn stage_release(root: &Path, version: &str, name: &str) -> Result<PathBuf, Stri
     fs::copy(root.join("ATTRIBUTION.md"), stage.join("ATTRIBUTION.md"))
         .map_err(|error| std::format!("cannot copy ATTRIBUTION.md: {error}"))?;
 
+    // The self-contained Windows App SDK runtime staged beside serapis-shell.exe by
+    // windows-reactor-setup; the shell cannot start without it.
+    copy_windows_runtime(&release, &stage)?;
+
     // crosvm loads these two libraries from its own directory; without them Windows fails it with
     // STATUS_DLL_NOT_FOUND before it prints anything. Copy them, then prove the packaged crosvm
     // starts, so a missing library cannot ship unnoticed.
@@ -322,7 +421,8 @@ fn stage_release(root: &Path, version: &str, name: &str) -> Result<PathBuf, Stri
 
     let readme = std::format!(
         "Serapis {version} (Windows x64, unsigned)\n\n\
-This is an early alpha. Run launcher.ps1 (or serapis-shell.exe) to open the GUI launcher, then use Start Serapis.\n\
+This is an early alpha. The installer offers two setup choices: AOSP (recommended) or ADB-scrcpy.\n\
+The shell runs in the tray on sign-in and opens the launcher window from the tray icon; the portable zip runs launcher.ps1 or serapis-shell.exe.\n\
 The launcher also collects diagnostics, opens the data folder, lists apps, and installs APKs; per-app windows are hosted by the shell.\n\
 The guest image is provided separately: `serapis init --channel <url>` (or --vendor <image-dir>).\n\
 No Play Services, no ARM, no Widevine; Windows audio is playback-only with a launcher host volume control (microphone/capture and device picker are not implemented); see docs/limitations.md and docs/quickstart.md.\n"
@@ -457,14 +557,13 @@ fn find_makensis() -> Result<PathBuf, String> {
             path.display()
         ));
     }
-    if let Ok(output) = Command::new("makensis").arg("/VERSION").output() {
-        if output.status.success()
-            && String::from_utf8_lossy(&output.stdout)
-                .trim()
-                .starts_with('v')
-        {
-            return Ok(PathBuf::from("makensis"));
-        }
+    if let Ok(output) = Command::new("makensis").arg("/VERSION").output()
+        && output.status.success()
+        && String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .starts_with('v')
+    {
+        return Ok(PathBuf::from("makensis"));
     }
     for variable in ["ProgramFiles(x86)", "ProgramFiles"] {
         if let Some(base) = env::var_os(variable) {
@@ -583,8 +682,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        collect_files, installer_command_spec, installer_output_name, installer_script,
-        missing_package_files, required_package_files,
+        collect_files, copy_windows_runtime, installer_command_spec, installer_output_name,
+        installer_script, is_windows_runtime_dir, is_windows_runtime_file, missing_package_files,
+        required_package_files,
     };
 
     struct TempStage(PathBuf);
@@ -605,6 +705,9 @@ mod tests {
             "crosvm.exe",
             "libslirp-0.dll",
             "r8Brain.dll",
+            "Microsoft.WindowsAppRuntime.dll",
+            "Microsoft.ui.xaml.dll",
+            "Microsoft.Web.WebView2.Core.dll",
             "launcher.ps1",
             "preflight-windows.ps1",
             "README.txt",
@@ -660,6 +763,149 @@ mod tests {
             missing_package_files(&stage.0),
             vec!["serapis-shell.exe".to_owned()]
         );
+    }
+
+    #[test]
+    fn the_windows_runtime_filter_selects_only_the_app_sdk_payload() {
+        for name in [
+            "Microsoft.WindowsAppRuntime.dll",
+            "Microsoft.ui.xaml.dll",
+            "Microsoft.Web.WebView2.Core.dll",
+            "DWriteCore.dll",
+            "Microsoft.UI.pri",
+            "resources.pri",
+        ] {
+            assert!(is_windows_runtime_file(name), "{name} must be packaged");
+        }
+        for name in [
+            "libslirp-0.dll",
+            "r8Brain.dll",
+            "serapis-shell.exe",
+            "serapis-shell.d",
+            "serapis.pdb",
+            "libserapis_shell.rlib",
+            ".windows-reactor-setup.lock",
+        ] {
+            assert!(!is_windows_runtime_file(name), "{name} must be excluded");
+        }
+        for name in [
+            "Microsoft.UI.Xaml",
+            "en-us",
+            "zh-CN",
+            "ca-Es-VALENCIA",
+            "sr-Cyrl-RS",
+            "fil-PH",
+            "az-Latn-AZ",
+        ] {
+            assert!(is_windows_runtime_dir(name), "{name} must be packaged");
+        }
+        for name in [
+            "build",
+            "deps",
+            "examples",
+            "incremental",
+            "doc",
+            ".fingerprint",
+            "Assets",
+            "serapis-shell.exe",
+        ] {
+            assert!(!is_windows_runtime_dir(name), "{name} must be excluded");
+        }
+    }
+
+    fn temp_stage(label: &str) -> TempStage {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        TempStage(std::env::temp_dir().join(std::format!(
+            "serapis-xtask-{label}-{}-{unique}",
+            std::process::id()
+        )))
+    }
+
+    fn write_file(path: &std::path::Path, contents: &[u8]) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn copy_windows_runtime_packages_the_payload_and_skips_cargo_artifacts() {
+        let release = temp_stage("release");
+        let stage = temp_stage("stage");
+        fs::create_dir_all(&stage.0).unwrap();
+        for file in [
+            "Microsoft.WindowsAppRuntime.dll",
+            "Microsoft.ui.xaml.dll",
+            "Microsoft.Web.WebView2.Core.dll",
+            "Microsoft.UI.pri",
+            "resources.pri",
+            "libslirp-0.dll",
+            "r8Brain.dll",
+            "serapis-shell.exe",
+            "serapis-shell.d",
+            "serapis.pdb",
+            "libserapis_shell.rlib",
+            ".windows-reactor-setup.lock",
+        ] {
+            write_file(&release.0.join(file), file.as_bytes());
+        }
+        write_file(&release.0.join("Microsoft.UI.Xaml/Assets/map.html"), b"ui");
+        write_file(
+            &release.0.join("en-us/Microsoft.ui.xaml.dll.mui"),
+            b"locale",
+        );
+        write_file(&release.0.join("ca-Es-VALENCIA/resource.mui"), b"locale");
+        for dir in [
+            "build",
+            "deps",
+            "examples",
+            "incremental",
+            "doc",
+            ".fingerprint",
+        ] {
+            write_file(&release.0.join(dir).join("stray.dll"), b"cargo");
+        }
+
+        copy_windows_runtime(&release.0, &stage.0).unwrap();
+
+        let mut packaged = Vec::new();
+        collect_files(&stage.0, "", &mut packaged).unwrap();
+        packaged.sort();
+        assert_eq!(
+            packaged,
+            vec![
+                "Microsoft.UI.Xaml/Assets/map.html".to_owned(),
+                "Microsoft.UI.pri".to_owned(),
+                "Microsoft.Web.WebView2.Core.dll".to_owned(),
+                "Microsoft.WindowsAppRuntime.dll".to_owned(),
+                "Microsoft.ui.xaml.dll".to_owned(),
+                "ca-Es-VALENCIA/resource.mui".to_owned(),
+                "en-us/Microsoft.ui.xaml.dll.mui".to_owned(),
+                "resources.pri".to_owned(),
+            ]
+        );
+        for excluded in [
+            "libslirp-0.dll",
+            "r8Brain.dll",
+            "serapis-shell.exe",
+            "serapis-shell.d",
+            "serapis.pdb",
+        ] {
+            assert!(!stage.0.join(excluded).exists(), "{excluded} leaked");
+        }
+        for dir in [
+            "build",
+            "deps",
+            "examples",
+            "incremental",
+            "doc",
+            ".fingerprint",
+        ] {
+            assert!(!stage.0.join(dir).exists(), "{dir} leaked");
+        }
     }
 
     fn read_serapis_nsi() -> String {
@@ -785,7 +1031,7 @@ mod tests {
             assert!(script.contains(required), "missing {required:?}");
         }
         let section = script
-            .find("Section /o \"Associate .apk files with Serapis (optional)\" SEC_APK")
+            .find("Section \"Associate .apk files with Serapis\" SEC_APK")
             .unwrap();
         let on_init = script.find("Function .onInit").unwrap();
         assert!(
@@ -836,43 +1082,97 @@ mod tests {
     }
 
     #[test]
-    fn the_installer_uses_three_branded_pages_and_launches_setup_only_interactively() {
+    fn the_installer_uses_branded_pages_asks_for_the_setup_mode_and_launches_it_interactively() {
         let script = read_serapis_nsi();
         for required in [
             "MUI_ICON \"${REPO_ROOT}\\assets\\brand\\serapis.ico\"",
             "MUI_UNICON \"${REPO_ROOT}\\assets\\brand\\serapis.ico\"",
             "MUI_PAGE_WELCOME",
+            "Page custom SetupPage SetupPageLeave",
             "MUI_PAGE_INSTFILES",
             "MUI_PAGE_FINISH",
             "MUI_FINISHPAGE_RUN_FUNCTION LaunchSerapisSetup",
+            "AOSP (recommended)",
+            "ADB-scrcpy",
+            "StrCpy $SetupMode \"custom_aosp\"",
+            "StrCpy $SetupMode \"my_phone\"",
+            "${NSD_Check} $SetupModeAosp",
         ] {
             assert!(script.contains(required), "missing {required:?}");
         }
+        let welcome = script.find("MUI_PAGE_WELCOME").unwrap();
+        let setup_page = script.find("Page custom SetupPage SetupPageLeave").unwrap();
+        let instfiles = script.find("MUI_PAGE_INSTFILES").unwrap();
+        assert!(
+            welcome < setup_page && setup_page < instfiles,
+            "the setup page must sit between Welcome and InstFiles"
+        );
         assert!(
             script.contains(
-                "${IfNot} ${Silent}\n    Exec '\"$INSTDIR\\serapis-shell.exe\" --setup'\n  ${EndIf}"
+                "${IfNot} ${Silent}\n    Exec '\"$INSTDIR\\serapis-shell.exe\" --setup --setup-mode $SetupMode'\n  ${EndIf}"
             ),
-            "setup launch must stay guarded by the silent check"
+            "setup launch must pass the selected mode and stay guarded by the silent check"
         );
         assert!(!script.contains("MUI_PAGE_COMPONENTS"));
     }
 
     #[test]
-    fn the_apk_association_is_opt_in_hkcu_only_and_does_not_overwrite() {
+    fn the_installer_writes_the_setup_mode_and_tray_autostart_per_user() {
         let script = read_serapis_nsi();
         assert!(
-            script.contains("Section /o "),
-            "the .apk association section must be optional and unchecked by default"
+            script.contains("WriteRegStr HKCU \"Software\\Serapis\" \"SetupMode\" \"$SetupMode\"")
         );
+        assert!(script.contains(
+            "WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\" \"Serapis\" '\"$INSTDIR\\serapis-shell.exe\" --tray'"
+        ));
+        assert!(script.contains(
+            "DeleteRegValue HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\" \"Serapis\""
+        ));
+        let uninstall_start = script.find("Section \"Uninstall\"").unwrap();
+        let uninstall_section = &script[uninstall_start..];
+        assert!(
+            uninstall_section.contains(
+                "DeleteRegValue HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\" \"Serapis\""
+            ),
+            "uninstall must remove only the Serapis tray autostart value"
+        );
+        assert!(
+            !uninstall_section.contains(
+                "DeleteRegKey HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\""
+            ),
+            "uninstall must not remove the whole Run key"
+        );
+    }
+
+    #[test]
+    fn the_apk_association_is_automatic_for_clean_installs_and_hkcu_only() {
+        let script = read_serapis_nsi();
+        assert!(
+            !script.contains("Section /o "),
+            "the .apk association section must not be optional"
+        );
+        assert!(script.contains("Section \"Associate .apk files with Serapis\" SEC_APK"));
+        assert!(!script.contains("Associate .apk files?"));
+        assert!(!script.contains("SectionSetFlags ${SEC_APK} ${SF_SELECTED}"));
         assert!(script.contains("HKCU \"Software\\Classes\\.apk\""));
         assert!(script.contains("HKCU \"Software\\Classes\\Serapis.APK\\shell\\open\\command\""));
         assert!(script.contains("--install-apk \"%1\""));
         assert!(script.contains("ReadRegStr $0 HKCR \".apk\""));
-        assert!(script.contains("Associate .apk files?"));
-        assert!(script.contains("SectionSetFlags ${SEC_APK} ${SF_SELECTED}"));
+        assert!(script.contains("ReadRegStr $0 HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.apk\\UserChoice\" \"ProgId\""));
+        assert!(script.contains("StrCmp $0 \"Serapis.APK\" check_user_choice"));
+        assert!(script.contains("StrCmp $0 \"Serapis.APK\" register_apk"));
         assert!(script.contains("Leaving it unchanged") || script.contains("leaving it unchanged"));
-        assert!(script.contains("DeleteRegValue HKCU \"Software\\Classes\\.apk\" \"\""));
-        assert!(script.contains("DeleteRegKey HKCU \"Software\\Classes\\Serapis.APK\""));
+        let uninstall_start = script.find("Section \"Uninstall\"").unwrap();
+        let uninstall_section = &script[uninstall_start..];
+        assert!(uninstall_section.contains("ReadRegStr $0 HKCU \"Software\\Classes\\.apk\" \"\""));
+        assert!(uninstall_section.contains("${If} $0 == \"Serapis.APK\""));
+        assert!(uninstall_section.contains("DeleteRegValue HKCU \"Software\\Classes\\.apk\" \"\""));
+        assert!(uninstall_section.contains("DeleteRegKey HKCU \"Software\\Classes\\Serapis.APK\""));
+        assert!(
+            uninstall_section
+                .contains("${EndIf}\n  DeleteRegKey HKCU \"Software\\Classes\\Serapis.APK\""),
+            "uninstall must remove the .apk default only inside the Serapis-owned guard"
+        );
         for deferred in [".apks", ".apkm", ".xapk"] {
             assert!(
                 !script.contains(deferred),

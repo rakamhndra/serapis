@@ -27,6 +27,7 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::io;
+use std::sync::{Mutex, OnceLock};
 
 /// A Win32 `HWND`. Opaque: this module never dereferences it.
 pub type Handle = *mut c_void;
@@ -76,8 +77,51 @@ const GA_PARENT: u32 = 1;
 const GW_HWNDPREV: u32 = 3;
 /// `SW_HIDE`: hide the window without destroying it.
 const SW_HIDE: i32 = 0;
-/// `SW_SHOWNA`: show the window without changing foreground activation.
-const SW_SHOWNA: i32 = 8;
+/// `SW_SHOW`: show the window and activate it.
+const SW_SHOW: i32 = 5;
+/// `SW_SHOWNOACTIVATE`: show or restore the window without changing foreground activation.
+const SW_SHOWNOACTIVATE: i32 = 4;
+/// `WS_OVERLAPPEDWINDOW`: caption, sizing border, system menu, minimize and maximize buttons.
+const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+/// `CW_USEDEFAULT`: let Windows pick the initial position.
+const CW_USEDEFAULT: i32 = i32::MIN;
+/// `WM_CLOSE`: the user asked to close the window.
+const WM_CLOSE: Uint = 0x0010;
+/// `WM_SIZE`: the window changed size or minimized state.
+const WM_SIZE: Uint = 0x0005;
+/// `WM_MOUSEMOVE`: pointer moved while a button state is described by `wParam`.
+const WM_MOUSEMOVE: Uint = 0x0200;
+/// `WM_LBUTTONDOWN`: left mouse button pressed.
+const WM_LBUTTONDOWN: Uint = 0x0201;
+/// `WM_LBUTTONUP`: left mouse button released.
+const WM_LBUTTONUP: Uint = 0x0202;
+/// `MK_LBUTTON`: the left mouse button is held during a mouse move.
+const MK_LBUTTON: usize = 0x0001;
+/// Number of intermediate mouse-move messages in one unlock swipe.
+const SWIPE_STEPS: i32 = 12;
+/// Delay between swipe move messages so the guest sees distinct touch samples.
+const SWIPE_STEP_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
+/// `SIZE_MINIMIZED`: `WM_SIZE` reports a minimized window.
+const SIZE_MINIMIZED: usize = 0;
+/// `WM_SYSCOMMAND`: a system menu or caption command was chosen.
+const WM_SYSCOMMAND: Uint = 0x0112;
+/// `SC_MINIMIZE`: the caption minimize command.
+const SC_MINIMIZE: usize = 0xF020;
+/// Low bits of `WM_SYSCOMMAND`'s `wParam` that carry the command id.
+const SC_COMMAND_MASK: usize = 0xFFF0;
+/// `WM_GETMINMAXINFO`: the system asks for the window's sizing constraints.
+const WM_GETMINMAXINFO: Uint = 0x0024;
+/// `WM_NCDESTROY`: the window has been destroyed and the guard can be removed.
+const WM_NCDESTROY: Uint = 0x0082;
+/// `GWLP_WNDPROC`: the window procedure slot.
+const GWLP_WNDPROC: i32 = -4;
+/// The system arrow cursor resource id.
+const IDC_ARROW: usize = 32512;
+/// `COLOR_WINDOW` background brush index.
+const COLOR_WINDOW: usize = 5;
+const TASK_WINDOW_CLASS_NAME: &str = "SerapisTaskWindow";
+const TASK_WINDOW_MIN_WIDTH: i32 = 320;
+const TASK_WINDOW_MIN_HEIGHT: i32 = 480;
 
 /// A point in physical pixels.
 #[repr(C)]
@@ -99,6 +143,31 @@ struct NativeRect {
     bottom: i32,
 }
 
+#[repr(C)]
+struct WndClassExW {
+    size: Uint,
+    style: Uint,
+    wnd_proc: unsafe extern "system" fn(Handle, Uint, usize, isize) -> isize,
+    class_extra: i32,
+    window_extra: i32,
+    instance: Handle,
+    icon: Handle,
+    cursor: Handle,
+    background: Handle,
+    menu_name: *const u16,
+    class_name: *const u16,
+    small_icon: Handle,
+}
+
+#[repr(C)]
+struct MinMaxInfo {
+    _reserved: Point,
+    _max_size: Point,
+    _max_position: Point,
+    min_track_size: Point,
+    _max_track_size: Point,
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn EnumWindows(callback: extern "system" fn(Handle, Lparam) -> Bool, lparam: Lparam) -> Bool;
@@ -106,6 +175,7 @@ unsafe extern "system" {
     fn IsWindow(window: Handle) -> Bool;
     fn IsWindowVisible(window: Handle) -> Bool;
     fn GetWindowTextW(window: Handle, text: *mut u16, max_count: i32) -> i32;
+    fn SetWindowTextW(window: Handle, text: *const u16) -> Bool;
     fn GetClassNameW(window: Handle, class_name: *mut u16, max_count: i32) -> i32;
     fn GetWindowRect(window: Handle, rect: *mut NativeRect) -> Bool;
     fn GetClientRect(window: Handle, rect: *mut NativeRect) -> Bool;
@@ -118,6 +188,15 @@ unsafe extern "system" {
     fn GetWindow(window: Handle, command: Uint) -> Handle;
     fn GetWindowLongW(window: Handle, index: i32) -> Long;
     fn SetWindowLongW(window: Handle, index: i32, value: Long) -> Long;
+    fn GetWindowLongPtrW(window: Handle, index: i32) -> isize;
+    fn SetWindowLongPtrW(window: Handle, index: i32, value: isize) -> isize;
+    fn CallWindowProcW(
+        previous: isize,
+        window: Handle,
+        message: Uint,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
     fn SetWindowPos(
         window: Handle,
         insert_after: Handle,
@@ -127,11 +206,34 @@ unsafe extern "system" {
         height: i32,
         flags: Uint,
     ) -> Bool;
+    fn PostMessageW(window: Handle, message: Uint, wparam: usize, lparam: isize) -> Bool;
     fn GetDpiForWindow(window: Handle) -> Uint;
     fn ClientToScreen(window: Handle, point: *mut Point) -> Bool;
     fn AttachThreadInput(attach: Dword, attach_to: Dword, do_attach: Bool) -> Bool;
     fn SetFocus(window: Handle) -> Handle;
     fn ShowWindow(window: Handle, command: i32) -> Bool;
+    fn ShowWindowAsync(window: Handle, command: i32) -> Bool;
+    fn RegisterClassExW(class: *const WndClassExW) -> u16;
+    fn CreateWindowExW(
+        ex_style: Dword,
+        class_name: *const u16,
+        window_name: *const u16,
+        style: Dword,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        parent: Handle,
+        menu: Handle,
+        instance: Handle,
+        param: *mut c_void,
+    ) -> Handle;
+    fn DestroyWindow(window: Handle) -> Bool;
+    fn DefWindowProcW(window: Handle, message: Uint, wparam: usize, lparam: isize) -> isize;
+    fn UpdateWindow(window: Handle) -> Bool;
+    fn AdjustWindowRectEx(rect: *mut NativeRect, style: Dword, menu: Bool, ex_style: Dword)
+    -> Bool;
+    fn LoadCursorW(instance: Handle, name: *const u16) -> Handle;
 }
 
 #[link(name = "kernel32")]
@@ -139,6 +241,7 @@ unsafe extern "system" {
     fn GetLastError() -> Dword;
     fn SetLastError(error: Dword);
     fn GetCurrentThreadId() -> Dword;
+    fn GetModuleHandleW(module_name: *const u16) -> Handle;
 }
 
 /// A window rectangle in physical pixels.
@@ -244,7 +347,7 @@ pub fn hide_window(handle: isize) -> io::Result<()> {
     Ok(())
 }
 
-/// Shows a live window without changing foreground activation.
+/// Shows a live window, restoring it if minimized, without changing foreground activation.
 ///
 /// `ShowWindow` returns the previous visibility state rather than a success code, so this checks
 /// the handle names a live window first and treats the visibility change itself as infallible.
@@ -253,9 +356,31 @@ pub fn show_window(handle: isize) -> io::Result<()> {
     // SAFETY: `handle` passed `IsWindow` just above, and `ShowWindow` only changes its visibility
     // state; it does not dereference or retain the Rust-side token.
     unsafe {
-        ShowWindow(handle as Handle, SW_SHOWNA);
+        ShowWindow(handle as Handle, SW_SHOWNOACTIVATE);
     }
     Ok(())
+}
+
+/// Hides every top-level `CROSVM` window on this desktop with a non-blocking show request.
+///
+/// Returns the number of windows for which `ShowWindowAsync` accepted the hide request; windows
+/// that vanish mid-enumeration are skipped. `EnumWindows` never enumerates child windows, so an
+/// attached scanout is left alone until its host calls [`show_window`].
+pub fn hide_guest_windows() -> io::Result<usize> {
+    let windows = windows_with_class_prefix("CROSVM")?;
+    Ok(windows
+        .iter()
+        .filter(|window| hide_guest_window(window.handle))
+        .count())
+}
+
+fn hide_guest_window(handle: isize) -> bool {
+    if !is_window(handle) {
+        return false;
+    }
+    // SAFETY: `handle` names a live top-level window; `ShowWindowAsync` only posts a visibility
+    // change to the owning thread's queue and returns zero when the window is gone or invalid.
+    unsafe { ShowWindowAsync(handle as Handle, SW_HIDE) != 0 }
 }
 
 /// The current parent of `handle`, or `None` when it sits on the desktop.
@@ -475,27 +600,32 @@ pub fn pick_main_window(windows: &[WindowInfo]) -> Option<&WindowInfo> {
         .max_by_key(|window| window.rect.area())
 }
 
-/// Orders the visible crosvm windows by distinct client area, largest scanout first.
+/// Orders the top-level crosvm scanout windows by distinct client area, largest first.
+///
+/// Hidden windows are included while they still have a client area above one pixel, because the
+/// shell hides every scanout at boot and attaches them on demand. crosvm also creates hidden 1x1
+/// placeholder `CROSVM_1` windows; they are ignored so they do not collide with a real scanout.
+/// `EnumWindows` never reports child windows, so an attached scanout is excluded even though its
+/// class still starts with `CROSVM`.
 pub fn guest_windows_by_area(windows: &[WindowInfo]) -> io::Result<Vec<isize>> {
-    let mut visible: Vec<&WindowInfo> = windows
+    let mut scanouts: Vec<&WindowInfo> = windows
         .iter()
         .filter(|window| {
-            window.visible
-                && window.client_width > 0
-                && window.client_height > 0
+            window.client_width > 1
+                && window.client_height > 1
                 && window.class_name.starts_with("CROSVM")
         })
         .collect();
-    if visible.is_empty() {
+    if scanouts.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "no visible crosvm windows were found",
+            "no crosvm windows with a client area larger than one pixel were found",
         ));
     }
-    visible.sort_by_key(|window| {
+    scanouts.sort_by_key(|window| {
         std::cmp::Reverse(i64::from(window.client_width) * i64::from(window.client_height))
     });
-    for pair in visible.windows(2) {
+    for pair in scanouts.windows(2) {
         let first = i64::from(pair[0].client_width) * i64::from(pair[0].client_height);
         let second = i64::from(pair[1].client_width) * i64::from(pair[1].client_height);
         if first == second {
@@ -505,7 +635,7 @@ pub fn guest_windows_by_area(windows: &[WindowInfo]) -> io::Result<Vec<isize>> {
             ));
         }
     }
-    Ok(visible.into_iter().map(|window| window.handle).collect())
+    Ok(scanouts.into_iter().map(|window| window.handle).collect())
 }
 
 /// Finds the one window with `title`; zero matches is `NotFound`, several is `InvalidData`.
@@ -590,16 +720,17 @@ impl AttachedWindow {
         }
         let width = self.original_rect.width();
         let height = self.original_rect.height();
-        if width > 0 && height > 0 {
-            if let Err(error) = move_window(
+        if width > 0
+            && height > 0
+            && let Err(error) = move_window(
                 self.child,
                 self.original_rect.left,
                 self.original_rect.top,
                 width,
                 height,
-            ) {
-                failures.push(format!("geometry: {error}"));
-            }
+            )
+        {
+            failures.push(format!("geometry: {error}"));
         }
         if failures.is_empty() {
             Ok(())
@@ -708,10 +839,11 @@ fn restore_window(
     if let Err(error) = refresh_frame(child) {
         failures.push(format!("frame refresh: {error}"));
     }
-    if rect.width() > 0 && rect.height() > 0 {
-        if let Err(error) = move_window(child, rect.left, rect.top, rect.width(), rect.height()) {
-            failures.push(format!("geometry: {error}"));
-        }
+    if rect.width() > 0
+        && rect.height() > 0
+        && let Err(error) = move_window(child, rect.left, rect.top, rect.width(), rect.height())
+    {
+        failures.push(format!("geometry: {error}"));
     }
     if failures.is_empty() {
         Ok(())
@@ -809,6 +941,184 @@ pub fn set_style_bits(handle: isize, style: u32, ex_style: u32) -> io::Result<()
     Ok(())
 }
 
+struct CloseGuard {
+    window: isize,
+    previous: isize,
+    allow: bool,
+}
+
+static CLOSE_GUARDS: OnceLock<Mutex<Vec<CloseGuard>>> = OnceLock::new();
+static GUARDED_CLOSE_REQUESTS: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+
+fn guarded_close_requests() -> &'static Mutex<Vec<isize>> {
+    GUARDED_CLOSE_REQUESTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn close_guards() -> &'static Mutex<Vec<CloseGuard>> {
+    CLOSE_GUARDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn close_guard_for(handle: isize) -> Option<(isize, bool)> {
+    let guards = match close_guards().lock() {
+        Ok(guards) => guards,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guards
+        .iter()
+        .find(|guard| guard.window == handle)
+        .map(|guard| (guard.previous, guard.allow))
+}
+
+fn remove_close_guard(handle: isize) {
+    let mut guards = match close_guards().lock() {
+        Ok(guards) => guards,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guards.retain(|guard| guard.window != handle);
+}
+
+/// Ignores `WM_CLOSE` for `handle` until [`allow_window_close`] is called, and turns native
+/// minimize commands into a hide-to-tray request.
+///
+/// This prevents Alt+F4 and taskbar close requests from destroying a window whose component drives
+/// a tray-resident pump; the shell still closes it cleanly through the application exit path.
+/// Each swallowed close request is queued for [`take_window_close_requests`] so the UI can run its
+/// shutdown path before allowing the close.
+/// The caption minimize command and a minimized `WM_SIZE` hide the window instead of minimizing
+/// it, so the launcher stays tray-resident until restored with [`show_window`].
+pub fn prevent_window_close(handle: isize) -> io::Result<()> {
+    require_window(handle)?;
+    {
+        let guards = match close_guards().lock() {
+            Ok(guards) => guards,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guards.iter().any(|guard| guard.window == handle) {
+            return Ok(());
+        }
+    }
+    // SAFETY: `handle` names a live window; the call only reads its procedure pointer.
+    let previous = unsafe { GetWindowLongPtrW(handle as Handle, GWLP_WNDPROC) };
+    if previous == 0 {
+        return Err(win32_failure("GetWindowLongPtrW"));
+    }
+    // SAFETY: `handle` names a live window and `window_guard_proc` is a valid WNDPROC that forwards
+    // every message except a disallowed `WM_CLOSE` to the previous procedure and hides on
+    // minimize commands.
+    let replaced = unsafe {
+        SetWindowLongPtrW(
+            handle as Handle,
+            GWLP_WNDPROC,
+            window_guard_proc as *const () as usize as isize,
+        )
+    };
+    if replaced == 0 {
+        return Err(win32_failure("SetWindowLongPtrW"));
+    }
+    let mut guards = match close_guards().lock() {
+        Ok(guards) => guards,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guards.push(CloseGuard {
+        window: handle,
+        previous,
+        allow: false,
+    });
+    Ok(())
+}
+
+/// Lets a window guarded by [`prevent_window_close`] process `WM_CLOSE` again.
+pub fn allow_window_close(handle: isize) -> io::Result<()> {
+    let mut guards = match close_guards().lock() {
+        Ok(guards) => guards,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    match guards.iter_mut().find(|guard| guard.window == handle) {
+        Some(guard) => {
+            guard.allow = true;
+            Ok(())
+        }
+        None => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the window has no close guard",
+        )),
+    }
+}
+
+/// Drains `WM_CLOSE` requests swallowed by windows guarded with [`prevent_window_close`].
+pub fn take_window_close_requests() -> Vec<isize> {
+    match guarded_close_requests().lock() {
+        Ok(mut queue) => std::mem::take(&mut *queue),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    }
+}
+
+unsafe extern "system" fn window_guard_proc(
+    window: Handle,
+    message: Uint,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    let handle = window as isize;
+    let guard = close_guard_for(handle);
+    if message == WM_NCDESTROY {
+        remove_close_guard(handle);
+        let mut queue = match guarded_close_requests().lock() {
+            Ok(queue) => queue,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        queue.retain(|queued| *queued != handle);
+    }
+    if message == WM_CLOSE && !guard.is_some_and(|(_, allow)| allow) {
+        match guarded_close_requests().lock() {
+            Ok(mut queue) => queue.push(handle),
+            Err(poisoned) => poisoned.into_inner().push(handle),
+        }
+        return 0;
+    }
+    match guard {
+        Some((previous, _)) => {
+            let minimize_command =
+                message == WM_SYSCOMMAND && (wparam & SC_COMMAND_MASK) == SC_MINIMIZE;
+            let minimized = message == WM_SIZE && wparam == SIZE_MINIMIZED;
+            if minimize_command || minimized {
+                // SAFETY: `window` is the live window currently dispatching this message; hiding it
+                // only changes visibility and keeps the window alive for tray restore.
+                unsafe {
+                    ShowWindow(window, SW_HIDE);
+                }
+                return 0;
+            }
+            // SAFETY: `previous` was the window procedure replaced by `prevent_window_close`, and
+            // all arguments are the system-supplied values forwarded unchanged.
+            unsafe { CallWindowProcW(previous, window, message, wparam, lparam) }
+        }
+        None => {
+            // SAFETY: `DefWindowProcW` is the default handler and all arguments come from the
+            // system unchanged.
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
+    }
+}
+
+/// Clears `WS_SYSMENU` so the window has no system menu or close button.
+///
+/// The window keeps its caption, sizing bits and frame style; the non-client frame is refreshed so
+/// the removed close button disappears immediately. If the refresh fails, the previous style is
+/// restored before the error is returned.
+pub fn disable_close_button(handle: isize) -> io::Result<()> {
+    let (style, ex_style) = style_bits(handle)?;
+    if style & WS_SYSMENU == 0 {
+        return Ok(());
+    }
+    set_style_bits(handle, style & !WS_SYSMENU, ex_style)?;
+    if let Err(error) = refresh_frame(handle) {
+        let rollback = set_style_bits(handle, style, ex_style);
+        return Err(with_rollback(error, "style rollback", rollback));
+    }
+    Ok(())
+}
+
 /// Asks Windows to recalculate the frame after a style change.
 ///
 /// `SetWindowLongW` only writes the cached window data; the Microsoft documentation states that a
@@ -839,13 +1149,13 @@ pub fn reparent(child: isize, parent: Option<isize>) -> io::Result<Option<isize>
     if !is_window(child) {
         return Err(io::Error::new(io::ErrorKind::NotFound, "the child is gone"));
     }
-    if let Some(parent) = parent {
-        if !is_window(parent) {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "the parent is gone",
-            ));
-        }
+    if let Some(parent) = parent
+        && !is_window(parent)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the parent is gone",
+        ));
     }
     let parent_handle = parent.map_or(std::ptr::null_mut(), |handle| handle as Handle);
     // SAFETY: both handles name live windows (checked above); the call only changes the parent
@@ -1037,17 +1347,17 @@ pub fn activate_window(host: isize, child: isize) -> io::Result<()> {
         return Err(win32_failure("SetForegroundWindow"));
     }
     if let Err(error) = focus_child(child) {
-        if let Some(previous) = previous {
-            if previous != host {
-                // SAFETY: the previous foreground window may have disappeared; failure is only
-                // used as restore detail.
-                let restored = unsafe { SetForegroundWindow(previous as Handle) } != 0;
-                if !restored {
-                    return Err(io::Error::new(
-                        error.kind(),
-                        format!("{error}; restoring the previous focus window failed"),
-                    ));
-                }
+        if let Some(previous) = previous
+            && previous != host
+        {
+            // SAFETY: the previous foreground window may have disappeared; failure is only
+            // used as restore detail.
+            let restored = unsafe { SetForegroundWindow(previous as Handle) } != 0;
+            if !restored {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{error}; restoring the previous focus window failed"),
+                ));
             }
         }
         return Err(error);
@@ -1084,6 +1394,276 @@ unsafe extern "system" {
     fn SendMessageW(window: Handle, message: Uint, wparam: usize, lparam: isize) -> isize;
     fn GetDC(window: Handle) -> Handle;
     fn ReleaseDC(window: Handle, dc: Handle) -> i32;
+}
+
+static TASK_WINDOW_CLASS: OnceLock<Result<u16, String>> = OnceLock::new();
+static CLOSE_REQUESTS: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+
+fn wide_string(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn module_handle() -> io::Result<Handle> {
+    // SAFETY: a null module name asks for this process's executable module and the call takes no
+    // other pointers.
+    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    if instance.is_null() {
+        Err(win32_failure("GetModuleHandleW"))
+    } else {
+        Ok(instance)
+    }
+}
+
+fn push_close_request(handle: isize) {
+    let queue = CLOSE_REQUESTS.get_or_init(|| Mutex::new(Vec::new()));
+    match queue.lock() {
+        Ok(mut queue) => queue.push(handle),
+        Err(poisoned) => poisoned.into_inner().push(handle),
+    }
+}
+
+/// Keeps the host window alive until the user closes it through the shell controller.
+///
+/// `WM_CLOSE` is intercepted and queued instead of letting `DefWindowProcW` destroy the window:
+/// the controller owns the close handshake with the guest task and destroys the window itself.
+unsafe extern "system" fn task_window_proc(
+    window: Handle,
+    message: Uint,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    if message == WM_CLOSE {
+        push_close_request(window as isize);
+        return 0;
+    }
+    if message == WM_GETMINMAXINFO && lparam != 0 {
+        // SAFETY: for `WM_GETMINMAXINFO` the system passes a writable `MINMAXINFO` in `lparam`
+        // for the duration of this call.
+        let info = unsafe { &mut *(lparam as *mut MinMaxInfo) };
+        // SAFETY: `window` is the window this message is for; the call only reads its DPI and
+        // reports 0 when the window is no longer valid.
+        let dpi = unsafe { GetDpiForWindow(window) };
+        let dpi = i64::from(dpi.max(96));
+        let min_width = i64::from(TASK_WINDOW_MIN_WIDTH) * dpi / 96;
+        let min_height = i64::from(TASK_WINDOW_MIN_HEIGHT) * dpi / 96;
+        info.min_track_size = Point {
+            x: i32::try_from(min_width).unwrap_or(i32::MAX),
+            y: i32::try_from(min_height).unwrap_or(i32::MAX),
+        };
+        return 0;
+    }
+    // SAFETY: `DefWindowProcW` is the default handler for messages this procedure does not
+    // handle; all arguments come from the system unchanged.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+fn register_task_window_class() -> Result<u16, String> {
+    let instance = module_handle().map_err(|error| error.to_string())?;
+    let class_name = wide_string(TASK_WINDOW_CLASS_NAME);
+    // SAFETY: a null instance with an integer resource id names a system cursor; the call does
+    // not retain the pointer.
+    let cursor = unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW as *const u16) };
+    let size = u32::try_from(std::mem::size_of::<WndClassExW>())
+        .map_err(|_| "WNDCLASSEXW is too large".to_owned())?;
+    let class = WndClassExW {
+        size,
+        style: 0,
+        wnd_proc: task_window_proc,
+        class_extra: 0,
+        window_extra: 0,
+        instance,
+        icon: std::ptr::null_mut(),
+        cursor,
+        background: (COLOR_WINDOW + 1) as Handle,
+        menu_name: std::ptr::null(),
+        class_name: class_name.as_ptr(),
+        small_icon: std::ptr::null_mut(),
+    };
+    // SAFETY: `class` is a fully initialized `WNDCLASSEXW` whose size matches its layout, and
+    // `RegisterClassExW` copies the class name rather than retaining the pointer.
+    let atom = unsafe { RegisterClassExW(&class) };
+    if atom == 0 {
+        return Err(win32_failure("RegisterClassExW").to_string());
+    }
+    Ok(atom)
+}
+
+fn task_window_class_atom() -> io::Result<u16> {
+    match TASK_WINDOW_CLASS.get_or_init(register_task_window_class) {
+        Ok(atom) => Ok(*atom),
+        Err(message) => Err(io::Error::other(message.clone())),
+    }
+}
+
+/// Creates a visible top-level host window for one guest task.
+///
+/// The window uses the once-registered `SerapisTaskWindow` class and an overlapped frame; `width`
+/// and `height` are the requested client size and the outer size is grown by
+/// `AdjustWindowRectEx`. `WM_CLOSE` is queued for [`take_task_window_close_requests`] instead of
+/// destroying the window, so the shell controller decides when it is torn down.
+pub fn create_task_window(title: &str, width: i32, height: i32) -> io::Result<isize> {
+    if width <= 0 || height <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the task window size must be positive",
+        ));
+    }
+    let class_atom = task_window_class_atom()?;
+    let instance = module_handle()?;
+    let title = wide_string(title);
+    let mut rect = NativeRect {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    // SAFETY: `rect` is a valid in/out rectangle and the style arguments are plain constants.
+    if unsafe { AdjustWindowRectEx(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0) } == 0 {
+        return Err(win32_failure("AdjustWindowRectEx"));
+    }
+    let outer_width = rect.right.saturating_sub(rect.left).max(width);
+    let outer_height = rect.bottom.saturating_sub(rect.top).max(height);
+    // SAFETY: `class_atom` is a class registered by this module, `title` is a null-terminated
+    // wide string that outlives the call, `instance` is this process's module handle, and the
+    // remaining handles are intentionally null.
+    let window = unsafe {
+        CreateWindowExW(
+            0,
+            class_atom as usize as *const u16,
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            outer_width,
+            outer_height,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null_mut(),
+        )
+    };
+    if window.is_null() {
+        return Err(win32_failure("CreateWindowExW"));
+    }
+    // SAFETY: `window` is a live window just created by this thread; `ShowWindow` only changes
+    // visibility and `UpdateWindow` only repaints its client area.
+    unsafe {
+        ShowWindow(window, SW_SHOW);
+        if UpdateWindow(window) == 0 {
+            let error = win32_failure("UpdateWindow");
+            let _ = DestroyWindow(window);
+            return Err(error);
+        }
+    }
+    Ok(window as isize)
+}
+
+/// Replaces a live task window's title, for example when the real app label arrives late.
+pub fn set_window_title(handle: isize, title: &str) -> io::Result<()> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the task window title must not be empty",
+        ));
+    }
+    require_window(handle)?;
+    let title = wide_string(trimmed);
+    // SAFETY: `handle` passed `IsWindow`, and `title` is a null-terminated wide string that
+    // outlives the call; `SetWindowTextW` only reads it during the call.
+    if unsafe { SetWindowTextW(handle as Handle, title.as_ptr()) } == 0 {
+        return Err(win32_failure("SetWindowTextW"));
+    }
+    Ok(())
+}
+
+fn mouse_lparam(x: i32, y: i32) -> isize {
+    let packed_x = (x as isize) & 0xFFFF;
+    let packed_y = (y as isize) & 0xFFFF;
+    (packed_y << 16) | packed_x
+}
+
+/// Posts an upward left-button drag to a crosvm display window, which crosvm forwards as touch.
+///
+/// The guest uses an insecure swipe keyguard in this image, so a 90% to 15% drag on display 0
+/// dismisses it without a guest-agent change. The move steps are spaced so the guest receives
+/// distinct touch samples instead of one coalesced jump.
+pub fn post_swipe_up(handle: isize) -> io::Result<()> {
+    require_window(handle)?;
+    let rect = client_rect(handle)?;
+    let width = rect.width();
+    let height = rect.height();
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the display window client area is too small for a swipe",
+        )
+    };
+    if width <= 1 || height <= 1 {
+        return Err(invalid());
+    }
+    let x = width.checked_div(2).ok_or_else(invalid)?;
+    let from_y = height
+        .checked_mul(9)
+        .and_then(|value| value.checked_div(10))
+        .ok_or_else(invalid)?;
+    let to_y = height
+        .checked_mul(15)
+        .and_then(|value| value.checked_div(100))
+        .ok_or_else(invalid)?;
+    if from_y <= to_y {
+        return Err(invalid());
+    }
+    let post = |message: Uint, wparam: usize, lparam: isize| -> io::Result<()> {
+        // SAFETY: `handle` passed `IsWindow`, and the message carries only plain integers; the call
+        // posts to the target window's queue and does not retain any Rust-side pointer.
+        if unsafe { PostMessageW(handle as Handle, message, wparam, lparam) } == 0 {
+            Err(win32_failure("PostMessageW"))
+        } else {
+            Ok(())
+        }
+    };
+    post(WM_LBUTTONDOWN, MK_LBUTTON, mouse_lparam(x, from_y))?;
+    for step in 1..=SWIPE_STEPS {
+        let offset = to_y
+            .checked_sub(from_y)
+            .and_then(|span| span.checked_mul(step))
+            .and_then(|value| value.checked_div(SWIPE_STEPS))
+            .ok_or_else(invalid)?;
+        let y = from_y.checked_add(offset).ok_or_else(invalid)?;
+        std::thread::sleep(SWIPE_STEP_DELAY);
+        post(WM_MOUSEMOVE, MK_LBUTTON, mouse_lparam(x, y))?;
+    }
+    post(WM_LBUTTONUP, 0, mouse_lparam(x, to_y))
+}
+
+/// Destroys a live task host window.
+///
+/// Fails closed on a stale or invalid handle (`NotFound` from the pre-check) and removes any
+/// queued close request for the destroyed handle.
+pub fn destroy_task_window(handle: isize) -> io::Result<()> {
+    require_window(handle)?;
+    // SAFETY: `handle` passed `IsWindow` just above; `DestroyWindow` only acts on this process's
+    // window and does not retain the Rust-side token.
+    if unsafe { DestroyWindow(handle as Handle) } == 0 {
+        return Err(win32_failure("DestroyWindow"));
+    }
+    if let Some(queue) = CLOSE_REQUESTS.get() {
+        match queue.lock() {
+            Ok(mut queue) => queue.retain(|queued| *queued != handle),
+            Err(poisoned) => poisoned.into_inner().retain(|queued| *queued != handle),
+        }
+    }
+    Ok(())
+}
+
+/// Drains the task host window close requests queued by `WM_CLOSE`.
+pub fn take_task_window_close_requests() -> Vec<isize> {
+    let queue = CLOSE_REQUESTS.get_or_init(|| Mutex::new(Vec::new()));
+    match queue.lock() {
+        Ok(mut queue) => std::mem::take(&mut *queue),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    }
 }
 
 #[link(name = "gdi32")]
@@ -1693,6 +2273,8 @@ pub fn set_window_icon(
 mod tests {
     use super::*;
 
+    static CLOSE_QUEUE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     fn window(handle: isize, visible: bool, width: i32, height: i32) -> WindowInfo {
         WindowInfo {
             handle,
@@ -1756,22 +2338,62 @@ mod tests {
     }
 
     #[test]
-    fn visible_crosvm_windows_are_ordered_by_distinct_client_area() {
+    fn crosvm_windows_are_ordered_by_distinct_client_area_including_hidden() {
         let mut small = titled(1, "", 500, 900);
         small.class_name = "CROSVM_1".to_owned();
         let mut large = titled(2, "", 700, 1200);
         large.class_name = "CROSVM_1".to_owned();
-        let hidden = WindowInfo {
-            visible: false,
-            ..large.clone()
-        };
+        let mut hidden = titled(3, "", 600, 1000);
+        hidden.class_name = "CROSVM_1".to_owned();
+        hidden.visible = false;
+        let mut other_class = titled(4, "", 4000, 4000);
+        other_class.class_name = "NotCrosvm".to_owned();
+        let mut zero_area = titled(5, "", 0, 1000);
+        zero_area.class_name = "CROSVM_1".to_owned();
+        zero_area.visible = false;
         assert_eq!(
-            guest_windows_by_area(&[small.clone(), hidden, large]).unwrap(),
-            vec![2, 1]
+            guest_windows_by_area(&[small.clone(), hidden.clone(), large, other_class, zero_area])
+                .unwrap(),
+            vec![2, 3, 1]
         );
 
-        let duplicate = small;
-        assert!(guest_windows_by_area(&[duplicate.clone(), duplicate]).is_err());
+        let duplicate = WindowInfo {
+            handle: 6,
+            ..small.clone()
+        };
+        assert!(guest_windows_by_area(&[small, duplicate]).is_err());
+
+        let error = guest_windows_by_area(&[zero_area_only()]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("crosvm"), "{error}");
+    }
+
+    #[test]
+    fn hidden_one_pixel_crosvm_placeholders_do_not_collide_with_the_scanout() {
+        let mut scanout = titled(100, "", 720, 1080);
+        scanout.class_name = "CROSVM_1".to_owned();
+        scanout.visible = false;
+        let mut windows = vec![scanout];
+        for handle in 1..=15 {
+            let mut placeholder = titled(handle, "", 1, 1);
+            placeholder.class_name = "CROSVM_1".to_owned();
+            placeholder.visible = false;
+            windows.push(placeholder);
+        }
+        assert_eq!(guest_windows_by_area(&windows).unwrap(), vec![100]);
+    }
+
+    fn zero_area_only() -> WindowInfo {
+        let mut hidden = titled(7, "", 0, 0);
+        hidden.class_name = "CROSVM_1".to_owned();
+        hidden.visible = false;
+        hidden
+    }
+
+    #[test]
+    fn hide_guest_window_skips_stale_handles() {
+        assert!(!hide_guest_window(0));
+        assert!(!hide_guest_window(1));
     }
 
     #[test]
@@ -1938,5 +2560,259 @@ mod tests {
         assert_eq!(std::mem::size_of::<BitmapV5Header>(), 124);
         assert_eq!(std::mem::offset_of!(BitmapV5Header, red_mask), 40);
         assert_eq!(std::mem::offset_of!(IconInfo, color_bitmap), 24);
+    }
+
+    #[test]
+    fn disable_close_button_clears_system_menu_and_keeps_other_style_bits() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        assert!(disable_close_button(0).is_err());
+        let title = format!(
+            "Serapis close-button test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 320, 480).expect("create host window");
+        let _guard = TaskWindowGuard(handle);
+        let (before, ex_before) = style_bits(handle).expect("style bits");
+        assert_ne!(before & WS_SYSMENU, 0);
+        disable_close_button(handle).expect("disable close button");
+        let (after, ex_after) = style_bits(handle).expect("style bits after change");
+        assert_eq!(after & WS_SYSMENU, 0);
+        assert_eq!(after & !WS_SYSMENU, before & !WS_SYSMENU);
+        assert_eq!(ex_after, ex_before);
+        disable_close_button(handle).expect("second call is a no-op");
+    }
+
+    #[test]
+    fn window_guard_hides_minimized_launcher_to_tray_and_restores_it() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        let _serial = CLOSE_QUEUE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let title = format!(
+            "Serapis minimize-guard test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 320, 480).expect("create host window");
+        let _guard = TaskWindowGuard(handle);
+        prevent_window_close(handle).expect("install window guard");
+        // SAFETY: `handle` is a live top-level window owned by this test thread.
+        unsafe {
+            ShowWindow(handle as Handle, SW_SHOW);
+        }
+        // SAFETY: `handle` is live; `IsWindowVisible` only queries its state.
+        assert!(unsafe { IsWindowVisible(handle as Handle) } != 0);
+        // SAFETY: `handle` is live and the system minimize command carries no pointers.
+        unsafe {
+            SendMessageW(handle as Handle, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        }
+        // SAFETY: `handle` is still live; `IsWindowVisible` only queries its state.
+        assert!(
+            unsafe { IsWindowVisible(handle as Handle) } == 0,
+            "minimize must hide the launcher to the tray"
+        );
+        assert!(is_window(handle), "hidden launcher must stay alive");
+        show_window(handle).expect("restore hidden launcher");
+        // SAFETY: `handle` is live; `IsWindowVisible` only queries its state.
+        assert!(
+            unsafe { IsWindowVisible(handle as Handle) } != 0,
+            "restore from tray must show the launcher again"
+        );
+        // SAFETY: `handle` is live and the size message carries no pointers.
+        unsafe {
+            SendMessageW(handle as Handle, WM_SIZE, SIZE_MINIMIZED, 0);
+        }
+        // SAFETY: `handle` is still live; `IsWindowVisible` only queries its state.
+        assert!(
+            unsafe { IsWindowVisible(handle as Handle) } == 0,
+            "a native minimize must also hide the launcher to the tray"
+        );
+        show_window(handle).expect("restore after native minimize");
+        // SAFETY: `handle` is live; `IsWindowVisible` only queries its state.
+        assert!(unsafe { IsWindowVisible(handle as Handle) } != 0);
+    }
+
+    #[test]
+    fn close_guard_swallows_close_until_the_window_is_allowed_to_close() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        let _serial = CLOSE_QUEUE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(prevent_window_close(0).is_err());
+        assert!(allow_window_close(0).is_err());
+        let title = format!(
+            "Serapis close-guard test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 320, 480).expect("create host window");
+        let _guard = TaskWindowGuard(handle);
+        let _ = take_task_window_close_requests();
+        let _ = take_window_close_requests();
+        prevent_window_close(handle).expect("install close guard");
+        // SAFETY: `handle` is live and `WM_CLOSE` carries no pointer arguments.
+        unsafe {
+            SendMessageW(handle as Handle, WM_CLOSE, 0, 0);
+        }
+        assert!(
+            is_window(handle),
+            "guarded WM_CLOSE must not close the window"
+        );
+        assert!(
+            take_window_close_requests().contains(&handle),
+            "guarded WM_CLOSE must queue a close request for the guard owner"
+        );
+        assert!(
+            !take_task_window_close_requests().contains(&handle),
+            "guarded WM_CLOSE must not reach the task window procedure"
+        );
+        allow_window_close(handle).expect("allow close");
+        // SAFETY: `handle` is still live and `WM_CLOSE` carries no pointer arguments.
+        unsafe {
+            SendMessageW(handle as Handle, WM_CLOSE, 0, 0);
+        }
+        assert!(is_window(handle));
+        assert!(
+            take_task_window_close_requests().contains(&handle),
+            "allowed WM_CLOSE must reach the previous window procedure"
+        );
+    }
+
+    #[test]
+    fn a_swipe_up_posts_to_a_live_display_window_and_rejects_stale_handles() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        assert!(post_swipe_up(0).is_err());
+        let title = format!(
+            "Serapis swipe test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 320, 480).expect("create host window");
+        let _guard = TaskWindowGuard(handle);
+        post_swipe_up(handle).expect("post swipe to live window");
+    }
+
+    #[test]
+    fn task_window_title_can_be_updated_to_the_real_app_label() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        let title = format!(
+            "Serapis neutral title test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 320, 480).expect("create host window");
+        let _guard = TaskWindowGuard(handle);
+        set_window_title(handle, "VLC").expect("update title");
+        assert_eq!(window_info(handle).expect("window info").title, "VLC");
+        assert!(set_window_title(handle, "   ").is_err());
+        assert!(set_window_title(0, "VLC").is_err());
+    }
+
+    #[test]
+    fn task_window_close_is_queued_and_destroy_clears_a_live_window() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT_TITLE: AtomicU32 = AtomicU32::new(0);
+
+        let _serial = CLOSE_QUEUE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        struct TaskWindowGuard(isize);
+        impl Drop for TaskWindowGuard {
+            fn drop(&mut self) {
+                let _ = destroy_task_window(self.0);
+            }
+        }
+
+        let title = format!(
+            "Serapis task window test {} {}",
+            std::process::id(),
+            NEXT_TITLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let handle = create_task_window(&title, 536, 960).expect("create host window");
+        let guard = TaskWindowGuard(handle);
+        let info = window_info(handle).expect("window info");
+        assert_eq!(info.title, title);
+        assert_eq!(info.class_name, TASK_WINDOW_CLASS_NAME);
+        assert!(info.visible);
+        let client = client_rect(handle).expect("client rect");
+        // Windows may clamp the height to the monitor work area, so only the width and positive
+        // height are guaranteed across hosts.
+        assert_eq!(client.width(), 536);
+        assert!(client.height() > 0 && client.height() <= 960);
+
+        // SAFETY: `handle` is live and `WM_CLOSE` carries no pointer arguments.
+        unsafe {
+            SendMessageW(handle as Handle, WM_CLOSE, 0, 0);
+        }
+        assert!(
+            is_window(handle),
+            "WM_CLOSE must not destroy the host window"
+        );
+        let requests = take_task_window_close_requests();
+        assert!(
+            requests.contains(&handle),
+            "WM_CLOSE must queue the window handle"
+        );
+
+        destroy_task_window(handle).expect("destroy live window");
+        assert!(!is_window(handle));
+        assert!(window_info(handle).is_err());
+        assert!(
+            destroy_task_window(handle).is_err(),
+            "a stale handle must fail closed"
+        );
+        drop(guard);
     }
 }

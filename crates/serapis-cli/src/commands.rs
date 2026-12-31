@@ -177,6 +177,20 @@ pub fn app_icon_request(id: u64, package: &str) -> Result<Request, String> {
     })
 }
 
+/// `getAppLabel` returns the installed package's application label.
+pub fn app_label_request(id: u64, package: &str) -> Result<Request, String> {
+    if package.trim().is_empty() {
+        return Err("package must not be empty".to_owned());
+    }
+    Ok(Request {
+        id,
+        method: Method::GetAppLabel,
+        // Same dual key as `launchApp` and `stopApp`; the agent accepts either spelling.
+        params: serde_json::json!({ "package_name": package, "package": package }).to_string(),
+        deadline_ms: TIMEOUT_MS,
+    })
+}
+
 /// Encodes the guest's top-down BGRA rows as a 32-bit bottom-up BMP file.
 pub fn encode_app_icon_bmp(
     icon: &serapis_agent_protocol::window::AppIcon,
@@ -483,6 +497,22 @@ pub fn execute(cli: &Cli) -> Result<(), Failure> {
             Ok(())
         }
         Command::App {
+            command: AppCommand::Label { package },
+        } => {
+            let request = app_label_request(13, package)
+                .map_err(|message| Failure::new(AppError::Usage, message))?;
+            let response = call(&path, &request).map_err(from_client)?;
+            let result = payload(&response).map_err(Failure::general)?;
+            let app = serapis_agent_protocol::rpc::parse_app_label(Some(result))
+                .map_err(Failure::general)?;
+            if cli.json {
+                println!("{}", serde_json::json!(&app));
+            } else {
+                println!("{}", app.label);
+            }
+            Ok(())
+        }
+        Command::App {
             command: AppCommand::Stop { package },
         } => {
             let response = call(&path, &stop_request(5, package)).map_err(from_client)?;
@@ -762,13 +792,13 @@ fn install_from_channel(data: &Path, reference: &str) -> Result<PathBuf, Failure
         "size": entry.size,
     });
     if let Err(error) = std::fs::write(dir.join(CHANNEL_MARKER), marker.to_string()) {
-        if let Err(cleanup) = std::fs::remove_dir_all(&dir) {
-            if cleanup.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "warning: cannot clean incomplete channel directory {}: {cleanup}",
-                    dir.display()
-                );
-            }
+        if let Err(cleanup) = std::fs::remove_dir_all(&dir)
+            && cleanup.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "warning: cannot clean incomplete channel directory {}: {cleanup}",
+                dir.display()
+            );
         }
         return Err(Failure::new(
             AppError::Prerequisite,
@@ -781,18 +811,29 @@ fn install_from_channel(data: &Path, reference: &str) -> Result<PathBuf, Failure
     Ok(dir)
 }
 
+fn hide_console(command: &mut ProcessCommand) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 /// Runs `curl` and returns its stdout. Used for the small channel JSON.
 fn curl_text(url: &str) -> Result<String, Failure> {
-    let output = ProcessCommand::new("curl")
-        .args(["--fail", "--location", "--silent", "--show-error"])
-        .arg(url)
-        .output()
-        .map_err(|error| {
-            Failure::new(
-                AppError::Prerequisite,
-                format!("cannot run curl (needed for --channel): {error}"),
-            )
-        })?;
+    let mut command = ProcessCommand::new("curl");
+    command.args(["--fail", "--location", "--silent", "--show-error"]);
+    command.arg(url);
+    hide_console(&mut command);
+    let output = command.output().map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!("cannot run curl (needed for --channel): {error}"),
+        )
+    })?;
     if !output.status.success() {
         return Err(Failure::new(
             AppError::Prerequisite,
@@ -810,17 +851,18 @@ fn curl_text(url: &str) -> Result<String, Failure> {
 /// Streams `url` through `verify_to`, so the bytes are hashed as they arrive and the file only
 /// appears at `target` after both the size and the digest match.
 fn download_verified(url: &str, target: &Path, size: u64, sha256: &str) -> Result<(), Failure> {
-    let mut child = ProcessCommand::new("curl")
+    let mut command = ProcessCommand::new("curl");
+    command
         .args(["--fail", "--location", "--silent", "--show-error"])
         .arg(url)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            Failure::new(
-                AppError::Prerequisite,
-                format!("cannot run curl (needed for --channel): {error}"),
-            )
-        })?;
+        .stdout(Stdio::piped());
+    hide_console(&mut command);
+    let mut child = command.spawn().map_err(|error| {
+        Failure::new(
+            AppError::Prerequisite,
+            format!("cannot run curl (needed for --channel): {error}"),
+        )
+    })?;
     let stdout = child.stdout.take().ok_or_else(|| {
         Failure::new(
             AppError::Prerequisite,
@@ -995,14 +1037,12 @@ fn run_status(cli: &Cli) -> Result<(), Failure> {
         value["pid"] = serde_json::json!(record.pid);
         value["updated_ms"] = serde_json::json!(record.updated_ms);
     }
-    if state == Some(State::Ready) {
-        if let Ok(response) = call(&control_path(cli), &status_request(1)) {
-            if let Ok(result) = payload(&response) {
-                if let Ok(agent) = serde_json::from_str::<serde_json::Value>(result) {
-                    value["agent"] = agent;
-                }
-            }
-        }
+    if state == Some(State::Ready)
+        && let Ok(response) = call(&control_path(cli), &status_request(1))
+        && let Ok(result) = payload(&response)
+        && let Ok(agent) = serde_json::from_str::<serde_json::Value>(result)
+    {
+        value["agent"] = agent;
     }
 
     if cli.json {
@@ -1267,8 +1307,10 @@ fn run_session_stop(cli: &Cli, control: &Path) -> Result<(), Failure> {
 /// Stop the supervisor and everything it spawned, by pid.
 #[cfg(windows)]
 fn terminate_tree(pid: u32) -> Result<(), Failure> {
-    let status = ProcessCommand::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
+    let mut command = ProcessCommand::new("taskkill");
+    command.args(["/PID", &pid.to_string(), "/T", "/F"]);
+    hide_console(&mut command);
+    let status = command
         .status()
         .map_err(|error| Failure::general(format!("cannot run taskkill: {error}")))?;
     if !status.success() {
@@ -1317,10 +1359,10 @@ fn wait_for_exit(pid: u32) {
 /// Whether the process with `pid` is still running.
 #[cfg(windows)]
 fn process_alive(pid: u32) -> bool {
-    match ProcessCommand::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-        .output()
-    {
+    let mut command = ProcessCommand::new("tasklist");
+    command.args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]);
+    hide_console(&mut command);
+    match command.output() {
         Ok(output) => String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")),
         // If the check cannot run, assume it is alive so the caller falls back to a termination.
         Err(_) => true,

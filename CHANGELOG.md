@@ -6,6 +6,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `0.x` versions mean no API
 is stable yet, and `-alpha` marks a build that runs but is not supported.
 
+## 0.6.0-alpha - 2026-12-31
+
+Prepared on 2026-12-31; not yet published as a release artifact.
+The NSIS installer was built and exercised on a Windows 10 22H2/WHPX host, including live AOSP and phone runs.
+The Linux relm4/GTK4 runtime, the stock channel image with the agent, and the Windows light theme remain unverified as recorded in the [release evidence](docs/evidence/2026-12-31-v0.6.0-alpha-release-evidence.md).
+
+### Added
+
+- **Toolkit-neutral shell controller (AGENTS, ADR-0039/0040):** extracted `wake`, `palette`, `launcher_state`, `hint`, `window.rs` controller and egui adapter seam, plus `single_instance` `LaunchApp` command.
+- **Native Windows WinUI 3 shell (ADR-0039):** `windows-reactor 0.101.0` launcher with tray NotifyIcon, fixed 4:3 dark non-maximizable window with native title-bar Minimize to tray and Close that stops the session (no duplicated header buttons), one dynamic Start/Stop tray action, My Phone pairing/apps/shortcuts, APK install from a path or drop, AOSP image download progress and cancel, delayed hover hints, APK picker/drop, InfoBar errors, and self-contained Windows App SDK runtime build with Windows 10 delay-load link args.
+- **Phone tools cleanup:** My Phone shows `Delete phone tools` once the configured phone tools are ready, asks for confirmation, removes the Serapis-managed tools folder and resets the phone tools state.
+- **Shell event log:** `<data-dir>/shell.log` captures launcher events with a 4 MiB cap, rotates the previous file to `shell.log.1`, and joins the diagnostics bundle allow-list.
+- **Native Win32 task windows:** task host windows created in `serapis-vmm-control` with close guard, icon/AUMID identity, headless scanout hiding, and controller tick loop.
+- **AOSP background and identity (ADR-0041/0043):** honest `boot_completed` gate on `sys.boot_completed=1`, lazy shortcut launch IPC, `get_app_label` RPC and CLI `app label`, `app-icons` cache with ICO/PNG encoders, `scrcpy --list-apps` labels, `apk-info` phone APK label/icon extraction, `SCRCPY_ICON_DIR` per child, Start Menu shortcut icon paths and startup sync from cache.
+- **Two-option installer (ADR-0042):** NSIS setup-mode page (AOSP recommended / ADB-scrcpy), `--setup-mode` and `--tray` shell flags, tray Run autostart entry, automatic HKCU `.apk` association when no non-Serapis default or `UserChoice` exists, and self-contained runtime payload staging in `xtask`.
+- **Linux seam (ADR-0040):** `relm4 0.11.0`, `gtk4 0.11.5`, `libadwaita 0.9.2`, `tray-icon` ksni dependencies, minimal Adwaita launcher/tick wiring, and Ubuntu CI GTK4 dependency step.
+- **Phase 0 research:** Windows-reactor, scrcpy identity, headless scanout, and AOSP startup tuning reports under `docs/research/`.
+
+### Changed
+
+- **Host UI stack:** removed egui/eframe, Material 3 Expressive renderer modules, Roboto, and Material Symbols assets; rewrote `DESIGN.md` as a native toolkit-neutral contract; raised workspace MSRV to 1.95.
+- **Version:** workspace version bumped from `0.5.0-alpha` to `0.6.0-alpha`.
+
+### Fixed
+
+- **Honest readiness and pending launch:** `boot_completed` waits for framework readiness and pending AOSP launch has a bounded timeout with no restart loop.
+- **Tray independence:** `--tray` keeps the controller tick alive while the launcher window is hidden and restores it for Focus/Setup IPC, and the title-bar Minimize button hides the launcher to the tray while the resident core stays alive.
+- **Launcher layout and chrome:** removed the duplicate Minimize and Close buttons from the launcher header so those controls live only in the native title bar, and removed the empty top gap above the Home, Settings, Setup, and Error content.
+- **Launcher contract fixes:** title-bar close runs the session stop and exit path, My Phone tray stop always performs a real action, startup `--install-apk` waits for the phone device probe, phone status names the real ADB blocker, Linux adapter labels and quit path match the contract, and launcher app refresh runs only on entry to `Ready`.
+- **Diagnostics and documentation:** `shell.log` joins the diagnostics allow-list, ADR-0024, ADR-0039, ADR-0040, and the alpha docs record the `shell.log`, close, tray, and 4:3 contract.
+- **AOSP task windows:** the scanout lookup ignores the 15 hidden 1x1 placeholder windows, task titles start neutral (`Android app`) and switch to the cached real app label when it arrives, and the shell posts host-side unlock swipes after `Ready` so launches are not hidden behind the keyguard.
+- **No child console windows:** the channel v2 downloader, supervisor, and shell child commands suppress console windows, so no console flashes during download, boot, APK install, or phone launches.
+- **UI audit fixes:** launcher colours use the `palette::DARK` roles, InfoBar errors show a short cause with an action and the detail stays in `shell.log`, Escape closes errors and cancel confirmations, empty Home offers `Open setup`, `Delete image` is disabled without an image, the Tools folder has a permanent label with `Apply` and a delayed hint, Setup shows one `Cancel transfer` and disables `Continue` during download, progress bars carry accessible names, and Escape leaves Setup from the root pane.
+- **Title-bar close queue:** `serapis-vmm-control` queues launcher title-bar close requests so the controller runs the session stop and exit path.
+- **Documentation:** hardened plans, ADRs, references, alpha docs, and evidence index for v0.6.0-alpha.
+
 ## 0.5.0-alpha - 2026-12-25
 
 Published on 2026-12-25 as the latest Windows x64 pre-release ([v0.5.0-alpha](https://github.com/rakamhndra/serapis/releases/tag/v0.5.0-alpha), commit `6e13176`, PRs #60-#66).

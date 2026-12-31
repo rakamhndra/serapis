@@ -454,11 +454,15 @@ async fn join_stderr(drain: Option<process::StderrDrain>) {
 fn stop_crosvm(mut child: std::process::Child) {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("taskkill")
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = std::process::Command::new("taskkill");
+        command
             .args(["/PID", &child.id().to_string(), "/T", "/F"])
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+            .stderr(std::process::Stdio::null());
+        command.creation_flags(CREATE_NO_WINDOW);
+        let _ = command.status();
     }
     #[cfg(unix)]
     {

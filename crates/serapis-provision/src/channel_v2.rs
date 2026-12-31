@@ -326,7 +326,8 @@ fn is_sha256_hex(value: &str) -> bool {
 }
 
 fn fetch_with_curl(url: &str) -> Result<String, ManifestError> {
-    let output = Command::new("curl")
+    let mut command = Command::new("curl");
+    command
         .args([
             "--location",
             "--silent",
@@ -345,7 +346,9 @@ fn fetch_with_curl(url: &str) -> Result<String, ManifestError> {
             "--write-out",
             "\n%{http_code}",
         ])
-        .arg(url)
+        .arg(url);
+    hide_console(&mut command);
+    let output = command
         .output()
         .map_err(|error| ManifestError::Fetch(format!("cannot run curl: {error}")))?;
     if !output.status.success() {
@@ -366,6 +369,18 @@ fn fetch_with_curl(url: &str) -> Result<String, ManifestError> {
         .map_err(|_| ManifestError::Fetch(format!("invalid HTTP status from curl: {status:?}")))?;
     classify_manifest_response(status, body)
 }
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut Command) {}
 
 fn classify_manifest_response(status: u16, body: &str) -> Result<String, ManifestError> {
     match status {
@@ -569,6 +584,7 @@ where
     }
     command.arg(&manifest.url);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    hide_console(&mut command);
     let mut child = command
         .spawn()
         .map_err(|error| DownloadError::Transport(format!("cannot run curl: {error}")))?;
@@ -924,5 +940,16 @@ mod tests {
         assert_eq!(std::fs::read(&part).unwrap(), vec![3_u8; 4]);
         assert!(!response.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_child_uses_create_no_window_flag() {
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+        let mut command = Command::new("cmd");
+        command.args(["/C", "exit", "0"]);
+        hide_console(&mut command);
+        let status = command.status().unwrap();
+        assert!(status.success());
     }
 }

@@ -59,10 +59,10 @@ impl SensorsHandle {
         if let Some(cancel) = self.cancel.take() {
             let _ = cancel.send(true);
         }
-        if let Some(task) = self.task.take() {
-            if let Err(error) = task.await {
-                eprintln!("sensors: responder task ended abnormally: {error}");
-            }
+        if let Some(task) = self.task.take()
+            && let Err(error) = task.await
+        {
+            eprintln!("sensors: responder task ended abnormally: {error}");
         }
     }
 }

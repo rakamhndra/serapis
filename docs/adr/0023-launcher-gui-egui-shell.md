@@ -2,6 +2,7 @@
 
 - **Date:** 2026-12-21
 - **Status:** Accepted
+- **Superseded by:** [0039](0039-windows-winui3-shell.md) and [0040](0040-linux-relm4-gtk4-ui.md)
 - **Decides:** the launcher toolkit, crate boundary, and MVP host control path
 
 ## Context

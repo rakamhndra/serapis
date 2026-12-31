@@ -22,6 +22,7 @@ that produced them, not a comfortable summary.
 |---|---|---|
 | `2026-12-01-m0-linux.md` | M0 | Cuttlefish baseline, argv replay, `adb`, `hvc`, gfxstream, latency |
 | `2026-12-01-m0-windows.md` | M0 | crosvm build, WHPX boot, gfxstream A/B/C/D classification |
+| `2026-12-01-m0-prerequisites.md` | M0 | environment prerequisites: host identity and §0 checks before task 1 |
 | `2026-12-01-m0-decision.md` | M0 | gate verdict and its consequences |
 | `2026-12-01-m1-window-spike.md` | M1 | window ownership prototype (ADR-0007) |
 | `2026-12-01-m1-ci.md` | M1 | evidence of a red PR when the contract changes |
@@ -36,6 +37,17 @@ that produced them, not a comfortable summary.
 | `2026-12-05-m0-m1-review.md` | M0-M1 | OCR plus a manual re-check of the whole M0-M1 change set; the contract drift is corrected under ADR-0012 and the findings are fixed |
 | `2026-12-07-windows-alpha-acceptance.md` | v0.1.0-alpha | the Windows alpha acceptance run; all 13 rows closed |
 | `2026-12-07-windows-boot-spike.md` | v0.1.0-alpha | P0.5 boot spike: crosvm builds and runs, 2D window created; boot blocked on the GPT/composite disk |
+| `2026-12-07-windows-w2-control-plane.md` | v0.1.0-alpha | Windows control plane: `run-mp`, named pipes as client, loopback TCP control socket, authenticated `GetStatus` round trip |
+| `2026-12-07-windows-w3-session-window.md` | v0.1.0-alpha | Windows W3 session lifecycle, crosvm guest window creation (corrected 2026-12-14), restart, and Material You status shell; rows 4, 9, 10 recorded with the HWND caveat |
+| `2026-12-08-recovery-poweroff.md` | v0.1.0-alpha | forced power-off recovery: `taskkill` on crosvm, status transition, screenshot, and clean stop |
+| `2026-12-08-row-5-user-apk.md` | v0.1.0-alpha | arbitrary user APK built in a Codespace, installed on the agent guest, and launched |
+| `2026-12-08-session-stop-race.md` | v0.1.0-alpha | intermittent `shutting_down` state after a clean stop: cause and fix |
+| `2026-12-08-stability-run.md` | v0.1.0-alpha | one-hour stability run on the agent guest with twelve status samples and a clean stop |
+| `2026-12-08-track-a-guest-agent.md` | v0.1.0-alpha | guest agent built, signed, injected, and verified with a real `serapis status` |
+| `2026-12-08-track-b-init.md` | v0.1.0-alpha | `serapis init --vendor` assembles `kernel.bin`, `initramfs.img`, `super.raw`, and `gpt.raw` idempotently |
+| `2026-12-08-track-d-app-surface.md` | v0.1.0-alpha | `app list`, `launch`, `shot`, and `install` over the control socket and `hvc3` |
+| `2026-12-08-track-e-packaging.md` | v0.1.0-alpha | `cargo xtask package` portable alpha zip staging and contents |
+| `2026-12-09-windows-audio.md` | v0.1.0-alpha | Windows audio gate G4: stock guest has no sound card and `--virtio-snd` fails; later Audio row closed by ADR-0028 |
 | `2026-12-09-alpha-rebuild.md` | v0.1.0-alpha | the shipped artifact rebuilt from the release commit and re-exercised end to end |
 | `2026-12-10-agent-image-build.md` | M1 | the two-half agent build run for real: a `0754` injected directory stopped the agent, the artifact was repaired and reaches `ready` |
 | `2026-12-10-windows-2h-stability.md` | v0.1.0-alpha | two hours on the repaired agent disk: `ready` to `session stop` with no restart, plus launch/shot baseline |
@@ -74,6 +86,8 @@ that produced them, not a comfortable summary.
 | `2026-12-23-v0.4.0-alpha-package.md` | v0.4.0-alpha | published portable zip 9,777,383 B (`ae6fdfac...`) with 99 B sidecar and NSIS 3.10 setup 6,848,386 B (`1f6e1c33...`) with 105 B sidecar; 16 checksum entries with 0 mismatches/unlisted; `serapis 0.4.0-alpha`; preflight 13 PASS; PE icon/version and `WINDOWS_GUI` subsystem 2 shell; Release-CRT `r8Brain.dll`; anti-slop Delivery Gate audit; startup font fix; silent install/uninstall preserved throwaway data and removed shortcuts |
 | `2026-12-24-v0.5-shortcut-pinning.md` | v0.5 | PR-14 live shortcut pinning: CLI `--launch-app`/`--backend`, manifest-tracked My Phone Start Menu/Desktop pin and unpin, Custom AOSP Start Menu sync and cleanup, safe env-based PowerShell `.lnk` writer smoke, 38 shortcut tests, 6 `shortcuts_win` tests, `cargo xtask ci` PASS, docs 151 valid, i18n 0 Indonesian |
 | `2026-12-24-v0.5.0-alpha-package.md` | v0.5.0-alpha | published as `v0.5.0-alpha` at commit `6e13176` on 2026-12-25T05:09:29Z; rebased on `origin/main` `91cb4f4` (PR #66) and rebuilt: portable zip 10,048,926 B (`604a78e5...`) with 99 B sidecar and NSIS 3.10 setup 7,029,140 B (`2e125a82...`) with 105 B sidecar; 16 checksum entries with 0 mismatches/unlisted; `serapis 0.5.0-alpha`; preflight 13 PASS with 24 GiB floor; PE icon/version and `WINDOWS_GUI` subsystem 2 shell; Release-CRT `r8Brain.dll`; silent install/uninstall preserved throwaway data, confirmed shortcut AUMID and removed shortcuts; release-shell runtime smoke; PR #66 write-only status-message writes removed while logging and progress/cancel/result state stayed intact |
+| `2026-12-30-v0.6.0-alpha-gate.md` | v0.6.0-alpha | release gate on Windows 10 22H2: `cargo xtask ci` pass, WinUI/tray/focus smoke, Win32 task host tests, blocked live VM/phone/installer/Linux rows and OCR tool failures recorded |
+| `2026-12-31-v0.6.0-alpha-release-evidence.md` | v0.6.0-alpha | release candidate evidence: automated gate, NSIS installer `c84c6cb` 21,139,395 B (`9f9a20c5...`) silent install/uninstall, agent disk 12,884,901,888 B (`05e047f3...`) with 19/19 guest tests, A7 audit/re-audit/final smoke PASS, B1 AOSP (VLC 3.7.2, Firefox 125.3.0, 41.7 s honest ready), B2 RMX3263 (40 apps, real titles/icons), B3 literal APK double-click both modes after Serapis.APK association, B4 tray/minimize/close both modes, B5 console watcher 0 and `shell.log` rotation, Linux runtime and light theme left unverified |
 
 Files are created when the milestone starts, not before. An empty file waiting to be filled
 in is worse than no file: it looks like progress.

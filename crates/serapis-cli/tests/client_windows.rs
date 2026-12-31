@@ -3,6 +3,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serapis_agent_protocol::rpc::{Method, Request, Response, encode_response};
@@ -11,12 +12,18 @@ use serapis_core::control::{CONTROL_ENDPOINT_FILE, ControlEndpoint};
 
 const TOKEN: u64 = 0x0123_4567_89ab_cdef;
 
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
 fn unique_dir() -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("serapis-cli-win-{}-{nanos}", std::process::id()));
+    let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "serapis-cli-win-{}-{nanos}-{seq}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

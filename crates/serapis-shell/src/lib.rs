@@ -2,18 +2,21 @@
 
 pub mod adb_client;
 pub mod apk_dedup;
+pub mod app_identity;
 pub mod audio_volume;
 pub mod backend;
 pub mod brand;
 pub mod clipboard;
 pub mod files;
-pub mod icons;
+pub mod hint;
 pub mod image_store;
 pub mod launcher;
 pub mod launcher_settings;
-pub mod launcher_ui;
+pub mod launcher_state;
 pub mod log_buffer;
 pub mod native;
+pub mod palette;
+pub mod phone_identity;
 pub mod phone_setup;
 pub mod phone_tools;
 pub mod scrcpy_runner;
@@ -21,8 +24,7 @@ pub mod shortcuts;
 pub mod shortcuts_win;
 pub mod single_instance;
 pub mod tasks;
-pub mod theme;
-pub mod ui_components;
+pub mod wake;
 pub mod window;
 
 pub use window::App;

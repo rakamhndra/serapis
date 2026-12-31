@@ -558,7 +558,7 @@ pub fn bootconfig_append(initrd: &[u8], text: &[u8]) -> Vec<u8> {
     let mut section = text.to_vec();
     section.push(0);
     let footer = 8 + BOOTCONFIG_TRAILER.len();
-    while (initrd.len() + section.len() + footer) % 4 != 0 {
+    while !(initrd.len() + section.len() + footer).is_multiple_of(4) {
         section.push(0);
     }
     let checksum = section

@@ -246,6 +246,28 @@ fn allow_list_skips_disks_keys_root_arbitrary_files_and_binary_blobs() {
 }
 
 #[test]
+fn shell_log_and_its_rotated_archive_are_collected() {
+    let data = TempDir::new("shell-log-data");
+    let out = TempDir::new("shell-log-out");
+    write_file(data.path(), "shell.log", b"shell event\n");
+    write_file(data.path(), "shell.log.1", b"older shell event\n");
+    let archive = out.path().join("diag.zip");
+
+    let report = collect_host_bundle_with(data.path(), &archive, &default_options()).unwrap();
+    let entries = parse_stored_zip(&fs::read(&archive).unwrap());
+
+    assert_eq!(entries["shell.log"], b"shell event\n");
+    assert_eq!(entries["shell.log.1"], b"older shell event\n");
+    assert!(
+        report
+            .collected
+            .iter()
+            .any(|entry| entry.path == "shell.log"),
+        "the launcher shell log belongs in the bundle"
+    );
+}
+
+#[test]
 fn collections_still_succeeds_when_the_data_directory_is_absent() {
     let out = TempDir::new("missing-data-out");
     let missing = out.path().join("does-not-exist");

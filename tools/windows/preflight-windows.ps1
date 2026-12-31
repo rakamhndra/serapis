@@ -1,4 +1,4 @@
-# Read-only preflight for the Serapis Windows alpha host (v0.5.0-alpha, ADR-0013).
+# Read-only preflight for the Serapis Windows alpha host (v0.6.0-alpha, ADR-0013).
 #
 # It changes nothing: it reads the OS, the hypervisor, the disk, and the build toolchain and the
 # Android SDK, then prints PASS, FAIL, or WARN per check.
@@ -33,16 +33,17 @@ $script:warned = 0
 $localRoot = Join-Path $env:USERPROFILE 'serapis-tools'
 
 function Check {
-    param([string]$Name, [bool]$Ok, [string]$Detail, [switch]$Developer)
+    param([string]$Name, [bool]$Ok, [string]$Detail, [switch]$Developer, [switch]$WarnOnly)
+    $soft = $WarnOnly -or ($Developer -and -not $RequireDevTools)
     $tag = if ($Ok) {
         'PASS'
-    } elseif ($Developer -and -not $RequireDevTools) {
+    } elseif ($soft) {
         'WARN'
     } else {
         'FAIL'
     }
     if (-not $Ok) {
-        if ($Developer -and -not $RequireDevTools) {
+        if ($soft) {
             $script:warned++
         } else {
             $script:failed++
@@ -168,6 +169,24 @@ else {
 # OS row, and telling it to install the x64 redistributable would be a second, unfixable failure.
 if ($isX64) {
     Check 'vc++ runtime (x64)' ($crtMissing.Count -eq 0) $crtDetail
+}
+
+# The Windows App SDK self-contained runtime ships beside serapis-shell.exe in installed and
+# extracted packages; a source checkout has no shell binary next to this script, so it warns.
+$packagedShell = Join-Path $PSScriptRoot 'serapis-shell.exe'
+if (Test-Path -LiteralPath $packagedShell -PathType Leaf) {
+    $runtimeFiles = @('Microsoft.WindowsAppRuntime.dll', 'Microsoft.ui.xaml.dll')
+    $runtimeMissing = @($runtimeFiles | Where-Object {
+            -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $_) -PathType Leaf)
+        })
+    $runtimeDetail = if ($runtimeMissing.Count -eq 0) {
+        'Windows App SDK runtime present beside serapis-shell.exe'
+    } else {
+        'missing ' + ($runtimeMissing -join ', ') + ' beside serapis-shell.exe; reinstall Serapis'
+    }
+    Check 'winui runtime' ($runtimeMissing.Count -eq 0) $runtimeDetail
+} else {
+    Check 'winui runtime' $false 'no serapis-shell.exe beside this script (source checkout); installed and portable packages include the Windows App SDK runtime' -WarnOnly
 }
 
 # Developer toolchain: only needed to build from source or to run the developer examples.

@@ -1,7 +1,25 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use serapis_shell::log_buffer::{LogBuffer, MAX_BYTES, MAX_ENTRIES};
+use serapis_shell::log_buffer::{
+    LogBuffer, MAX_BYTES, MAX_ENTRIES, flush_log_file, record, set_log_file, snapshot_text,
+};
+
+static FILE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn temp_log_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("serapis-shell-log-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp log dir");
+    dir
+}
+
+/// Replace the active log file with an unopenable path so the previous handle is closed.
+fn close_log_file(dir: &std::path::Path) {
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, b"not a directory").expect("write blocker file");
+    set_log_file(blocker.join("shell.log"));
+}
 
 #[test]
 fn append_keeps_entries_in_order() {
@@ -80,4 +98,40 @@ fn record_notifies_the_repaint_callback() {
     serapis_shell::log_buffer::record(format_args!("notify test"));
     serapis_shell::log_buffer::set_repaint_notifier(None);
     assert!(calls.load(Ordering::SeqCst) >= 1);
+}
+
+#[test]
+fn record_creates_and_appends_the_shell_log_file() {
+    let _guard = FILE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = temp_log_dir("append");
+    let path = dir.join("shell.log");
+
+    set_log_file(path.clone());
+    record(format_args!("first file line"));
+    set_log_file(path.clone());
+    record(format_args!("second file line"));
+    flush_log_file();
+
+    let text = std::fs::read_to_string(&path).expect("read shell log file");
+    let first = text.find("first file line").expect("first line written");
+    let second = text.find("second file line").expect("second line written");
+    assert!(first < second, "{text}");
+    assert!(text.ends_with('\n'), "{text}");
+
+    close_log_file(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn record_works_without_a_writable_log_file() {
+    let _guard = FILE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = temp_log_dir("none");
+    set_log_file(dir.clone());
+    record(format_args!("ring only line"));
+    assert!(snapshot_text().contains("ring only line"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

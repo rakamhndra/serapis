@@ -5,13 +5,18 @@
 //! non-blockingly, and terminates every tracked window when the shell shuts down.
 
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
+use crate::app_identity;
 use crate::phone_tools::{ToolKind, resolve_tool_path};
 
 const VD_NAME_MAX_CHARS: usize = 32;
 const WINDOW_TITLE_MAX_CHARS: usize = 80;
+const LIST_APPS_TIMEOUT: Duration = Duration::from_secs(15);
+const LIST_APPS_POLL: Duration = Duration::from_millis(10);
 
 /// One active scrcpy window shown by the launcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +130,65 @@ fn sanitize_window_title(label: &str) -> String {
     }
 }
 
+/// Read `scrcpy --list-apps` output for one connected device with a bounded timeout.
+pub fn list_apps(scrcpy_path: &Path, serial: &str) -> Result<String, ScrcpyError> {
+    validate_identifier(serial, "device serial")?;
+    let mut command = Command::new(scrcpy_path);
+    command
+        .args([format!("--serial={serial}"), "--list-apps".to_owned()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| ScrcpyError::Spawn(error.to_string()))?;
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(stream) = stdout.as_mut() {
+            stream.read_to_end(&mut bytes)?;
+        }
+        Ok::<Vec<u8>, std::io::Error>(bytes)
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= LIST_APPS_TIMEOUT {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return Err(ScrcpyError::Poll("scrcpy --list-apps timed out".to_owned()));
+                }
+                std::thread::sleep(LIST_APPS_POLL);
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(ScrcpyError::Poll(error.to_string()));
+            }
+        }
+    };
+    let bytes = match reader.join() {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(error)) => return Err(ScrcpyError::Poll(error.to_string())),
+        Err(_) => {
+            return Err(ScrcpyError::Poll(
+                "scrcpy app list reader stopped".to_owned(),
+            ));
+        }
+    };
+    if !status.success() {
+        return Err(ScrcpyError::Spawn(format!(
+            "scrcpy --list-apps exited with {status}"
+        )));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Build the verified scrcpy v5.1+ argv for one virtual-display window.
 ///
 /// `--window-size-unit=physical` does not exist in scrcpy v5.1 and is never emitted.
@@ -157,6 +221,19 @@ pub fn build_scrcpy_args(
         args.push("--no-clipboard-autosync".to_owned());
     }
     Ok(args)
+}
+
+/// Build the hidden-console scrcpy child command with argv and the per-package icon directory.
+pub fn build_scrcpy_command(scrcpy_path: &Path, args: &[String], icon_dir: &Path) -> Command {
+    let mut command = Command::new(scrcpy_path);
+    command
+        .args(args)
+        .env("SCRCPY_ICON_DIR", icon_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    command
 }
 
 /// Pure window and media-owner bookkeeping for scrcpy launches.
@@ -258,6 +335,7 @@ impl ScrcpySession {
 pub struct ScrcpyOrchestrator {
     session: ScrcpySession,
     children: Vec<(u64, Child)>,
+    data_dir: PathBuf,
 }
 
 impl Default for ScrcpyOrchestrator {
@@ -272,17 +350,35 @@ impl fmt::Debug for ScrcpyOrchestrator {
             .debug_struct("ScrcpyOrchestrator")
             .field("session", &self.session)
             .field("children", &self.children.len())
+            .field("data_dir", &self.data_dir)
             .finish()
     }
 }
 
 impl ScrcpyOrchestrator {
-    /// An empty orchestrator with no tracked children.
+    /// An empty orchestrator with no tracked children using the default data directory.
     pub fn new() -> Self {
+        Self::with_data_dir(serapis_cli::commands::default_data_dir())
+    }
+
+    /// An empty orchestrator whose per-package icon cache lives under `data_dir`.
+    pub fn with_data_dir(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             session: ScrcpySession::new(),
             children: Vec::new(),
+            data_dir: data_dir.into(),
         }
+    }
+
+    /// Point later launches at a different Serapis data directory.
+    pub fn set_data_dir(&mut self, data_dir: impl Into<PathBuf>) {
+        self.data_dir = data_dir.into();
+    }
+
+    /// Validated per-package `SCRCPY_ICON_DIR` path for the next launch.
+    pub fn icon_dir_for(&self, package: &str) -> Result<PathBuf, ScrcpyError> {
+        app_identity::icon_dir(&self.data_dir, package)
+            .map_err(|error| ScrcpyError::InvalidInput(error.to_string()))
     }
 
     /// All active windows in launch order.
@@ -300,7 +396,8 @@ impl ScrcpyOrchestrator {
         self.session.owner_id()
     }
 
-    /// Spawn one scrcpy virtual-display window using argv only and a hidden Windows console.
+    /// Spawn one scrcpy virtual-display window using argv, a per-package icon directory, and a
+    /// hidden Windows console.
     pub fn launch(
         &mut self,
         scrcpy_path: &Path,
@@ -309,16 +406,11 @@ impl ScrcpyOrchestrator {
         label: &str,
     ) -> Result<ScrcpyWindowInfo, ScrcpyError> {
         self.reap_exited();
+        let icon_dir = self.icon_dir_for(package)?;
         let is_owner = self.session.next_launch_is_media_owner();
         let args = build_scrcpy_args(serial, package, label, is_owner)?;
         let info = self.session.register_window(package, label, is_owner)?;
-        let mut command = Command::new(scrcpy_path);
-        command
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        hide_console(&mut command);
+        let mut command = build_scrcpy_command(scrcpy_path, &args, &icon_dir);
         match command.spawn() {
             Ok(child) => {
                 self.children.push((info.id, child));
