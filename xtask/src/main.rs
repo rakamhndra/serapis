@@ -835,6 +835,7 @@ mod tests {
     fn copy_windows_runtime_packages_the_payload_and_skips_cargo_artifacts() {
         let release = temp_stage("release");
         let stage = temp_stage("stage");
+        fs::create_dir_all(&stage.0).unwrap();
         for file in [
             "Microsoft.WindowsAppRuntime.dll",
             "Microsoft.ui.xaml.dll",
